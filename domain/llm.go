@@ -5,7 +5,22 @@ import "context"
 // LLM is a provider-neutral language model boundary.
 type LLM interface {
 	Generate(ctx context.Context, request LLMRequest) (LLMResponse, error)
+	Stream(
+		ctx context.Context,
+		request LLMRequest,
+		onDelta LLMStreamHandler,
+	) (LLMResponse, error)
 }
+
+// LLMDelta is one incremental update emitted while a model response is streaming.
+type LLMDelta struct {
+	Text      string
+	Reasoning string
+}
+
+// LLMStreamHandler receives incremental model output. Returning an error stops
+// the stream and propagates that error to the caller.
+type LLMStreamHandler func(LLMDelta) error
 
 // LLMRequest contains the information needed for one model turn.
 //

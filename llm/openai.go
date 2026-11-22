@@ -43,24 +43,102 @@ func NewOpenAI() (*OpenAI, error) {
 }
 
 func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (domain.LLMResponse, error) {
+	params, err := client.params(request)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+
+	response, err := client.client.Responses.New(ctx, params)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: generate response: %w", err)
+	}
+	return openAIDomainResponse(response, client.location)
+}
+
+func (client *OpenAI) Stream(
+	ctx context.Context,
+	request domain.LLMRequest,
+	onDelta domain.LLMStreamHandler,
+) (domain.LLMResponse, error) {
+	params, err := client.params(request)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	if onDelta == nil {
+		onDelta = func(domain.LLMDelta) error { return nil }
+	}
+
+	stream := client.client.Responses.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	var final *responses.Response
+	for stream.Next() {
+		event := stream.Current()
+		switch value := event.AsAny().(type) {
+		case responses.ResponseTextDeltaEvent:
+			if err := emitOpenAIDelta(onDelta, domain.LLMDelta{Text: value.Delta}); err != nil {
+				return domain.LLMResponse{}, err
+			}
+		case responses.ResponseReasoningSummaryTextDeltaEvent:
+			if err := emitOpenAIDelta(onDelta, domain.LLMDelta{Reasoning: value.Delta}); err != nil {
+				return domain.LLMResponse{}, err
+			}
+		case responses.ResponseReasoningTextDeltaEvent:
+			if err := emitOpenAIDelta(onDelta, domain.LLMDelta{Reasoning: value.Delta}); err != nil {
+				return domain.LLMResponse{}, err
+			}
+		case responses.ResponseCompletedEvent:
+			response := value.Response
+			final = &response
+		case responses.ResponseIncompleteEvent:
+			response := value.Response
+			final = &response
+		case responses.ResponseFailedEvent:
+			if err := openAIResponseError(value.Response); err != nil {
+				return domain.LLMResponse{}, err
+			}
+			return domain.LLMResponse{}, fmt.Errorf("openai: response failed")
+		case responses.ResponseErrorEvent:
+			return domain.LLMResponse{}, fmt.Errorf(
+				"openai: stream error %s: %s",
+				value.Code,
+				value.Message,
+			)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: stream response: %w", err)
+	}
+	if final == nil {
+		return domain.LLMResponse{}, fmt.Errorf(
+			"openai: stream ended before response.completed",
+		)
+	}
+	if err := openAIResponseError(*final); err != nil {
+		return domain.LLMResponse{}, err
+	}
+	return openAIDomainResponse(final, client.location)
+}
+
+func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewParams, error) {
 	model := request.Model
 	if model == "" {
 		model = client.model
 	}
 	if model == "" {
-		return domain.LLMResponse{}, fmt.Errorf("openai: model is required")
+		return responses.ResponseNewParams{}, fmt.Errorf("openai: model is required")
 	}
 
 	input, err := openAIInput(request.Messages)
 	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("openai: build input: %w", err)
+		return responses.ResponseNewParams{}, fmt.Errorf("openai: build input: %w", err)
 	}
 	if len(input) == 0 {
-		return domain.LLMResponse{}, fmt.Errorf("openai: at least one input item is required")
+		return responses.ResponseNewParams{}, fmt.Errorf("openai: at least one input item is required")
 	}
 	tools, err := openAITools(request.Tools)
 	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("openai: build tools: %w", err)
+		return responses.ResponseNewParams{}, fmt.Errorf("openai: build tools: %w", err)
 	}
 
 	params := responses.ResponseNewParams{
@@ -80,19 +158,37 @@ func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (
 	if maxTokens > 0 {
 		params.MaxOutputTokens = openai.Int(int64(maxTokens))
 	}
+	return params, nil
+}
 
-	response, err := client.client.Responses.New(ctx, params)
-	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("openai: generate response: %w", err)
+func emitOpenAIDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) error {
+	if delta.Text == "" && delta.Reasoning == "" {
+		return nil
 	}
-	if response.JSON.Error.Valid() {
-		return domain.LLMResponse{}, fmt.Errorf(
-			"openai: %s: %s",
-			response.Error.Code,
-			response.Error.Message,
-		)
+	if err := onDelta(delta); err != nil {
+		return fmt.Errorf("openai: handle stream delta: %w", err)
 	}
+	return nil
+}
 
+func openAIResponseError(response responses.Response) error {
+	if !response.JSON.Error.Valid() {
+		return nil
+	}
+	return fmt.Errorf(
+		"openai: %s: %s",
+		response.Error.Code,
+		response.Error.Message,
+	)
+}
+
+func openAIDomainResponse(
+	response *responses.Response,
+	location *time.Location,
+) (domain.LLMResponse, error) {
+	if response == nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: response is nil")
+	}
 	parts, stopReason, err := openAIOutput(response)
 	if err != nil {
 		return domain.LLMResponse{}, fmt.Errorf("openai: decode output: %w", err)
@@ -107,9 +203,9 @@ func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (
 		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	}
 
-	createdAt := time.Now().In(client.location)
+	createdAt := time.Now().In(location)
 	if response.CreatedAt > 0 {
-		createdAt = time.Unix(int64(response.CreatedAt), 0).In(client.location)
+		createdAt = time.Unix(int64(response.CreatedAt), 0).In(location)
 	}
 
 	return domain.LLMResponse{

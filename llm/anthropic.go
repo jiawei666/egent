@@ -43,24 +43,94 @@ func NewAnthropic() (*Anthropic, error) {
 }
 
 func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest) (domain.LLMResponse, error) {
+	params, err := client.params(request)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	response, err := client.client.Messages.New(ctx, params)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: generate response: %w", err)
+	}
+	return anthropicDomainResponse(response, client.location)
+}
+
+func (client *Anthropic) Stream(
+	ctx context.Context,
+	request domain.LLMRequest,
+	onDelta domain.LLMStreamHandler,
+) (domain.LLMResponse, error) {
+	params, err := client.params(request)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	if onDelta == nil {
+		onDelta = func(domain.LLMDelta) error { return nil }
+	}
+
+	stream := client.client.Messages.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	var message anthropic.Message
+	completed := false
+	for stream.Next() {
+		event := stream.Current()
+		if err := message.Accumulate(event); err != nil {
+			return domain.LLMResponse{}, fmt.Errorf("anthropic: accumulate stream: %w", err)
+		}
+		switch event.Type {
+		case "content_block_delta":
+			switch event.Delta.Type {
+			case "text_delta":
+				if err := emitAnthropicDelta(
+					onDelta,
+					domain.LLMDelta{Text: event.Delta.Text},
+				); err != nil {
+					return domain.LLMResponse{}, err
+				}
+			case "thinking_delta":
+				if err := emitAnthropicDelta(
+					onDelta,
+					domain.LLMDelta{Reasoning: event.Delta.Thinking},
+				); err != nil {
+					return domain.LLMResponse{}, err
+				}
+			}
+		case "message_stop":
+			completed = true
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: stream response: %w", err)
+	}
+	if !completed {
+		return domain.LLMResponse{}, fmt.Errorf(
+			"anthropic: stream ended before message_stop",
+		)
+	}
+	return anthropicDomainResponse(&message, client.location)
+}
+
+func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNewParams, error) {
 	model := request.Model
 	if model == "" {
 		model = client.model
 	}
 	if model == "" {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: model is required")
+		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: model is required")
 	}
 
 	system, messages, err := anthropicInput(request.InitialInstruction, request.Messages)
 	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: build input: %w", err)
+		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: build input: %w", err)
 	}
 	if len(messages) == 0 {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: at least one user or assistant message is required")
+		return anthropic.MessageNewParams{}, fmt.Errorf(
+			"anthropic: at least one user or assistant message is required",
+		)
 	}
 	tools, err := anthropicTools(request.Tools)
 	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: build tools: %w", err)
+		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: build tools: %w", err)
 	}
 
 	maxTokens := request.MaxTokens
@@ -70,17 +140,32 @@ func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest
 	if maxTokens <= 0 {
 		maxTokens = defaultAnthropicTokens
 	}
-	response, err := client.client.Messages.New(ctx, anthropic.MessageNewParams{
+	return anthropic.MessageNewParams{
 		Model:     anthropic.Model(model),
 		MaxTokens: int64(maxTokens),
 		System:    system,
 		Messages:  messages,
 		Tools:     tools,
-	})
-	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: generate response: %w", err)
-	}
+	}, nil
+}
 
+func emitAnthropicDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) error {
+	if delta.Text == "" && delta.Reasoning == "" {
+		return nil
+	}
+	if err := onDelta(delta); err != nil {
+		return fmt.Errorf("anthropic: handle stream delta: %w", err)
+	}
+	return nil
+}
+
+func anthropicDomainResponse(
+	response *anthropic.Message,
+	location *time.Location,
+) (domain.LLMResponse, error) {
+	if response == nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: response is nil")
+	}
 	parts, err := anthropicOutput(response.Content)
 	if err != nil {
 		return domain.LLMResponse{}, fmt.Errorf("anthropic: decode output: %w", err)
@@ -98,7 +183,7 @@ func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest
 			ID:        response.ID,
 			Role:      domain.RoleAssistant,
 			Parts:     parts,
-			CreatedAt: time.Now().In(client.location),
+			CreatedAt: time.Now().In(location),
 		},
 		StopReason: anthropicStopReason(string(response.StopReason)),
 		Usage:      usage,
