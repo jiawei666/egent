@@ -1,0 +1,371 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/domain"
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v3/shared"
+)
+
+// OpenAI implements the OpenAI Responses API with the official SDK.
+type OpenAI struct {
+	client   *openai.Client
+	model    string
+	location *time.Location
+}
+
+var _ domain.LLM = (*OpenAI)(nil)
+
+func NewOpenAI() (*OpenAI, error) {
+	providerConfig := config.Default.LLM.OpenAI
+	if strings.TrimSpace(providerConfig.APIKey) == "" {
+		return nil, fmt.Errorf("openai: API key is required")
+	}
+
+	options := []option.RequestOption{option.WithAPIKey(providerConfig.APIKey)}
+	if baseURL := strings.TrimSpace(providerConfig.BaseURL); baseURL != "" {
+		options = append(options, option.WithBaseURL(strings.TrimRight(baseURL, "/")))
+	}
+	client := openai.NewClient(options...)
+	return &OpenAI{
+		client:   &client,
+		model:    config.Default.LLM.Model,
+		location: config.Default.TimeZone.Location,
+	}, nil
+}
+
+func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (domain.LLMResponse, error) {
+	model := request.Model
+	if model == "" {
+		model = client.model
+	}
+	if model == "" {
+		return domain.LLMResponse{}, fmt.Errorf("openai: model is required")
+	}
+
+	input, err := openAIInput(request.Messages)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: build input: %w", err)
+	}
+	if len(input) == 0 {
+		return domain.LLMResponse{}, fmt.Errorf("openai: at least one input item is required")
+	}
+	tools, err := openAITools(request.Tools)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: build tools: %w", err)
+	}
+
+	params := responses.ResponseNewParams{
+		Model: shared.ResponsesModel(model),
+		Input: responses.ResponseNewParamsInputUnion{
+			OfInputItemList: input,
+		},
+		Tools: tools,
+	}
+	if request.InitialInstruction != "" {
+		params.Instructions = openai.String(request.InitialInstruction)
+	}
+	maxTokens := request.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = config.Default.LLM.MaxTokens
+	}
+	if maxTokens > 0 {
+		params.MaxOutputTokens = openai.Int(int64(maxTokens))
+	}
+
+	response, err := client.client.Responses.New(ctx, params)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: generate response: %w", err)
+	}
+	if response.JSON.Error.Valid() {
+		return domain.LLMResponse{}, fmt.Errorf(
+			"openai: %s: %s",
+			response.Error.Code,
+			response.Error.Message,
+		)
+	}
+
+	parts, stopReason, err := openAIOutput(response)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("openai: decode output: %w", err)
+	}
+	usage := domain.LLMUsage{
+		InputTokens:       int(response.Usage.InputTokens),
+		OutputTokens:      int(response.Usage.OutputTokens),
+		TotalTokens:       int(response.Usage.TotalTokens),
+		CachedInputTokens: int(response.Usage.InputTokensDetails.CachedTokens),
+	}
+	if usage.TotalTokens == 0 {
+		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	}
+
+	createdAt := time.Now().In(client.location)
+	if response.CreatedAt > 0 {
+		createdAt = time.Unix(int64(response.CreatedAt), 0).In(client.location)
+	}
+
+	return domain.LLMResponse{
+		ID: response.ID,
+		Message: domain.Message{
+			ID:        response.ID,
+			Role:      domain.RoleAssistant,
+			Parts:     parts,
+			CreatedAt: createdAt,
+		},
+		StopReason: stopReason,
+		Usage:      usage,
+	}, nil
+}
+
+func openAITools(definitions []domain.ToolDefinition) ([]responses.ToolUnionParam, error) {
+	tools := make([]responses.ToolUnionParam, 0, len(definitions))
+	for _, definition := range definitions {
+		if definition.Name == "" {
+			return nil, fmt.Errorf("tool name is empty")
+		}
+		parameters, err := decodeJSONObject(definition.InputSchema)
+		if err != nil {
+			return nil, fmt.Errorf("tool %q schema: %w", definition.Name, err)
+		}
+		tool := responses.ToolParamOfFunction(definition.Name, parameters, false)
+		if definition.Description != "" {
+			tool.OfFunction.Description = openai.String(definition.Description)
+		}
+		tools = append(tools, tool)
+	}
+	return tools, nil
+}
+
+func openAIInput(messages []domain.Message) (responses.ResponseInputParam, error) {
+	input := make(responses.ResponseInputParam, 0, len(messages))
+	for _, message := range messages {
+		if !message.Role.Valid() {
+			return nil, fmt.Errorf("message %q has invalid role %q", message.ID, message.Role)
+		}
+
+		var text strings.Builder
+		flushText := func() error {
+			if text.Len() == 0 {
+				return nil
+			}
+			if message.Role == domain.RoleTool {
+				return fmt.Errorf("tool message %q contains text instead of a tool result", message.ID)
+			}
+			role := responses.EasyInputMessageRole(message.Role)
+			input = append(input, responses.ResponseInputItemParamOfMessage(text.String(), role))
+			text.Reset()
+			return nil
+		}
+
+		for _, part := range message.Parts {
+			switch value := part.(type) {
+			case domain.TextPart:
+				text.WriteString(value.Text)
+			case *domain.TextPart:
+				if value == nil {
+					return nil, fmt.Errorf("message %q contains a nil text part", message.ID)
+				}
+				text.WriteString(value.Text)
+			default:
+				if err := flushText(); err != nil {
+					return nil, err
+				}
+				switch value := part.(type) {
+				case domain.ToolCallPart:
+					if message.Role != domain.RoleAssistant {
+						return nil, fmt.Errorf("message %q has a tool call with role %q", message.ID, message.Role)
+					}
+					item, err := openAIToolCallItem(value)
+					if err != nil {
+						return nil, fmt.Errorf("message %q: %w", message.ID, err)
+					}
+					input = append(input, item)
+				case *domain.ToolCallPart:
+					if value == nil {
+						return nil, fmt.Errorf("message %q contains a nil tool call part", message.ID)
+					}
+					if message.Role != domain.RoleAssistant {
+						return nil, fmt.Errorf("message %q has a tool call with role %q", message.ID, message.Role)
+					}
+					item, err := openAIToolCallItem(*value)
+					if err != nil {
+						return nil, fmt.Errorf("message %q: %w", message.ID, err)
+					}
+					input = append(input, item)
+				case domain.ToolResultPart:
+					if message.Role != domain.RoleTool {
+						return nil, fmt.Errorf("message %q has a tool result with role %q", message.ID, message.Role)
+					}
+					input = append(input, responses.ResponseInputItemParamOfFunctionCallOutput(
+						value.CallID,
+						value.Content,
+					))
+				case *domain.ToolResultPart:
+					if value == nil {
+						return nil, fmt.Errorf("message %q contains a nil tool result part", message.ID)
+					}
+					if message.Role != domain.RoleTool {
+						return nil, fmt.Errorf("message %q has a tool result with role %q", message.ID, message.Role)
+					}
+					input = append(input, responses.ResponseInputItemParamOfFunctionCallOutput(
+						value.CallID,
+						value.Content,
+					))
+				case domain.ReasoningPart:
+					item, err := openAIReasoningItem(value)
+					if err != nil {
+						return nil, fmt.Errorf("message %q: %w", message.ID, err)
+					}
+					if item != nil {
+						input = append(input, *item)
+					}
+				case *domain.ReasoningPart:
+					if value == nil {
+						return nil, fmt.Errorf("message %q contains a nil reasoning part", message.ID)
+					}
+					item, err := openAIReasoningItem(*value)
+					if err != nil {
+						return nil, fmt.Errorf("message %q: %w", message.ID, err)
+					}
+					if item != nil {
+						input = append(input, *item)
+					}
+				case domain.ImagePart, *domain.ImagePart:
+					return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
+				case domain.FilePart, *domain.FilePart:
+					return nil, fmt.Errorf("message %q contains a file asset that has no resolvable content", message.ID)
+				case nil:
+					return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
+				default:
+					return nil, fmt.Errorf("message %q contains unsupported content part %T", message.ID, part)
+				}
+			}
+		}
+		if err := flushText(); err != nil {
+			return nil, err
+		}
+	}
+	return input, nil
+}
+
+func openAIToolCallItem(part domain.ToolCallPart) (responses.ResponseInputItemUnionParam, error) {
+	arguments, err := decodeJSONObject(part.Arguments)
+	if err != nil {
+		return responses.ResponseInputItemUnionParam{}, fmt.Errorf("tool call %q arguments: %w", part.CallID, err)
+	}
+	encodedArguments, err := json.Marshal(arguments)
+	if err != nil {
+		return responses.ResponseInputItemUnionParam{}, err
+	}
+	return responses.ResponseInputItemParamOfFunctionCall(
+		string(encodedArguments),
+		part.CallID,
+		part.Name,
+	), nil
+}
+
+func openAIReasoningItem(part domain.ReasoningPart) (*responses.ResponseInputItemUnionParam, error) {
+	if part.Provider != "" && part.Provider != "openai" {
+		return nil, nil
+	}
+	if len(part.ProviderData) == 0 {
+		return nil, nil
+	}
+
+	var reasoning responses.ResponseReasoningItemParam
+	if err := json.Unmarshal(part.ProviderData, &reasoning); err != nil {
+		return nil, fmt.Errorf("openai reasoning data: %w", err)
+	}
+	return &responses.ResponseInputItemUnionParam{OfReasoning: &reasoning}, nil
+}
+
+func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LLMStopReason, error) {
+	parts := make([]domain.ContentPart, 0, len(response.Output))
+	hasToolCalls := false
+	hasRefusal := false
+
+	for _, item := range response.Output {
+		switch value := item.AsAny().(type) {
+		case responses.ResponseOutputMessage:
+			for _, content := range value.Content {
+				switch block := content.AsAny().(type) {
+				case responses.ResponseOutputText:
+					if block.Text != "" {
+						parts = append(parts, domain.TextPart{Text: block.Text})
+					}
+				case responses.ResponseOutputRefusal:
+					hasRefusal = true
+					if block.Refusal != "" {
+						parts = append(parts, domain.TextPart{Text: block.Refusal})
+					}
+				default:
+					return nil, "", fmt.Errorf("unsupported message content type %q", content.Type)
+				}
+			}
+		case responses.ResponseFunctionToolCall:
+			arguments, err := decodeJSONObject(json.RawMessage(value.Arguments))
+			if err != nil {
+				return nil, "", fmt.Errorf("function call %q arguments: %w", value.CallID, err)
+			}
+			encodedArguments, err := json.Marshal(arguments)
+			if err != nil {
+				return nil, "", err
+			}
+			hasToolCalls = true
+			parts = append(parts, domain.ToolCallPart{
+				CallID:    value.CallID,
+				Name:      value.Name,
+				Arguments: encodedArguments,
+			})
+		case responses.ResponseReasoningItem:
+			parts = append(parts, domain.ReasoningPart{
+				Content:      openAIReasoningText(value),
+				Provider:     "openai",
+				ProviderData: append(json.RawMessage(nil), item.RawJSON()...),
+			})
+		default:
+			return nil, "", fmt.Errorf("unsupported output item type %q", item.Type)
+		}
+	}
+
+	stopReason := domain.LLMStopReasonEndTurn
+	switch {
+	case hasToolCalls:
+		stopReason = domain.LLMStopReasonToolCalls
+	case hasRefusal:
+		stopReason = domain.LLMStopReasonRefusal
+	case response.JSON.IncompleteDetails.Valid():
+		switch response.IncompleteDetails.Reason {
+		case "max_output_tokens":
+			stopReason = domain.LLMStopReasonMaxTokens
+		case "content_filter":
+			stopReason = domain.LLMStopReasonRefusal
+		default:
+			stopReason = domain.LLMStopReasonOther
+		}
+	}
+	return parts, stopReason, nil
+}
+
+func openAIReasoningText(item responses.ResponseReasoningItem) string {
+	var values []string
+	for _, summary := range item.Summary {
+		if summary.Text != "" {
+			values = append(values, summary.Text)
+		}
+	}
+	for _, content := range item.Content {
+		if content.Text != "" {
+			values = append(values, content.Text)
+		}
+	}
+	return strings.Join(values, "\n")
+}

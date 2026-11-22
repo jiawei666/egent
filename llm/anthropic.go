@@ -1,0 +1,461 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/domain"
+)
+
+const defaultAnthropicTokens = 4096
+
+// Anthropic implements the Anthropic Messages API with the official SDK.
+type Anthropic struct {
+	client   *anthropic.Client
+	model    string
+	location *time.Location
+}
+
+var _ domain.LLM = (*Anthropic)(nil)
+
+func NewAnthropic() (*Anthropic, error) {
+	providerConfig := config.Default.LLM.Anthropic
+	if strings.TrimSpace(providerConfig.APIKey) == "" {
+		return nil, fmt.Errorf("anthropic: API key is required")
+	}
+
+	options := []option.RequestOption{option.WithAPIKey(providerConfig.APIKey)}
+	if baseURL := strings.TrimSpace(providerConfig.BaseURL); baseURL != "" {
+		options = append(options, option.WithBaseURL(strings.TrimRight(baseURL, "/")))
+	}
+	client := anthropic.NewClient(options...)
+	return &Anthropic{
+		client:   &client,
+		model:    config.Default.LLM.Model,
+		location: config.Default.TimeZone.Location,
+	}, nil
+}
+
+func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest) (domain.LLMResponse, error) {
+	model := request.Model
+	if model == "" {
+		model = client.model
+	}
+	if model == "" {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: model is required")
+	}
+
+	system, messages, err := anthropicInput(request.InitialInstruction, request.Messages)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: build input: %w", err)
+	}
+	if len(messages) == 0 {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: at least one user or assistant message is required")
+	}
+	tools, err := anthropicTools(request.Tools)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: build tools: %w", err)
+	}
+
+	maxTokens := request.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = config.Default.LLM.MaxTokens
+	}
+	if maxTokens <= 0 {
+		maxTokens = defaultAnthropicTokens
+	}
+	response, err := client.client.Messages.New(ctx, anthropic.MessageNewParams{
+		Model:     anthropic.Model(model),
+		MaxTokens: int64(maxTokens),
+		System:    system,
+		Messages:  messages,
+		Tools:     tools,
+	})
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: generate response: %w", err)
+	}
+
+	parts, err := anthropicOutput(response.Content)
+	if err != nil {
+		return domain.LLMResponse{}, fmt.Errorf("anthropic: decode output: %w", err)
+	}
+	usage := domain.LLMUsage{
+		InputTokens:       int(response.Usage.InputTokens),
+		OutputTokens:      int(response.Usage.OutputTokens),
+		TotalTokens:       int(response.Usage.InputTokens + response.Usage.OutputTokens),
+		CachedInputTokens: int(response.Usage.CacheReadInputTokens),
+	}
+
+	return domain.LLMResponse{
+		ID: response.ID,
+		Message: domain.Message{
+			ID:        response.ID,
+			Role:      domain.RoleAssistant,
+			Parts:     parts,
+			CreatedAt: time.Now().In(client.location),
+		},
+		StopReason: anthropicStopReason(string(response.StopReason)),
+		Usage:      usage,
+	}, nil
+}
+
+func anthropicTools(definitions []domain.ToolDefinition) ([]anthropic.ToolUnionParam, error) {
+	tools := make([]anthropic.ToolUnionParam, 0, len(definitions))
+	for _, definition := range definitions {
+		if definition.Name == "" {
+			return nil, fmt.Errorf("tool name is empty")
+		}
+		schema, err := decodeJSONObject(definition.InputSchema)
+		if err != nil {
+			return nil, fmt.Errorf("tool %q schema: %w", definition.Name, err)
+		}
+
+		inputSchema := anthropic.ToolInputSchemaParam{
+			Properties:  map[string]any{},
+			Required:    []string{},
+			ExtraFields: map[string]any{},
+		}
+		for name, value := range schema {
+			switch name {
+			case "type":
+				continue
+			case "properties":
+				if properties, ok := value.(map[string]any); ok {
+					inputSchema.Properties = properties
+				}
+			case "required":
+				required, ok := value.([]any)
+				if !ok {
+					return nil, fmt.Errorf("tool %q schema required must be an array", definition.Name)
+				}
+				for _, item := range required {
+					field, ok := item.(string)
+					if !ok {
+						return nil, fmt.Errorf("tool %q schema required values must be strings", definition.Name)
+					}
+					inputSchema.Required = append(inputSchema.Required, field)
+				}
+			default:
+				inputSchema.ExtraFields[name] = value
+			}
+		}
+
+		tool := anthropic.ToolParam{
+			Name:        definition.Name,
+			InputSchema: inputSchema,
+		}
+		if definition.Description != "" {
+			tool.Description = anthropic.String(definition.Description)
+		}
+		tools = append(tools, anthropic.ToolUnionParam{OfTool: &tool})
+	}
+	return tools, nil
+}
+
+func anthropicInput(
+	initialInstruction string,
+	messages []domain.Message,
+) ([]anthropic.TextBlockParam, []anthropic.MessageParam, error) {
+	system := make([]anthropic.TextBlockParam, 0)
+	if initialInstruction != "" {
+		system = append(system, anthropic.TextBlockParam{Text: initialInstruction})
+	}
+
+	conversation := make([]anthropic.MessageParam, 0, len(messages))
+	appendMessage := func(role anthropic.MessageParamRole, blocks []anthropic.ContentBlockParamUnion) {
+		if len(blocks) == 0 {
+			return
+		}
+		if len(conversation) > 0 && conversation[len(conversation)-1].Role == role {
+			conversation[len(conversation)-1].Content = append(
+				conversation[len(conversation)-1].Content,
+				blocks...,
+			)
+			return
+		}
+		conversation = append(conversation, anthropic.MessageParam{
+			Role:    role,
+			Content: blocks,
+		})
+	}
+
+	for _, message := range messages {
+		if !message.Role.Valid() {
+			return nil, nil, fmt.Errorf("message %q has invalid role %q", message.ID, message.Role)
+		}
+
+		switch message.Role {
+		case domain.RoleSystem:
+			blocks, err := anthropicSystemBlocks(message)
+			if err != nil {
+				return nil, nil, err
+			}
+			system = append(system, blocks...)
+		case domain.RoleUser:
+			blocks, err := anthropicUserBlocks(message)
+			if err != nil {
+				return nil, nil, err
+			}
+			appendMessage(anthropic.MessageParamRoleUser, blocks)
+		case domain.RoleAssistant:
+			blocks, err := anthropicAssistantBlocks(message)
+			if err != nil {
+				return nil, nil, err
+			}
+			appendMessage(anthropic.MessageParamRoleAssistant, blocks)
+		case domain.RoleTool:
+			blocks, err := anthropicToolResultBlocks(message)
+			if err != nil {
+				return nil, nil, err
+			}
+			appendMessage(anthropic.MessageParamRoleUser, blocks)
+		}
+	}
+	return system, conversation, nil
+}
+
+func anthropicSystemBlocks(message domain.Message) ([]anthropic.TextBlockParam, error) {
+	blocks := make([]anthropic.TextBlockParam, 0, len(message.Parts))
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			blocks = append(blocks, anthropic.TextBlockParam{Text: value.Text})
+		case *domain.TextPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil text part", message.ID)
+			}
+			blocks = append(blocks, anthropic.TextBlockParam{Text: value.Text})
+		case nil:
+			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
+		default:
+			return nil, fmt.Errorf("system message %q contains unsupported content part %T", message.ID, part)
+		}
+	}
+	return blocks, nil
+}
+
+func anthropicUserBlocks(message domain.Message) ([]anthropic.ContentBlockParamUnion, error) {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(message.Parts))
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			blocks = append(blocks, anthropic.NewTextBlock(value.Text))
+		case *domain.TextPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil text part", message.ID)
+			}
+			blocks = append(blocks, anthropic.NewTextBlock(value.Text))
+		case domain.ToolResultPart:
+			blocks = append(blocks, anthropic.NewToolResultBlock(
+				value.CallID,
+				value.Content,
+				value.IsError,
+			))
+		case *domain.ToolResultPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil tool result part", message.ID)
+			}
+			blocks = append(blocks, anthropic.NewToolResultBlock(
+				value.CallID,
+				value.Content,
+				value.IsError,
+			))
+		case domain.ImagePart, *domain.ImagePart:
+			return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
+		case domain.FilePart, *domain.FilePart:
+			return nil, fmt.Errorf("message %q contains a file asset that has no resolvable content", message.ID)
+		case nil:
+			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
+		default:
+			return nil, fmt.Errorf("user message %q contains unsupported content part %T", message.ID, part)
+		}
+	}
+	return blocks, nil
+}
+
+func anthropicAssistantBlocks(message domain.Message) ([]anthropic.ContentBlockParamUnion, error) {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(message.Parts))
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			blocks = append(blocks, anthropic.NewTextBlock(value.Text))
+		case *domain.TextPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil text part", message.ID)
+			}
+			blocks = append(blocks, anthropic.NewTextBlock(value.Text))
+		case domain.ToolCallPart:
+			block, err := anthropicToolUseBlock(value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
+		case *domain.ToolCallPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil tool call part", message.ID)
+			}
+			block, err := anthropicToolUseBlock(*value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
+		case domain.ReasoningPart:
+			block, err := anthropicReasoningBlock(value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			if block != nil {
+				blocks = append(blocks, *block)
+			}
+		case *domain.ReasoningPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil reasoning part", message.ID)
+			}
+			block, err := anthropicReasoningBlock(*value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			if block != nil {
+				blocks = append(blocks, *block)
+			}
+		case domain.ImagePart, *domain.ImagePart:
+			return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
+		case domain.FilePart, *domain.FilePart:
+			return nil, fmt.Errorf("message %q contains a file asset that has no resolvable content", message.ID)
+		case nil:
+			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
+		default:
+			return nil, fmt.Errorf("assistant message %q contains unsupported content part %T", message.ID, part)
+		}
+	}
+	return blocks, nil
+}
+
+func anthropicToolResultBlocks(message domain.Message) ([]anthropic.ContentBlockParamUnion, error) {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(message.Parts))
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.ToolResultPart:
+			blocks = append(blocks, anthropic.NewToolResultBlock(
+				value.CallID,
+				value.Content,
+				value.IsError,
+			))
+		case *domain.ToolResultPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil tool result part", message.ID)
+			}
+			blocks = append(blocks, anthropic.NewToolResultBlock(
+				value.CallID,
+				value.Content,
+				value.IsError,
+			))
+		case nil:
+			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
+		default:
+			return nil, fmt.Errorf("tool message %q contains unsupported content part %T", message.ID, part)
+		}
+	}
+	return blocks, nil
+}
+
+func anthropicToolUseBlock(part domain.ToolCallPart) (anthropic.ContentBlockParamUnion, error) {
+	input, err := decodeJSONValue(part.Arguments)
+	if err != nil {
+		return anthropic.ContentBlockParamUnion{}, fmt.Errorf("tool call %q arguments: %w", part.CallID, err)
+	}
+	return anthropic.NewToolUseBlock(part.CallID, input, part.Name), nil
+}
+
+func anthropicReasoningBlock(part domain.ReasoningPart) (*anthropic.ContentBlockParamUnion, error) {
+	if part.Provider != "" && part.Provider != "anthropic" {
+		return nil, nil
+	}
+	if len(part.ProviderData) == 0 {
+		return nil, nil
+	}
+
+	var raw struct {
+		Type      string `json:"type"`
+		Thinking  string `json:"thinking"`
+		Signature string `json:"signature"`
+		Data      string `json:"data"`
+	}
+	if err := json.Unmarshal(part.ProviderData, &raw); err != nil {
+		return nil, fmt.Errorf("anthropic reasoning data: %w", err)
+	}
+
+	var block anthropic.ContentBlockParamUnion
+	switch raw.Type {
+	case "thinking":
+		block = anthropic.NewThinkingBlock(raw.Signature, raw.Thinking)
+	case "redacted_thinking":
+		block = anthropic.NewRedactedThinkingBlock(raw.Data)
+	default:
+		return nil, fmt.Errorf("unsupported anthropic reasoning block type %q", raw.Type)
+	}
+	return &block, nil
+}
+
+func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart, error) {
+	parts := make([]domain.ContentPart, 0, len(blocks))
+	for _, item := range blocks {
+		switch block := item.AsAny().(type) {
+		case anthropic.TextBlock:
+			parts = append(parts, domain.TextPart{Text: block.Text})
+		case anthropic.ToolUseBlock:
+			input, err := decodeJSONObject(block.Input)
+			if err != nil {
+				return nil, fmt.Errorf("tool call %q input: %w", block.ID, err)
+			}
+			encodedInput, err := json.Marshal(input)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, domain.ToolCallPart{
+				CallID:    block.ID,
+				Name:      block.Name,
+				Arguments: encodedInput,
+			})
+		case anthropic.ThinkingBlock:
+			parts = append(parts, domain.ReasoningPart{
+				Content:      block.Thinking,
+				Provider:     "anthropic",
+				ProviderData: append(json.RawMessage(nil), item.RawJSON()...),
+			})
+		case anthropic.RedactedThinkingBlock:
+			parts = append(parts, domain.ReasoningPart{
+				Provider:     "anthropic",
+				ProviderData: append(json.RawMessage(nil), item.RawJSON()...),
+			})
+		default:
+			return nil, fmt.Errorf("unsupported content block type %q", item.Type)
+		}
+	}
+	return parts, nil
+}
+
+func anthropicStopReason(reason string) domain.LLMStopReason {
+	switch reason {
+	case "end_turn":
+		return domain.LLMStopReasonEndTurn
+	case "tool_use":
+		return domain.LLMStopReasonToolCalls
+	case "max_tokens":
+		return domain.LLMStopReasonMaxTokens
+	case "stop_sequence":
+		return domain.LLMStopReasonStopSequence
+	case "refusal":
+		return domain.LLMStopReasonRefusal
+	case "pause_turn":
+		return domain.LLMStopReasonPause
+	default:
+		return domain.LLMStopReasonOther
+	}
+}
