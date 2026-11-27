@@ -1,0 +1,185 @@
+package repository
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	sqlitegorm "github.com/glebarez/sqlite"
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/storage/sqlite/migration"
+	"gorm.io/gorm"
+)
+
+// TestRepositoriesPreserveRawAndDeriveCompactedSurface 验证仓储保留原始消息并能派生压缩视图。
+func TestRepositoriesPreserveRawAndDeriveCompactedSurface(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	location := time.UTC
+	sessions := NewSessionStore(db, location)
+	messages := NewMessageStore(db, location)
+	compactions := NewCompactionStore(db, location)
+	ctx := context.Background()
+
+	if err := sessions.Create(ctx, &domain.Session{
+		ID:        "session-1",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	appended, err := messages.Append(ctx, []domain.Message{
+		{
+			SessionID:    "session-1",
+			TurnID:       "turn-1",
+			TurnSequence: 1,
+			Role:         domain.RoleUser,
+			Parts:        []domain.ContentPart{domain.TextPart{Text: "old one"}},
+			CreatedAt:    time.Now(),
+		},
+		{
+			SessionID:    "session-1",
+			TurnID:       "turn-1",
+			TurnSequence: 1,
+			Role:         domain.RoleAssistant,
+			Parts:        []domain.ContentPart{domain.TextPart{Text: "old two"}},
+			CreatedAt:    time.Now(),
+		},
+		{
+			SessionID:    "session-1",
+			TurnID:       "turn-2",
+			TurnSequence: 2,
+			Role:         domain.RoleUser,
+			Parts:        []domain.ContentPart{domain.TextPart{Text: "latest"}},
+			CreatedAt:    time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Append() error = %v", err)
+	}
+	if appended[0].Sequence != 1 || appended[1].Sequence != 2 || appended[2].Sequence != 3 {
+		t.Fatalf("sequences = %d,%d,%d, want 1,2,3",
+			appended[0].Sequence,
+			appended[1].Sequence,
+			appended[2].Sequence,
+		)
+	}
+
+	summaryMessage := domain.Message{
+		ID:           "summary-1",
+		Role:         domain.RoleUser,
+		TurnID:       "turn-2",
+		TurnSequence: 2,
+		Source:       domain.MessageSource{Kind: domain.MessageSourceCompaction},
+		Parts: []domain.ContentPart{
+			domain.TextPart{Text: "<compacted-summary>old facts</compacted-summary>"},
+		},
+		CreatedAt: time.Now(),
+	}
+	if err := compactions.Append(ctx, domain.ContextCompaction{
+		ID:                 "compaction-1",
+		SessionID:          "session-1",
+		TurnID:             "turn-2",
+		TurnSequence:       2,
+		Summary:            "old facts",
+		SummaryMessage:     summaryMessage,
+		ShadowedMessageIDs: []string{appended[0].ID, appended[1].ID},
+		StartSequence:      1,
+		EndSequence:        2,
+		BeforeTokens:       100,
+		AfterTokens:        20,
+		CreatedAt:          time.Now(),
+	}); err != nil {
+		t.Fatalf("AppendCompaction() error = %v", err)
+	}
+
+	raw, err := messages.List(ctx, "session-1")
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	storedCompactions, err := compactions.List(ctx, "session-1")
+	if err != nil {
+		t.Fatalf("compactions.List() error = %v", err)
+	}
+	surface := domain.BuildVisibleMessages(raw, storedCompactions)
+	if len(surface) != 2 {
+		t.Fatalf("surface length = %d, want 2", len(surface))
+	}
+	if !strings.Contains(messageText(surface[0]), "compacted-summary") {
+		t.Fatalf("surface[0] = %q, want summary", messageText(surface[0]))
+	}
+	if got := messageText(surface[1]); got != "latest" {
+		t.Fatalf("surface[1] = %q, want latest", got)
+	}
+	if surface[0].TurnSequence != 2 {
+		t.Fatalf("summary turn sequence = %d, want 2", surface[0].TurnSequence)
+	}
+
+	if len(raw) != 3 {
+		t.Fatalf("raw messages = %d, want 3", len(raw))
+	}
+	if messageText(raw[0]) != "old one" {
+		t.Fatal("raw messages were rewritten")
+	}
+}
+
+// TestSchemaHasNoForeignKeys 验证所有业务表都没有外键约束。
+func TestSchemaHasNoForeignKeys(t *testing.T) {
+	db := openPersistenceTestDB(t)
+
+	var tables []string
+	if err := db.Raw(`
+		SELECT name
+		FROM sqlite_schema
+		WHERE type = 'table'
+		  AND name NOT LIKE 'sqlite_%'
+		  AND name NOT LIKE 'goose_%'
+	`).Scan(&tables).Error; err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	for _, table := range tables {
+		var count int
+		if err := db.Raw(
+			"SELECT COUNT(*) FROM pragma_foreign_key_list(?)",
+			table,
+		).Scan(&count).Error; err != nil {
+			t.Fatalf("list foreign keys for %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("table %s declares %d foreign keys, want 0", table, count)
+		}
+	}
+}
+
+// openPersistenceTestDB 创建并迁移仓储测试数据库。
+func openPersistenceTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlitegorm.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql db: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	if err := migration.Up(context.Background(), sqlDB); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+	})
+	return db
+}
+
+// messageText 拼接消息中的文本分段。
+func messageText(message domain.Message) string {
+	var text strings.Builder
+	for _, part := range message.Parts {
+		if value, ok := part.(domain.TextPart); ok {
+			text.WriteString(value.Text)
+		}
+	}
+	return text.String()
+}

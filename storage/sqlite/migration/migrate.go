@@ -1,3 +1,4 @@
+// Package migration 从嵌入文件执行 SQLite schema 迁移。
 package migration
 
 import (
@@ -10,9 +11,12 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
+// migrationFiles 保存随程序嵌入的 SQL 迁移文件。
+//
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// Up 按版本顺序执行所有尚未应用的迁移。
 func Up(ctx context.Context, db *sql.DB) error {
 	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {

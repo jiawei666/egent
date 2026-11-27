@@ -13,16 +13,23 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
+// readTool 按行读取 UTF-8 文本文件。
 type readTool struct {
+	// baseTool 提供工作区根目录路径解析。
 	baseTool
 }
 
+// readInput 是 read 工具的参数。
 type readInput struct {
-	Path   string `json:"path"`
-	Offset int    `json:"offset"`
-	Limit  int    `json:"limit"`
+	// Path 是要读取的文件路径。
+	Path string `json:"path"`
+	// Offset 是开始读取的行号，从 1 开始。
+	Offset int `json:"offset"`
+	// Limit 是最多读取的行数。
+	Limit int `json:"limit"`
 }
 
+// Definition 返回 read 工具的描述和参数 schema。
 func (t *readTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "read",
@@ -36,7 +43,12 @@ func (t *readTool) Definition() domain.ToolDefinition {
 	}
 }
 
-func (t *readTool) Execute(ctx context.Context, arguments json.RawMessage) domain.ToolResult {
+// Execute 逐行读取指定范围，并限制总行数与总字节数。
+func (t *readTool) Execute(
+	ctx context.Context,
+	_ domain.ToolExecutionContext,
+	arguments json.RawMessage,
+) domain.ToolResult {
 	var input readInput
 	if err := decodeArguments(arguments, &input); err != nil {
 		return errorResult(err)
@@ -128,4 +140,9 @@ func (t *readTool) Execute(ctx context.Context, arguments json.RawMessage) domai
 		}
 	}
 	return domain.ToolResult{Content: content}
+}
+
+// IsConcurrencySafe 报告只读文件可以与其他工具并发。
+func (t *readTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return true
 }

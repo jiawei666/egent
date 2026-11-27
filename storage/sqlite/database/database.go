@@ -1,3 +1,4 @@
+// Package database 负责打开 SQLite、配置 PRAGMA、执行迁移并装配仓储。
 package database
 
 import (
@@ -13,13 +14,21 @@ import (
 	"gorm.io/gorm"
 )
 
+// Database 汇总一个已打开的 SQLite 连接及其各领域仓储。
 type Database struct {
-	db       *gorm.DB
+	// db 是底层 GORM 数据库句柄。
+	db *gorm.DB
+	// Sessions 是会话仓储。
 	Sessions *repository.SessionStore
+	// Messages 是消息仓储。
 	Messages *repository.MessageStore
-	Assets   *repository.AssetStore
+	// Compactions 是上下文压缩检查点仓储。
+	Compactions *repository.CompactionStore
+	// Assets 是附件元数据仓储。
+	Assets *repository.AssetStore
 }
 
+// Open 读取全局配置，打开 SQLite，执行迁移并返回仓储集合。
 func Open(ctx context.Context) (*Database, error) {
 	path := config.Default.SQLite.Path
 	if path == "" {
@@ -56,14 +65,19 @@ func Open(ctx context.Context) (*Database, error) {
 		return nil, err
 	}
 
+	messages := repository.NewMessageStore(db, location)
+	compactions := repository.NewCompactionStore(db, location)
+	sessions := repository.NewSessionStore(db, location)
 	return &Database{
-		db:       db,
-		Sessions: repository.NewSessionStore(db, location),
-		Messages: repository.NewMessageStore(db, location),
-		Assets:   repository.NewAssetStore(db, location),
+		db:          db,
+		Sessions:    sessions,
+		Messages:    messages,
+		Compactions: compactions,
+		Assets:      repository.NewAssetStore(db, location),
 	}, nil
 }
 
+// Close 关闭底层 SQLite 连接。
 func (d *Database) Close() error {
 	sqlDB, err := d.db.DB()
 	if err != nil {
@@ -75,9 +89,9 @@ func (d *Database) Close() error {
 	return nil
 }
 
+// configureSQLite 设置 WAL、忙等待超时和同步级别。
 func configureSQLite(ctx context.Context, db *sql.DB) error {
 	pragmas := []string{
-		"PRAGMA foreign_keys = ON",
 		"PRAGMA journal_mode = WAL",
 		"PRAGMA busy_timeout = 5000",
 		"PRAGMA synchronous = NORMAL",

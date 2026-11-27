@@ -12,16 +12,23 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
+// findTool 按 glob 查找文件和目录。
 type findTool struct {
+	// baseTool 提供工作区根目录路径解析。
 	baseTool
 }
 
+// findInput 是 find 工具的参数。
 type findInput struct {
+	// Pattern 是相对于搜索目录的 glob 模式。
 	Pattern string `json:"pattern"`
-	Path    string `json:"path"`
-	Limit   int    `json:"limit"`
+	// Path 是搜索起始路径。
+	Path string `json:"path"`
+	// Limit 是最多返回的结果数。
+	Limit int `json:"limit"`
 }
 
+// Definition 返回 find 工具的描述和参数 schema。
 func (t *findTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name:        "find",
@@ -34,7 +41,12 @@ func (t *findTool) Definition() domain.ToolDefinition {
 	}
 }
 
-func (t *findTool) Execute(ctx context.Context, arguments json.RawMessage) domain.ToolResult {
+// Execute 遍历搜索路径，过滤 .gitignore 并返回排序后的相对路径。
+func (t *findTool) Execute(
+	ctx context.Context,
+	_ domain.ToolExecutionContext,
+	arguments json.RawMessage,
+) domain.ToolResult {
 	var input findInput
 	if err := decodeArguments(arguments, &input); err != nil {
 		return errorResult(err)
@@ -121,4 +133,9 @@ func (t *findTool) Execute(ctx context.Context, arguments json.RawMessage) domai
 		content += fmt.Sprintf("\n\n[%s output limit reached.]", formatSize(defaultMaxBytes))
 	}
 	return domain.ToolResult{Content: content}
+}
+
+// IsConcurrencySafe 报告只读文件查找可以与其他工具并发。
+func (t *findTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return true
 }

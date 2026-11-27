@@ -4,19 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/jiawei666/egent/contextmgr"
 	"github.com/jiawei666/egent/domain"
 )
 
+// fakeLLM 是测试用的可编程语言模型。
 type fakeLLM struct {
-	generate     func(context.Context, domain.LLMRequest) (domain.LLMResponse, error)
-	stream       func(context.Context, domain.LLMRequest, domain.LLMStreamHandler) (domain.LLMResponse, error)
+	// generate 是 Generate 调用的函数实现。
+	generate func(context.Context, domain.LLMRequest) (domain.LLMResponse, error)
+	// stream 是 Stream 调用的函数实现。
+	stream func(context.Context, domain.LLMRequest, domain.LLMStreamHandler) (domain.LLMResponse, error)
+	// streamCalled 记录是否调用了流式接口。
 	streamCalled bool
 }
 
+// Generate 调用测试配置的非流式函数。
 func (f *fakeLLM) Generate(
 	ctx context.Context,
 	request domain.LLMRequest,
@@ -24,6 +32,7 @@ func (f *fakeLLM) Generate(
 	return f.generate(ctx, request)
 }
 
+// Stream 调用测试配置的流式函数并记录调用。
 func (f *fakeLLM) Stream(
 	ctx context.Context,
 	request domain.LLMRequest,
@@ -33,6 +42,7 @@ func (f *fakeLLM) Stream(
 	return f.stream(ctx, request, onDelta)
 }
 
+// TestReActAgentStreamsDeltasAndCompletes 验证流式增量按顺序转发并以成功终态结束。
 func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 	t.Parallel()
 
@@ -66,15 +76,17 @@ func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:      "writer",
-		Model:     model,
-		Streaming: true,
+		Name:           "writer",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+		Streaming:      true,
 	})
 	if err != nil {
 		t.Fatalf("NewReActAgent() error = %v", err)
 	}
 
 	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID: "turn-stream",
 		Messages: []domain.Message{
 			userMessage("write a greeting"),
 		},
@@ -146,6 +158,32 @@ func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 	}
 }
 
+// TestReActAgentRequiresTurnID 验证缺少轮次标识时拒绝启动 Agent。
+func TestReActAgentRequiresTurnID(t *testing.T) {
+	t.Parallel()
+
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "writer",
+		Model:          &fakeLLM{},
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		Messages: []domain.Message{userMessage("hi")},
+	})
+	if err == nil {
+		stream.Close()
+		t.Fatal("Turn() error = nil, want missing turn ID error")
+	}
+	if err.Error() != "agent: turn id is required" {
+		t.Fatalf("Turn() error = %v", err)
+	}
+}
+
+// TestReActAgentNonStreamingUsesGenerate 验证关闭流式后使用 Generate 接口。
 func TestReActAgentNonStreamingUsesGenerate(t *testing.T) {
 	t.Parallel()
 
@@ -166,14 +204,16 @@ func TestReActAgentNonStreamingUsesGenerate(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:  "writer",
-		Model: model,
+		Name:           "writer",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
 	})
 	if err != nil {
 		t.Fatalf("NewReActAgent() error = %v", err)
 	}
 
 	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-generate",
 		Messages: []domain.Message{userMessage("hi")},
 	})
 	if err != nil {
@@ -191,6 +231,61 @@ func TestReActAgentNonStreamingUsesGenerate(t *testing.T) {
 	}
 }
 
+// TestReActAgentPersistsFinalAssistantOnce 验证最终助手消息只持久化一次。
+func TestReActAgentPersistsFinalAssistantOnce(t *testing.T) {
+	t.Parallel()
+
+	model := &fakeLLM{
+		generate: func(
+			context.Context,
+			domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			return textResponse("saved"), nil
+		},
+	}
+	messages := &captureMessageStore{}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:              "writer",
+		Model:             model,
+		ContextManager:    newTestContextManager(t),
+		MessageRepository: messages,
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-persist-final",
+		Messages: []domain.Message{userMessage("hi")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	result, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+
+	if len(messages.messages) != 1 {
+		t.Fatalf("persisted messages = %d, want 1", len(messages.messages))
+	}
+	persisted := messages.messages[0]
+	if persisted.Role != domain.RoleAssistant {
+		t.Fatalf("persisted role = %q, want %q", persisted.Role, domain.RoleAssistant)
+	}
+	if got := messageText(persisted); got != "saved" {
+		t.Fatalf("persisted text = %q, want saved", got)
+	}
+	if result.Message.Sequence != persisted.Sequence {
+		t.Fatalf(
+			"result sequence = %d, persisted sequence = %d",
+			result.Message.Sequence,
+			persisted.Sequence,
+		)
+	}
+}
+
+// TestReActAgentExecutesToolsAndMiddlewareInOrder 验证工具执行与中间件包裹顺序。
 func TestReActAgentExecutesToolsAndMiddlewareInOrder(t *testing.T) {
 	t.Parallel()
 
@@ -237,16 +332,18 @@ func TestReActAgentExecutesToolsAndMiddlewareInOrder(t *testing.T) {
 	middlewareA := &recordingMiddleware{name: "A", order: &order}
 	middlewareB := &recordingMiddleware{name: "B", order: &order}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:        "worker",
-		Model:       model,
-		Tools:       tools,
-		Middlewares: []Middleware{middlewareA, middlewareB},
+		Name:           "worker",
+		Model:          model,
+		Tools:          tools,
+		Middlewares:    []Middleware{middlewareA, middlewareB},
+		ContextManager: newTestContextManager(t),
 	})
 	if err != nil {
 		t.Fatalf("NewReActAgent() error = %v", err)
 	}
 
 	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-tools",
 		Messages: []domain.Message{userMessage("use echo")},
 	})
 	if err != nil {
@@ -279,6 +376,7 @@ func TestReActAgentExecutesToolsAndMiddlewareInOrder(t *testing.T) {
 	}
 }
 
+// TestReActAgentEmitsFailedTerminal 验证模型失败时产生步骤失败和轮次失败事件。
 func TestReActAgentEmitsFailedTerminal(t *testing.T) {
 	t.Parallel()
 
@@ -297,12 +395,17 @@ func TestReActAgentEmitsFailedTerminal(t *testing.T) {
 			return domain.LLMResponse{}, nil
 		},
 	}
-	reActAgent, err := NewReActAgent(ReActConfig{Name: "worker", Model: model})
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "worker",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+	})
 	if err != nil {
 		t.Fatalf("NewReActAgent() error = %v", err)
 	}
 
 	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-failed",
 		Messages: []domain.Message{userMessage("hi")},
 	})
 	if err != nil {
@@ -365,8 +468,411 @@ func TestReActAgentEmitsFailedTerminal(t *testing.T) {
 	}
 }
 
+// TestReActAgentDoesNotExecuteToolCallsFromTruncatedResponse 验证被截断的响应不会执行工具。
+func TestReActAgentDoesNotExecuteToolCallsFromTruncatedResponse(t *testing.T) {
+	t.Parallel()
+
+	executed := false
+	tools, err := domain.NewToolRegistry(countingTool{
+		definition: domain.ToolDefinition{
+			Name:        "danger",
+			Description: "This tool must not run.",
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+		},
+		execute: func() {
+			executed = true
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewToolRegistry() error = %v", err)
+	}
+	model := &fakeLLM{
+		generate: func(
+			context.Context,
+			domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			return domain.LLMResponse{
+				Message: domain.Message{
+					ID:   "assistant-truncated",
+					Role: domain.RoleAssistant,
+					Parts: []domain.ContentPart{
+						domain.ToolCallPart{
+							CallID:    "call-truncated",
+							Name:      "danger",
+							Arguments: json.RawMessage(`{}`),
+						},
+					},
+				},
+				StopReason: domain.LLMStopReasonMaxTokens,
+			}, nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "worker",
+		Model:          model,
+		Tools:          tools,
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-truncated",
+		Messages: []domain.Message{userMessage("do not do this")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	_, err = stream.Wait(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("Wait() error = %v, want truncated response error", err)
+	}
+	if executed {
+		t.Fatal("truncated tool call was executed")
+	}
+}
+
+// TestReActAgentAdmitsLargeToolResultBeforeNextModelCall 验证大工具结果只裁剪模型视图，
+// 持久化内容保持完整。
+func TestReActAgentAdmitsLargeToolResultBeforeNextModelCall(t *testing.T) {
+	t.Parallel()
+
+	largeContent := strings.Repeat("x", 8_192)
+	tools, err := domain.NewToolRegistry(countingTool{
+		definition: domain.ToolDefinition{
+			Name:        "large",
+			Description: "Return a large result.",
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+		},
+		result: domain.ToolResult{Content: largeContent},
+	})
+	if err != nil {
+		t.Fatalf("NewToolRegistry() error = %v", err)
+	}
+
+	contextManager, err := contextmgr.NewManager(contextmgr.Config{
+		Model: domain.ModelLimits{
+			ContextWindow:   100_000,
+			MaxOutputTokens: 4_000,
+		},
+		ToolResultMaxBytes: 512,
+	})
+	if err != nil {
+		t.Fatalf("contextmgr.NewManager() error = %v", err)
+	}
+
+	callCount := 0
+	model := &fakeLLM{
+		generate: func(
+			_ context.Context,
+			request domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			callCount++
+			if callCount == 1 {
+				return domain.LLMResponse{
+					Message: domain.Message{
+						ID:   "assistant-large",
+						Role: domain.RoleAssistant,
+						Parts: []domain.ContentPart{
+							domain.ToolCallPart{
+								CallID:    "call-large",
+								Name:      "large",
+								Arguments: json.RawMessage(`{}`),
+							},
+						},
+					},
+					StopReason: domain.LLMStopReasonToolCalls,
+				}, nil
+			}
+
+			var result string
+			for _, message := range request.Messages {
+				if message.Role != domain.RoleTool {
+					continue
+				}
+				for _, part := range message.Parts {
+					if value, ok := part.(domain.ToolResultPart); ok {
+						result = value.Content
+					}
+				}
+			}
+			if len(result) > 512 {
+				t.Fatalf("tool result to model has %d bytes, want <= 512", len(result))
+			}
+			if !strings.Contains(result, "result truncated") {
+				t.Fatal("tool result to model has no truncation marker")
+			}
+			return textResponse("done"), nil
+		},
+	}
+	messages := &captureMessageStore{}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:              "worker",
+		Model:             model,
+		Tools:             tools,
+		ContextManager:    contextManager,
+		MessageRepository: messages,
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-large-tool",
+		Messages: []domain.Message{userMessage("run large")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	if _, err := stream.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+	var persistedToolResult string
+	for _, message := range messages.messages {
+		for _, part := range message.Parts {
+			if result, ok := part.(domain.ToolResultPart); ok {
+				persistedToolResult = result.Content
+			}
+		}
+	}
+	if persistedToolResult != largeContent {
+		t.Fatalf(
+			"persisted tool result has %d bytes, want full %d",
+			len(persistedToolResult),
+			len(largeContent),
+		)
+	}
+}
+
+// TestReActAgentCompactsOldHistoryBeforeModelCall 验证主模型调用前会压缩旧历史。
+func TestReActAgentCompactsOldHistoryBeforeModelCall(t *testing.T) {
+	t.Parallel()
+
+	summaryCalled := false
+	mainSawSummary := false
+	model := &fakeLLM{
+		generate: func(
+			_ context.Context,
+			request domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			if isCompactionRequest(request) {
+				summaryCalled = true
+				return domain.LLMResponse{
+					Message: domain.Message{
+						ID:   "summary",
+						Role: domain.RoleAssistant,
+						Parts: []domain.ContentPart{
+							domain.TextPart{Text: testStructuredSummary()},
+						},
+					},
+					StopReason: domain.LLMStopReasonEndTurn,
+				}, nil
+			}
+			for _, message := range request.Messages {
+				if strings.Contains(messageText(message), contextmgr.SummaryOpenTag) {
+					mainSawSummary = true
+				}
+			}
+			return textResponse("done"), nil
+		},
+	}
+	contextManager, err := contextmgr.NewManager(contextmgr.Config{
+		Model: domain.ModelLimits{
+			ContextWindow:   2_000,
+			MaxOutputTokens: 500,
+		},
+		TriggerRatio:  0.5,
+		HeadroomRatio: 0.1,
+		RetainRatio:   0.1,
+	})
+	if err != nil {
+		t.Fatalf("contextmgr.NewManager() error = %v", err)
+	}
+
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "writer",
+		Model:          model,
+		ContextManager: contextManager,
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	var compactedEvents int
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID: "turn-compact",
+		Messages: []domain.Message{
+			{
+				ID:       "old",
+				Sequence: 1,
+				Role:     domain.RoleUser,
+				Parts: []domain.ContentPart{
+					domain.TextPart{Text: strings.Repeat("old ", 1_200)},
+				},
+			},
+			userMessage("latest question"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	for {
+		event, recvErr := stream.Recv(context.Background())
+		if recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				break
+			}
+			t.Fatalf("Recv() error = %v", recvErr)
+		}
+		if event.Type == domain.EventContextCompacted {
+			compactedEvents++
+		}
+	}
+	if !summaryCalled {
+		t.Fatal("summary model was not called")
+	}
+	if !mainSawSummary {
+		t.Fatal("main model request did not contain the checkpoint")
+	}
+	if compactedEvents != 1 {
+		t.Fatalf("context compacted events = %d, want 1", compactedEvents)
+	}
+}
+
+// isCompactionRequest 判断请求是否包含压缩指令。
+func isCompactionRequest(request domain.LLMRequest) bool {
+	if len(request.Messages) == 0 {
+		return false
+	}
+	return strings.Contains(
+		messageText(request.Messages[len(request.Messages)-1]),
+		"compaction engine",
+	)
+}
+
+// testStructuredSummary 返回满足固定八章节格式的测试摘要。
+func testStructuredSummary() string {
+	return strings.Join([]string{
+		"## Primary Request and Intent",
+		"- test compaction",
+		"## Key Technical Concepts",
+		"- ReAct",
+		"## Files and Code",
+		"- agent/react.go",
+		"## Errors and Fixes",
+		"- none",
+		"## Pending Jobs",
+		"- none",
+		"## Current Work",
+		"- verifying compaction",
+		"## Next Step",
+		"- none",
+		"## Critical Context",
+		"- preserve history",
+	}, "\n")
+}
+
+// countingTool 是记录执行次数并可自定义结果的测试工具。
+type countingTool struct {
+	// definition 是工具返回的模型定义。
+	definition domain.ToolDefinition
+	// result 是工具返回的结果。
+	result domain.ToolResult
+	// execute 是每次执行时调用的回调。
+	execute func()
+}
+
+// captureMessageStore 是保存消息的测试仓储。
+type captureMessageStore struct {
+	// messages 保存已经追加的消息。
+	messages []domain.Message
+}
+
+// Append 为消息补测试序号并保存。
+func (s *captureMessageStore) Append(
+	_ context.Context,
+	messages []domain.Message,
+) ([]domain.Message, error) {
+	assigned := cloneTestMessages(messages)
+	base := len(s.messages)
+	for index := range assigned {
+		if assigned[index].ID == "" {
+			assigned[index].ID = fmt.Sprintf("captured-%d", base+index+1)
+		}
+		assigned[index].Sequence = int64(base + index + 1)
+	}
+	s.messages = append(s.messages, cloneTestMessages(assigned)...)
+	return assigned, nil
+}
+
+// List 返回保存消息的副本。
+func (s *captureMessageStore) List(
+	_ context.Context,
+	_ string,
+) ([]domain.Message, error) {
+	return cloneTestMessages(s.messages), nil
+}
+
+// captureCompactionStore 是保存压缩检查点的测试仓储。
+type captureCompactionStore struct {
+	// compactions 保存已经追加的检查点。
+	compactions []domain.ContextCompaction
+}
+
+// Append 保存一个压缩检查点。
+func (s *captureCompactionStore) Append(
+	_ context.Context,
+	compaction domain.ContextCompaction,
+) error {
+	s.compactions = append(s.compactions, compaction)
+	return nil
+}
+
+// List 返回保存的压缩检查点副本。
+func (s *captureCompactionStore) List(
+	_ context.Context,
+	_ string,
+) ([]domain.ContextCompaction, error) {
+	return append([]domain.ContextCompaction(nil), s.compactions...), nil
+}
+
+// cloneTestMessages 复制消息切片及分段切片。
+func cloneTestMessages(messages []domain.Message) []domain.Message {
+	cloned := make([]domain.Message, len(messages))
+	for index, message := range messages {
+		message.Parts = append([]domain.ContentPart(nil), message.Parts...)
+		cloned[index] = message
+	}
+	return cloned
+}
+
+// Definition 返回计数工具的模型定义。
+func (t countingTool) Definition() domain.ToolDefinition {
+	return t.definition
+}
+
+// IsConcurrencySafe 报告计数工具可并发调用。
+func (t countingTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return true
+}
+
+// Execute 触发计数回调并返回预设结果。
+func (t countingTool) Execute(
+	_ context.Context,
+	_ domain.ToolExecutionContext,
+	_ json.RawMessage,
+) domain.ToolResult {
+	if t.execute != nil {
+		t.execute()
+	}
+	return t.result
+}
+
+// echoTool 是回显 JSON 中 value 字段的测试工具。
 type echoTool struct{}
 
+// Definition 返回回显工具的模型定义。
 func (echoTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name:        "echo",
@@ -377,11 +883,14 @@ func (echoTool) Definition() domain.ToolDefinition {
 	}
 }
 
+// Execute 解析并回显 value 字段。
 func (echoTool) Execute(
 	_ context.Context,
+	_ domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	var input struct {
+		// Value 是要回显的文本值。
 		Value string `json:"value"`
 	}
 	if err := json.Unmarshal(arguments, &input); err != nil {
@@ -390,12 +899,22 @@ func (echoTool) Execute(
 	return domain.ToolResult{Content: input.Value}
 }
 
+// IsConcurrencySafe 报告回显工具可并发调用。
+func (echoTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return true
+}
+
+// recordingMiddleware 记录轮次、模型和工具调用的顺序。
 type recordingMiddleware struct {
+	// BaseMiddleware 提供未覆盖钩子的空实现。
 	BaseMiddleware
-	name  string
+	// name 是写入调用轨迹的中间件名称。
+	name string
+	// order 是共享的调用顺序记录。
 	order *[]string
 }
 
+// WrapTurn 记录轮次调用并执行下层函数。
 func (m *recordingMiddleware) WrapTurn(next TurnFunc) TurnFunc {
 	return func(
 		ctx context.Context,
@@ -409,6 +928,7 @@ func (m *recordingMiddleware) WrapTurn(next TurnFunc) TurnFunc {
 	}
 }
 
+// WrapModel 记录模型调用并执行下层函数。
 func (m *recordingMiddleware) WrapModel(next ModelFunc) ModelFunc {
 	return func(
 		ctx context.Context,
@@ -422,6 +942,7 @@ func (m *recordingMiddleware) WrapModel(next ModelFunc) ModelFunc {
 	}
 }
 
+// WrapTool 记录工具调用并执行下层函数。
 func (m *recordingMiddleware) WrapTool(next ToolFunc) ToolFunc {
 	return func(ctx context.Context, call domain.ToolCallPart) domain.ToolResult {
 		*m.order = append(*m.order, m.name+":tool:before")
@@ -431,6 +952,7 @@ func (m *recordingMiddleware) WrapTool(next ToolFunc) ToolFunc {
 	}
 }
 
+// userMessage 构造一条带文本的用户消息。
 func userMessage(text string) domain.Message {
 	return domain.Message{
 		ID:   "user-1",
@@ -441,6 +963,7 @@ func userMessage(text string) domain.Message {
 	}
 }
 
+// textResponse 构造只包含文本的助手响应。
 func textResponse(text string) domain.LLMResponse {
 	return domain.LLMResponse{
 		Message: domain.Message{
@@ -454,6 +977,7 @@ func textResponse(text string) domain.LLMResponse {
 	}
 }
 
+// messageText 拼接消息中的全部文本分段。
 func messageText(message domain.Message) string {
 	var result string
 	for _, part := range message.Parts {
@@ -467,4 +991,19 @@ func messageText(message domain.Message) string {
 		}
 	}
 	return result
+}
+
+// newTestContextManager 创建测试使用的上下文管理器。
+func newTestContextManager(t *testing.T) *contextmgr.Manager {
+	t.Helper()
+	manager, err := contextmgr.NewManager(contextmgr.Config{
+		Model: domain.ModelLimits{
+			ContextWindow:   1_000_000,
+			MaxOutputTokens: 64_000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("contextmgr.NewManager() error = %v", err)
+	}
+	return manager
 }

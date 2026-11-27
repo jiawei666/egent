@@ -2,11 +2,57 @@ package domain
 
 import "time"
 
+// MessageSourceKind 标识消息的生产者；只有具体消费方确实需要区分时才应新增
+// 来源类型。
+type MessageSourceKind string
+
+const (
+	// MessageSourceUser 表示消息来自直接用户输入。
+	MessageSourceUser MessageSourceKind = "user"
+	// MessageSourceAgent 表示消息由 Agent 生成。
+	MessageSourceAgent MessageSourceKind = "agent"
+	// MessageSourceSubagent 表示消息由子 Agent 生成。
+	MessageSourceSubagent MessageSourceKind = "subagent"
+	// MessageSourceCompaction 表示消息是上下文压缩摘要。
+	MessageSourceCompaction MessageSourceKind = "compaction"
+)
+
+// MessageSource 记录只存在于宿主机侧的来源信息，不会进入提供商请求的线格式。
+// LLM 适配器只序列化角色和内容。
+//
+// 该字段用于权限判断：Agent 生成的提示或子 Agent 的结果不能被当作直接的人类
+// 消息。
+type MessageSource struct {
+	// Kind 是消息来源类别。
+	Kind MessageSourceKind `json:"kind,omitempty"`
+	// ParentTurnID 是产生该消息的父轮次标识。
+	ParentTurnID string `json:"parent_turn_id,omitempty"`
+	// ChildTurnID 是对应子 Agent 轮次的标识。
+	ChildTurnID string `json:"child_turn_id,omitempty"`
+	// CompactionID 是产生压缩摘要的检查点标识。
+	CompactionID string `json:"compaction_id,omitempty"`
+}
+
+// Message 是会话中的一条持久化消息。
 type Message struct {
-	ID        string
+	// ID 是消息在持久化存储中的唯一标识。
+	ID string
+	// SessionID 是消息所属会话的标识。
 	SessionID string
-	Sequence  int64
-	Role      Role
-	Parts     []ContentPart
+	// TurnID 是消息所属轮次的标识。
+	TurnID string
+	// TurnSequence 是消息所属轮次的单调递增序号。
+	TurnSequence uint64
+	// StepSeq 是产生或消费该消息的模型步骤序号，从 1 开始。
+	StepSeq int
+	// Sequence 是消息在会话内按可见顺序分配的序号。
+	Sequence int64
+	// Role 是消息在模型协议中的角色。
+	Role Role
+	// Parts 是消息内容的有序分段。
+	Parts []ContentPart
+	// Source 记录不发送给模型提供商的来源信息。
+	Source MessageSource
+	// CreatedAt 是消息创建时间。
 	CreatedAt time.Time
 }

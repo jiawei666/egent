@@ -1,12 +1,25 @@
 package domain
 
-// TurnInput is the initial conversation state for one agent turn.
+// TurnInput 是一次 Agent 轮次所需的对话状态和 Runtime 上下文。
 type TurnInput struct {
+	// TurnID 是当前轮次的唯一标识。
+	TurnID string
+	// SessionID 是当前会话标识。
+	SessionID string
+	// ParentTurnID 是父 Agent 轮次标识，没有父轮次时为空。
+	ParentTurnID string
+	// TurnSequence 是当前轮次在会话内单调递增的序号。
+	TurnSequence uint64
+	// Messages 是本轮开始时模型可见的历史消息及最新输入。
 	Messages []Message
+	// Inbox 接收轮次执行期间注入的跨步骤消息。
+	Inbox *MessageInbox
 }
 
-// TurnResult is the successful terminal output of one agent turn.
+// TurnResult 是一次 Agent 轮次成功结束时的输出。
 type TurnResult struct {
+	// Message 是最终助手消息。
 	Message Message
-	Usage   LLMUsage
+	// Usage 是本轮所有模型请求累计的 token 用量。
+	Usage LLMUsage
 }

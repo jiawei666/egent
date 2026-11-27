@@ -1,0 +1,347 @@
+// Package runtime 编排 Agent 轮次、会话历史、持久化和多订阅者事件广播。
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/jiawei666/egent/agent"
+	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
+)
+
+// AgentRegistration 描述注册到 Runtime 的 Agent。
+type AgentRegistration struct {
+	// Agent 是可启动轮次的 Agent 实现。
+	Agent agent.Agent
+}
+
+// Manager 协调轮次运行，并通过仓储持久化会话、消息和压缩检查点。
+type Manager struct {
+	// mu 保护 Runtime 的内存索引和缓存。
+	mu sync.RWMutex
+	// agents 按名称保存已注册的 Agent。
+	agents map[string]AgentRegistration
+	// turnHandles 按轮次标识保存活跃或近期轮次的句柄。
+	turnHandles map[string]*TurnHandle
+	// sessions 缓存会话的模型可见消息和轮次计数。
+	sessions map[string]*runtimeSession
+	// children 保存父轮次到直接子轮次的索引，用于递归等待。
+	children map[string]map[string]struct{}
+	// eventHubs 按会话标识保存多订阅者事件 Hub。
+	eventHubs map[string]*sessionEventHub
+	// sessionRepo 是会话事实的持久化仓储。
+	sessionRepo domain.SessionRepository
+	// messageRepo 是原始消息的持久化仓储。
+	messageRepo domain.MessageRepository
+	// compactionRepo 是上下文压缩检查点的持久化仓储。
+	compactionRepo domain.CompactionRepository
+}
+
+// NewManager 创建一个仅使用内存状态的 Runtime。
+func NewManager() *Manager {
+	return NewManagerWithRepositories(nil, nil, nil)
+}
+
+// NewManagerWithRepositories 创建由显式仓储支持的 Runtime。
+//
+// 仓储传 nil 时保持仅使用内存的行为，便于测试或无持久化运行。
+func NewManagerWithRepositories(
+	sessions domain.SessionRepository,
+	messages domain.MessageRepository,
+	compactions domain.CompactionRepository,
+) *Manager {
+	return &Manager{
+		agents:         make(map[string]AgentRegistration),
+		turnHandles:    make(map[string]*TurnHandle),
+		sessions:       make(map[string]*runtimeSession),
+		children:       make(map[string]map[string]struct{}),
+		eventHubs:      make(map[string]*sessionEventHub),
+		sessionRepo:    sessions,
+		messageRepo:    messages,
+		compactionRepo: compactions,
+	}
+}
+
+// RegisterAgent 注册一个名称唯一的 Agent。
+func (m *Manager) RegisterAgent(registration AgentRegistration) error {
+	if registration.Agent == nil {
+		return fmt.Errorf("runtime: registration agent is nil")
+	}
+	name := strings.TrimSpace(registration.Agent.Name())
+	if name == "" {
+		return fmt.Errorf("runtime: agent name is required")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.agents[name]; exists {
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeAgentAlreadyRegistered, name)
+	}
+	m.agents[name] = registration
+	return nil
+}
+
+// StartTurn 创建并异步启动一个 Agent 轮次。
+func (m *Manager) StartTurn(
+	ctx context.Context,
+	request StartTurnRequest,
+) (*TurnHandle, error) {
+	return m.startTurn(ctx, request, true)
+}
+
+// startTurn 完成会话校验、历史组装、持久化和轮次句柄注册。
+func (m *Manager) startTurn(
+	ctx context.Context,
+	request StartTurnRequest,
+	recordInput bool,
+) (*TurnHandle, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("runtime: context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(request.SessionID) == "" {
+		return nil, fmt.Errorf("runtime: session id is required")
+	}
+	if strings.TrimSpace(request.AgentName) == "" {
+		return nil, fmt.Errorf("runtime: agent name is required")
+	}
+	if recordInput && len(request.Input.Messages) == 0 {
+		return nil, fmt.Errorf("runtime: at least one input message is required")
+	}
+
+	m.mu.RLock()
+	registration, exists := m.agents[request.AgentName]
+	if request.ParentTurnID != "" {
+		if _, ok := m.turnHandles[request.ParentTurnID]; !ok {
+			m.mu.RUnlock()
+			return nil, fmt.Errorf(
+				"%w: parent turn %s",
+				apperrors.ErrRuntimeTurnNotFound,
+				request.ParentTurnID,
+			)
+		}
+	}
+	m.mu.RUnlock()
+	if !exists {
+		return nil, fmt.Errorf("%w: %s", apperrors.ErrRuntimeAgentNotFound, request.AgentName)
+	}
+
+	if err := m.requireSession(ctx, request.SessionID); err != nil {
+		return nil, err
+	}
+	turnSequence, err := m.allocateTurnSequence(ctx, request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	turnID := newTurnID()
+	info := TurnInfo{
+		TurnID:       turnID,
+		TurnSequence: turnSequence,
+		ParentTurnID: request.ParentTurnID,
+		SessionID:    request.SessionID,
+		AgentName:    request.AgentName,
+	}
+
+	// 公共调用方只传本轮新增输入；后续轮次复用入队时已经记录的消息。
+	input := request.Input
+	input.TurnID = turnID
+	input.SessionID = request.SessionID
+	input.ParentTurnID = request.ParentTurnID
+	input.TurnSequence = turnSequence
+	if recordInput {
+		messages, err := m.sessionMessagesWith(
+			ctx,
+			request.SessionID,
+			turnID,
+			turnSequence,
+			input.Messages,
+		)
+		if err != nil {
+			return nil, err
+		}
+		input.Messages = messages
+	} else {
+		messages, err := m.sessionMessages(ctx, request.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		input.Messages = messages
+	}
+	if len(input.Messages) == 0 {
+		return nil, fmt.Errorf("runtime: at least one input message is required")
+	}
+
+	inbox := domain.NewMessageInbox()
+	input.Inbox = inbox
+	stream, err := registration.Agent.Turn(ctx, input)
+	if err != nil {
+		return nil, fmt.Errorf("runtime: start turn: %w", err)
+	}
+
+	m.mu.Lock()
+	session := m.ensureSessionLocked(request.SessionID)
+	session.turnCount = turnSequence
+	handle := newTurnHandle(
+		info,
+		stream,
+		inbox,
+		m.handleTurnFinished,
+		func(target domain.InboxTarget, messages []domain.Message) {
+			if target == domain.InboxNextStep {
+				m.appendSessionMessages(
+					request.SessionID,
+					turnID,
+					turnSequence,
+					messages,
+				)
+			}
+		},
+	)
+	m.turnHandles[turnID] = handle
+	if request.ParentTurnID != "" {
+		if m.children[request.ParentTurnID] == nil {
+			m.children[request.ParentTurnID] = make(map[string]struct{})
+		}
+		m.children[request.ParentTurnID][turnID] = struct{}{}
+	}
+	m.mu.Unlock()
+	go m.drainTurn(handle)
+	return handle, nil
+}
+
+// StartTurns 并发启动一组轮次；任一轮次启动失败时取消本批次已启动轮次。
+func (m *Manager) StartTurns(
+	ctx context.Context,
+	requests []StartTurnRequest,
+) ([]*TurnHandle, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("runtime: context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	handles := make([]*TurnHandle, len(requests))
+	errs := make([]error, len(requests))
+	var waitGroup sync.WaitGroup
+	for index, request := range requests {
+		waitGroup.Add(1)
+		go func(index int, request StartTurnRequest) {
+			defer waitGroup.Done()
+			handles[index], errs[index] = m.StartTurn(ctx, request)
+		}(index, request)
+	}
+	waitGroup.Wait()
+
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		for _, started := range handles {
+			if started != nil {
+				_ = m.CancelTurn(context.Background(), started.Info().TurnID)
+			}
+		}
+		return nil, err
+	}
+	return handles, nil
+}
+
+// Interject 向运行中的轮次收件箱注入输入。
+func (m *Manager) Interject(ctx context.Context, request InterjectRequest) error {
+	if ctx == nil {
+		return fmt.Errorf("runtime: context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(request.TurnID) == "" {
+		return fmt.Errorf("runtime: turn id is required")
+	}
+	if len(request.Input.Messages) == 0 {
+		return fmt.Errorf("runtime: at least one input message is required")
+	}
+	target := request.Target
+	if target == "" {
+		target = domain.InboxNextStep
+	}
+	if target != domain.InboxNextStep && target != domain.InboxNextTurn {
+		return fmt.Errorf("runtime: invalid inbox target %q", target)
+	}
+
+	m.mu.RLock()
+	handle, exists := m.turnHandles[request.TurnID]
+	m.mu.RUnlock()
+	if !exists {
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, request.TurnID)
+	}
+
+	messages := append([]domain.Message(nil), request.Input.Messages...)
+	for index := range messages {
+		if messages[index].Source.Kind == "" {
+			messages[index].Source.Kind = domain.MessageSourceUser
+		}
+	}
+	return handle.enqueue(target, messages...)
+}
+
+// CancelTurn 取消一个尚未结束的轮次。
+func (m *Manager) CancelTurn(ctx context.Context, turnID string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(turnID) == "" {
+		return fmt.Errorf("runtime: turn id is required")
+	}
+
+	m.mu.RLock()
+	handle, exists := m.turnHandles[turnID]
+	m.mu.RUnlock()
+	if !exists {
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, turnID)
+	}
+	return handle.cancel()
+}
+
+// ResumeTurn 从检查点恢复轮次；当前实现尚未支持。
+func (m *Manager) ResumeTurn(
+	_ context.Context,
+	_ Checkpoint,
+) (*TurnHandle, error) {
+	return nil, fmt.Errorf("%w: resume turn", apperrors.ErrRuntimeNotImplemented)
+}
+
+// TurnCount 返回会话已经分配的轮次数量。
+func (m *Manager) TurnCount(ctx context.Context, sessionID string) (uint64, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return 0, fmt.Errorf("runtime: session id is required")
+	}
+	if m.sessionRepo != nil {
+		session, err := m.sessionRepo.Get(ctx, sessionID)
+		if err != nil {
+			return 0, fmt.Errorf("runtime: load session %s: %w", sessionID, err)
+		}
+		return session.TurnCount, nil
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	session := m.sessions[sessionID]
+	if session == nil {
+		return 0, nil
+	}
+	return session.turnCount, nil
+}

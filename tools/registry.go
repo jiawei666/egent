@@ -1,3 +1,4 @@
+// Package tools 提供编码 Agent 使用的文件、搜索和 shell 工具。
 package tools
 
 import (
@@ -9,7 +10,7 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
-// New creates the seven built-in coding tools in the configured working directory.
+// New 在配置的工作目录中创建七个内置编码工具。
 func New() (*domain.ToolRegistry, error) {
 	workingDirectory := config.Default.Tools.WorkingDirectory
 	if workingDirectory == "" {

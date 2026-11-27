@@ -6,7 +6,6 @@ CREATE TABLE messages (
     role TEXT NOT NULL,
     parts TEXT NOT NULL,
     created_at DATETIME NOT NULL,
-    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
     UNIQUE (session_id, sequence),
     CHECK (role IN ('system', 'user', 'assistant', 'tool'))
 );

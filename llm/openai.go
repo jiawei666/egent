@@ -15,15 +15,20 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// OpenAI implements the OpenAI Responses API with the official SDK.
+// OpenAI 使用官方 SDK 实现 OpenAI Responses API。
 type OpenAI struct {
-	client   *openai.Client
-	model    string
+	// client 是 OpenAI 官方 SDK 客户端。
+	client *openai.Client
+	// model 是请求未指定模型时使用的默认模型。
+	model string
+	// location 是创建消息时间时使用的时区。
 	location *time.Location
 }
 
+// 确保 OpenAI 实现领域层语言模型接口。
 var _ domain.LLM = (*OpenAI)(nil)
 
+// NewOpenAI 使用全局配置创建 OpenAI 模型客户端。
 func NewOpenAI() (*OpenAI, error) {
 	providerConfig := config.Default.LLM.OpenAI
 	if strings.TrimSpace(providerConfig.APIKey) == "" {
@@ -42,6 +47,7 @@ func NewOpenAI() (*OpenAI, error) {
 	}, nil
 }
 
+// Generate 执行一次非流式 Responses 请求。
 func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (domain.LLMResponse, error) {
 	params, err := client.params(request)
 	if err != nil {
@@ -55,6 +61,7 @@ func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (
 	return openAIDomainResponse(response, client.location)
 }
 
+// Stream 执行 Responses 流式请求并转发文本与推理增量。
 func (client *OpenAI) Stream(
 	ctx context.Context,
 	request domain.LLMRequest,
@@ -120,6 +127,7 @@ func (client *OpenAI) Stream(
 	return openAIDomainResponse(final, client.location)
 }
 
+// params 把领域请求转换为 OpenAI Responses 参数。
 func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewParams, error) {
 	model := request.Model
 	if model == "" {
@@ -161,6 +169,7 @@ func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewPa
 	return params, nil
 }
 
+// emitOpenAIDelta 忽略空增量并包装回调错误。
 func emitOpenAIDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) error {
 	if delta.Text == "" && delta.Reasoning == "" {
 		return nil
@@ -171,6 +180,7 @@ func emitOpenAIDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) err
 	return nil
 }
 
+// openAIResponseError 提取 Responses 响应中的结构化错误。
 func openAIResponseError(response responses.Response) error {
 	if !response.JSON.Error.Valid() {
 		return nil
@@ -182,6 +192,7 @@ func openAIResponseError(response responses.Response) error {
 	)
 }
 
+// openAIDomainResponse 把 OpenAI 完整响应转换为领域响应。
 func openAIDomainResponse(
 	response *responses.Response,
 	location *time.Location,
@@ -221,6 +232,7 @@ func openAIDomainResponse(
 	}, nil
 }
 
+// openAITools 把领域工具定义转换为 OpenAI 函数工具参数。
 func openAITools(definitions []domain.ToolDefinition) ([]responses.ToolUnionParam, error) {
 	tools := make([]responses.ToolUnionParam, 0, len(definitions))
 	for _, definition := range definitions {
@@ -240,6 +252,7 @@ func openAITools(definitions []domain.ToolDefinition) ([]responses.ToolUnionPara
 	return tools, nil
 }
 
+// openAIInput 把领域消息转换为 OpenAI Responses 输入项。
 func openAIInput(messages []domain.Message) (responses.ResponseInputParam, error) {
 	input := make(responses.ResponseInputParam, 0, len(messages))
 	for _, message := range messages {
@@ -352,6 +365,7 @@ func openAIInput(messages []domain.Message) (responses.ResponseInputParam, error
 	return input, nil
 }
 
+// openAIToolCallItem 把领域工具调用转换为 OpenAI 函数调用输入项。
 func openAIToolCallItem(part domain.ToolCallPart) (responses.ResponseInputItemUnionParam, error) {
 	arguments, err := decodeJSONObject(part.Arguments)
 	if err != nil {
@@ -368,6 +382,7 @@ func openAIToolCallItem(part domain.ToolCallPart) (responses.ResponseInputItemUn
 	), nil
 }
 
+// openAIReasoningItem 从提供商原始数据恢复 OpenAI 推理输入项。
 func openAIReasoningItem(part domain.ReasoningPart) (*responses.ResponseInputItemUnionParam, error) {
 	if part.Provider != "" && part.Provider != "openai" {
 		return nil, nil
@@ -383,6 +398,7 @@ func openAIReasoningItem(part domain.ReasoningPart) (*responses.ResponseInputIte
 	return &responses.ResponseInputItemUnionParam{OfReasoning: &reasoning}, nil
 }
 
+// openAIOutput 解码 OpenAI 输出项并推导停止原因。
 func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LLMStopReason, error) {
 	parts := make([]domain.ContentPart, 0, len(response.Output))
 	hasToolCalls := false
@@ -451,6 +467,7 @@ func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LL
 	return parts, stopReason, nil
 }
 
+// openAIReasoningText 合并推理摘要和正文内容。
 func openAIReasoningText(item responses.ResponseReasoningItem) string {
 	var values []string
 	for _, summary := range item.Summary {

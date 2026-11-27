@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -10,11 +12,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// MessageStore 负责只追加消息表的读写。
 type MessageStore struct {
-	db       *gorm.DB
+	// db 是底层 GORM 数据库句柄。
+	db *gorm.DB
+	// location 是写入和读取时间时使用的时区。
 	location *time.Location
 }
 
+// NewMessageStore 创建消息仓储。
 func NewMessageStore(db *gorm.DB, location *time.Location) *MessageStore {
 	return &MessageStore{
 		db:       db,
@@ -22,62 +28,142 @@ func NewMessageStore(db *gorm.DB, location *time.Location) *MessageStore {
 	}
 }
 
+// messageRecord 是 messages 表的行映射。
 type messageRecord struct {
-	ID        string    `gorm:"column:id;primaryKey;type:text"`
-	SessionID string    `gorm:"column:session_id;not null;index"`
-	Sequence  int64     `gorm:"column:sequence;not null"`
-	Role      string    `gorm:"column:role;not null"`
-	Parts     string    `gorm:"column:parts;not null"`
+	// ID 是消息主键。
+	ID string `gorm:"column:id;primaryKey;type:text"`
+	// SessionID 是消息所属会话标识。
+	SessionID string `gorm:"column:session_id;not null;index"`
+	// TurnID 是消息所属轮次标识。
+	TurnID string `gorm:"column:turn_id;not null;default:''"`
+	// TurnSequence 是消息所属轮次序号。
+	TurnSequence uint64 `gorm:"column:turn_sequence;not null;default:0"`
+	// StepSeq 是产生或消费消息的模型步骤序号。
+	StepSeq int `gorm:"column:step_seq;not null;default:0"`
+	// Sequence 是消息在会话内的单调递增可见序号。
+	Sequence int64 `gorm:"column:sequence;not null"`
+	// Role 是消息角色。
+	Role string `gorm:"column:role;not null"`
+	// Parts 是 JSON 编码的消息分段。
+	Parts string `gorm:"column:parts;not null"`
+	// Source 是 JSON 编码的消息来源。
+	Source string `gorm:"column:source;not null;default:'{}'"`
+	// CreatedAt 是消息创建时间。
 	CreatedAt time.Time `gorm:"column:created_at;not null"`
 }
 
+// TableName 返回消息记录对应的数据库表名。
 func (messageRecord) TableName() string {
 	return "messages"
 }
 
+// partRecord 是消息分段的 JSON 存储形态。
 type partRecord struct {
-	Type         domain.PartType `json:"type"`
-	Text         *string         `json:"text,omitempty"`
-	AssetID      string          `json:"asset_id,omitempty"`
-	AltText      string          `json:"alt_text,omitempty"`
-	FileName     string          `json:"file_name,omitempty"`
-	MediaType    string          `json:"media_type,omitempty"`
-	CallID       string          `json:"call_id,omitempty"`
-	Name         string          `json:"name,omitempty"`
-	Arguments    json.RawMessage `json:"arguments,omitempty"`
-	Content      string          `json:"content,omitempty"`
-	IsError      bool            `json:"is_error,omitempty"`
-	Provider     string          `json:"provider,omitempty"`
+	// Type 是分段类型。
+	Type domain.PartType `json:"type"`
+	// Text 是文本分段内容；指针用于区分空文本和缺失文本。
+	Text *string `json:"text,omitempty"`
+	// AssetID 是图片或文件分段引用的附件标识。
+	AssetID string `json:"asset_id,omitempty"`
+	// AltText 是图片替代文本。
+	AltText string `json:"alt_text,omitempty"`
+	// FileName 是文件分段的文件名。
+	FileName string `json:"file_name,omitempty"`
+	// MediaType 是文件分段的 MIME 类型。
+	MediaType string `json:"media_type,omitempty"`
+	// CallID 是工具调用或工具结果的关联标识。
+	CallID string `json:"call_id,omitempty"`
+	// Name 是工具名称。
+	Name string `json:"name,omitempty"`
+	// Arguments 是工具调用的原始 JSON 参数。
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+	// Content 是工具结果或推理正文。
+	Content string `json:"content,omitempty"`
+	// IsError 表示工具结果是否失败。
+	IsError bool `json:"is_error,omitempty"`
+	// Provider 是推理分段的提供商标识。
+	Provider string `json:"provider,omitempty"`
+	// ProviderData 是推理分段的提供商原始 JSON。
 	ProviderData json.RawMessage `json:"provider_data,omitempty"`
 }
 
-func (s *MessageStore) Append(ctx context.Context, messages []domain.Message) error {
+// Append 在单个事务内为消息分配标识和会话内序号，然后批量写入。
+func (s *MessageStore) Append(
+	ctx context.Context,
+	messages []domain.Message,
+) ([]domain.Message, error) {
 	if len(messages) == 0 {
-		return nil
+		return messages, nil
 	}
 
+	tx := s.db.WithContext(ctx).Begin()
+	if tx.Error != nil {
+		return nil, fmt.Errorf("begin append messages: %w", tx.Error)
+	}
+	defer func() {
+		_ = tx.Rollback().Error
+	}()
+
+	assigned := make([]domain.Message, len(messages))
 	rows := make([]messageRecord, 0, len(messages))
-	for _, message := range messages {
+	lastSequence := make(map[string]int64)
+	for index, message := range messages {
+		if message.SessionID == "" {
+			return nil, fmt.Errorf("append message: session id is required")
+		}
+		if message.ID == "" {
+			message.ID = newRecordID("message")
+		}
+		if message.CreatedAt.IsZero() {
+			message.CreatedAt = time.Now()
+		}
+		if message.Sequence <= 0 {
+			maxSequence, ok := lastSequence[message.SessionID]
+			if !ok {
+				if err := tx.Model(&messageRecord{}).
+					Where("session_id = ?", message.SessionID).
+					Select("COALESCE(MAX(sequence), 0)").
+					Scan(&maxSequence).Error; err != nil {
+					return nil, fmt.Errorf("next message sequence: %w", err)
+				}
+			}
+			message.Sequence = maxSequence + 1
+		}
+		lastSequence[message.SessionID] = message.Sequence
+		assigned[index] = message
+
 		parts, err := marshalParts(message.Parts)
 		if err != nil {
-			return err
+			return nil, err
+		}
+		source, err := json.Marshal(message.Source)
+		if err != nil {
+			return nil, fmt.Errorf("marshal message source: %w", err)
 		}
 		rows = append(rows, messageRecord{
-			ID:        message.ID,
-			SessionID: message.SessionID,
-			Sequence:  message.Sequence,
-			Role:      string(message.Role),
-			Parts:     parts,
-			CreatedAt: inLocation(message.CreatedAt, s.location),
+			ID:           message.ID,
+			SessionID:    message.SessionID,
+			TurnID:       message.TurnID,
+			TurnSequence: message.TurnSequence,
+			StepSeq:      message.StepSeq,
+			Sequence:     message.Sequence,
+			Role:         string(message.Role),
+			Parts:        parts,
+			Source:       string(source),
+			CreatedAt:    inLocation(message.CreatedAt, s.location),
 		})
 	}
 
-	if err := s.db.WithContext(ctx).Create(&rows).Error; err != nil {
-		return fmt.Errorf("append messages: %w", err)
+	if err := tx.Create(&rows).Error; err != nil {
+		return nil, fmt.Errorf("append messages: %w", err)
 	}
-	return nil
+	if err := tx.Commit().Error; err != nil {
+		return nil, fmt.Errorf("commit append messages: %w", err)
+	}
+	return assigned, nil
 }
 
+// List 按会话内序号顺序读取全部原始消息。
 func (s *MessageStore) List(ctx context.Context, sessionID string) ([]domain.Message, error) {
 	var rows []messageRecord
 	if err := s.db.WithContext(ctx).
@@ -93,18 +179,38 @@ func (s *MessageStore) List(ctx context.Context, sessionID string) ([]domain.Mes
 		if err != nil {
 			return nil, fmt.Errorf("decode message %q: %w", row.ID, err)
 		}
+		source := domain.MessageSource{}
+		if row.Source != "" {
+			if err := json.Unmarshal([]byte(row.Source), &source); err != nil {
+				return nil, fmt.Errorf("decode message source %q: %w", row.ID, err)
+			}
+		}
 		messages = append(messages, domain.Message{
-			ID:        row.ID,
-			SessionID: row.SessionID,
-			Sequence:  row.Sequence,
-			Role:      domain.Role(row.Role),
-			Parts:     parts,
-			CreatedAt: inLocation(row.CreatedAt, s.location),
+			ID:           row.ID,
+			SessionID:    row.SessionID,
+			TurnID:       row.TurnID,
+			TurnSequence: row.TurnSequence,
+			StepSeq:      row.StepSeq,
+			Sequence:     row.Sequence,
+			Role:         domain.Role(row.Role),
+			Parts:        parts,
+			Source:       source,
+			CreatedAt:    inLocation(row.CreatedAt, s.location),
 		})
 	}
 	return messages, nil
 }
 
+// newRecordID 生成带前缀的随机记录标识，随机源失败时回退到时间戳。
+func newRecordID(prefix string) string {
+	var value [12]byte
+	if _, err := rand.Read(value[:]); err == nil {
+		return prefix + "_" + hex.EncodeToString(value[:])
+	}
+	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+}
+
+// marshalParts 把领域内容分段编码为 JSON 字符串。
 func marshalParts(parts []domain.ContentPart) (string, error) {
 	records := make([]partRecord, 0, len(parts))
 	for _, part := range parts {
@@ -122,6 +228,7 @@ func marshalParts(parts []domain.ContentPart) (string, error) {
 	return string(data), nil
 }
 
+// unmarshalParts 把 JSON 存储内容解码为领域内容分段。
 func unmarshalParts(data string) ([]domain.ContentPart, error) {
 	if data == "" || data == "null" {
 		return nil, nil
@@ -143,6 +250,7 @@ func unmarshalParts(data string) ([]domain.ContentPart, error) {
 	return parts, nil
 }
 
+// toPartRecord 将具体领域分段转换为可持久化记录。
 func toPartRecord(part domain.ContentPart) (partRecord, error) {
 	switch value := part.(type) {
 	case nil:
@@ -244,6 +352,7 @@ func toPartRecord(part domain.ContentPart) (partRecord, error) {
 	}
 }
 
+// fromPartRecord 将持久化记录恢复为具体领域分段。
 func fromPartRecord(record partRecord) (domain.ContentPart, error) {
 	switch record.Type {
 	case domain.PartTypeText:

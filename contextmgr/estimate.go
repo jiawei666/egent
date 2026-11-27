@@ -1,0 +1,173 @@
+package contextmgr
+
+import (
+	"sync"
+	"unicode/utf8"
+
+	"github.com/jiawei666/egent/domain"
+)
+
+const (
+	// messageOverhead 是每条消息在模型协议中的固定估算开销。
+	messageOverhead = 4
+	// contentPartOverhead 是每个内容分段的固定估算开销。
+	contentPartOverhead = 4
+	// toolDefinitionCost 是每个工具定义的固定估算开销。
+	toolDefinitionCost = 8
+	// requestOverhead 是每次模型请求的固定估算开销。
+	requestOverhead = 8
+	// assetPartCost 是图片或文件引用分段的估算开销。
+	assetPartCost = 128
+)
+
+// tokenEstimator 以校准系数估算请求 token，并根据真实用量动态调整比例。
+type tokenEstimator struct {
+	// mu 保护校准系数，使估计器可被并发请求共享。
+	mu sync.RWMutex
+	// scale 是根据提供商实际用量学习到的估算倍率。
+	scale float64
+}
+
+// newTokenEstimator 创建初始倍率为 1 的 token 估计器。
+func newTokenEstimator() *tokenEstimator {
+	return &tokenEstimator{scale: 1}
+}
+
+// estimateRequest 估算指令、消息和工具定义共同构成的请求输入 token 数。
+func (e *tokenEstimator) estimateRequest(
+	instruction string,
+	messages []domain.Message,
+	tools []domain.ToolDefinition,
+) int {
+	raw := requestOverhead
+	raw += estimateText(instruction)
+	if instruction != "" {
+		raw += contentPartOverhead
+	}
+	raw += estimateMessagesRaw(messages)
+	for _, tool := range tools {
+		raw += toolDefinitionCost
+		raw += estimateText(tool.Name)
+		raw += estimateText(tool.Description)
+		raw += estimateText(string(tool.InputSchema))
+	}
+	return e.scaled(raw)
+}
+
+// estimateMessages 估算一组消息的 token 数。
+func (e *tokenEstimator) estimateMessages(messages []domain.Message) int {
+	return e.scaled(estimateMessagesRaw(messages))
+}
+
+// observe 根据一次真实请求的估算值和实际输入用量平滑校准倍率。
+func (e *tokenEstimator) observe(estimatedInput, actualInput int) {
+	if estimatedInput <= 0 || actualInput <= 0 {
+		return
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	observedScale := e.scale * float64(actualInput) / float64(estimatedInput)
+	nextScale := e.scale*0.75 + observedScale*0.25
+	if nextScale < 0.5 {
+		nextScale = 0.5
+	}
+	if nextScale > 2 {
+		nextScale = 2
+	}
+	e.scale = nextScale
+}
+
+// scaled 应用当前校准倍率并向上取整。
+func (e *tokenEstimator) scaled(raw int) int {
+	if raw <= 0 {
+		return 0
+	}
+	e.mu.RLock()
+	scale := e.scale
+	e.mu.RUnlock()
+	return int(float64(raw)*scale + 0.999999)
+}
+
+// estimateMessagesRaw 在应用校准倍率前估算消息的原始 token 数。
+func estimateMessagesRaw(messages []domain.Message) int {
+	total := 0
+	for _, message := range messages {
+		total += messageOverhead
+		for _, part := range message.Parts {
+			total += estimatePart(part)
+		}
+	}
+	return total
+}
+
+// estimatePart 根据分段类型估算单个内容分段的 token 数。
+func estimatePart(part domain.ContentPart) int {
+	switch value := part.(type) {
+	case domain.TextPart:
+		return contentPartOverhead + estimateText(value.Text)
+	case *domain.TextPart:
+		if value == nil {
+			return 0
+		}
+		return contentPartOverhead + estimateText(value.Text)
+	case domain.ToolCallPart:
+		return contentPartOverhead +
+			estimateText(value.CallID) +
+			estimateText(value.Name) +
+			estimateText(string(value.Arguments))
+	case *domain.ToolCallPart:
+		if value == nil {
+			return 0
+		}
+		return contentPartOverhead +
+			estimateText(value.CallID) +
+			estimateText(value.Name) +
+			estimateText(string(value.Arguments))
+	case domain.ToolResultPart:
+		return contentPartOverhead +
+			estimateText(value.CallID) +
+			estimateText(value.Content)
+	case *domain.ToolResultPart:
+		if value == nil {
+			return 0
+		}
+		return contentPartOverhead +
+			estimateText(value.CallID) +
+			estimateText(value.Content)
+	case domain.ReasoningPart:
+		return contentPartOverhead +
+			estimateText(value.Content) +
+			estimateText(string(value.ProviderData))
+	case *domain.ReasoningPart:
+		if value == nil {
+			return 0
+		}
+		return contentPartOverhead +
+			estimateText(value.Content) +
+			estimateText(string(value.ProviderData))
+	case domain.ImagePart, *domain.ImagePart, domain.FilePart, *domain.FilePart:
+		return contentPartOverhead + assetPartCost
+	default:
+		return contentPartOverhead
+	}
+}
+
+// estimateText 按 ASCII 字符约四分之一 token、非 ASCII 字符一个 token 估算。
+func estimateText(text string) int {
+	if text == "" {
+		return 0
+	}
+
+	ascii := 0
+	nonASCII := 0
+	for _, value := range text {
+		if value < utf8.RuneSelf {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return (ascii+3)/4 + nonASCII
+}

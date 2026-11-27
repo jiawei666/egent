@@ -2,34 +2,61 @@ package domain
 
 import "time"
 
+// TurnEventType 标识 Agent 轮次事件的具体类型。
 type TurnEventType string
 
 const (
-	EventTurnStarted    TurnEventType = "turn_started"
-	EventStepStarted    TurnEventType = "step_started"
-	EventModelDelta     TurnEventType = "model_delta"
+	// EventTurnStarted 表示轮次开始。
+	EventTurnStarted TurnEventType = "turn_started"
+	// EventStepStarted 表示一个模型步骤开始。
+	EventStepStarted TurnEventType = "step_started"
+	// EventModelDelta 表示模型产生了一段流式增量。
+	EventModelDelta TurnEventType = "model_delta"
+	// EventModelCompleted 表示模型完成一次响应。
 	EventModelCompleted TurnEventType = "model_completed"
-	EventToolStarted    TurnEventType = "tool_started"
-	EventToolCompleted  TurnEventType = "tool_completed"
-	EventStepCompleted  TurnEventType = "step_completed"
-	EventStepFailed     TurnEventType = "step_failed"
-	EventTurnCompleted  TurnEventType = "turn_completed"
-	EventTurnFailed     TurnEventType = "turn_failed"
+	// EventToolStarted 表示工具开始执行。
+	EventToolStarted TurnEventType = "tool_started"
+	// EventToolCompleted 表示工具执行完成。
+	EventToolCompleted TurnEventType = "tool_completed"
+	// EventContextCompacted 表示上下文压缩成功。
+	EventContextCompacted TurnEventType = "context_compacted"
+	// EventContextCompactionFailed 表示上下文压缩失败。
+	EventContextCompactionFailed TurnEventType = "context_compaction_failed"
+	// EventStepCompleted 表示一个模型步骤成功结束。
+	EventStepCompleted TurnEventType = "step_completed"
+	// EventStepFailed 表示一个模型步骤失败。
+	EventStepFailed TurnEventType = "step_failed"
+	// EventTurnCompleted 表示整个轮次成功结束。
+	EventTurnCompleted TurnEventType = "turn_completed"
+	// EventTurnFailed 表示整个轮次失败。
+	EventTurnFailed TurnEventType = "turn_failed"
 )
 
-// TurnEvent is one item in an agent turn event stream.
+// TurnEvent 是 Agent 轮次事件流中的一项。
 type TurnEvent struct {
-	Type   TurnEventType
+	// Type 是事件类型。
+	Type TurnEventType
+	// TurnID 是事件所属轮次标识。
 	TurnID string
-	// StepIndex is 1-based within the turn and zero for turn-level events.
-	StepIndex  int
-	Sequence   uint64
+	// StepIndex 是轮次内从 1 开始的步骤序号，轮次级事件为零。
+	StepIndex int
+	// Sequence 是事件发布时的单调递增序号。
+	Sequence uint64
+	// OccurredAt 是事件创建时间。
 	OccurredAt time.Time
 
-	Delta      *LLMDelta
-	Message    *Message
-	ToolCall   *ToolCallPart
+	// Delta 是模型流式增量事件携带的数据。
+	Delta *LLMDelta
+	// Message 是消息相关事件携带的数据。
+	Message *Message
+	// ToolCall 是工具开始事件携带的调用信息。
+	ToolCall *ToolCallPart
+	// ToolResult 是工具完成事件携带的执行结果。
 	ToolResult *ToolResult
-	Result     *TurnResult
-	Err        error
+	// Compaction 是上下文压缩事件携带的检查点。
+	Compaction *ContextCompaction
+	// Result 是轮次成功完成时携带的终态结果。
+	Result *TurnResult
+	// Err 是失败事件携带的错误。
+	Err error
 }

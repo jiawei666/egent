@@ -13,17 +13,23 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
+// defaultAnthropicTokens 是请求未指定输出上限且配置也为空时的回退值。
 const defaultAnthropicTokens = 4096
 
-// Anthropic implements the Anthropic Messages API with the official SDK.
+// Anthropic 使用官方 SDK 实现 Anthropic Messages API。
 type Anthropic struct {
-	client   *anthropic.Client
-	model    string
+	// client 是 Anthropic 官方 SDK 客户端。
+	client *anthropic.Client
+	// model 是请求未指定模型时使用的默认模型。
+	model string
+	// location 是创建消息时间时使用的时区。
 	location *time.Location
 }
 
+// 确保 Anthropic 实现领域层语言模型接口。
 var _ domain.LLM = (*Anthropic)(nil)
 
+// NewAnthropic 使用全局配置创建 Anthropic 模型客户端。
 func NewAnthropic() (*Anthropic, error) {
 	providerConfig := config.Default.LLM.Anthropic
 	if strings.TrimSpace(providerConfig.APIKey) == "" {
@@ -42,6 +48,7 @@ func NewAnthropic() (*Anthropic, error) {
 	}, nil
 }
 
+// Generate 执行一次非流式 Messages 请求。
 func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest) (domain.LLMResponse, error) {
 	params, err := client.params(request)
 	if err != nil {
@@ -54,6 +61,7 @@ func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest
 	return anthropicDomainResponse(response, client.location)
 }
 
+// Stream 执行 Messages 流式请求并转发文本与思考增量。
 func (client *Anthropic) Stream(
 	ctx context.Context,
 	request domain.LLMRequest,
@@ -110,6 +118,7 @@ func (client *Anthropic) Stream(
 	return anthropicDomainResponse(&message, client.location)
 }
 
+// params 把领域请求转换为 Anthropic Messages 参数。
 func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNewParams, error) {
 	model := request.Model
 	if model == "" {
@@ -149,6 +158,7 @@ func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNew
 	}, nil
 }
 
+// emitAnthropicDelta 忽略空增量并包装回调错误。
 func emitAnthropicDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) error {
 	if delta.Text == "" && delta.Reasoning == "" {
 		return nil
@@ -159,6 +169,7 @@ func emitAnthropicDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) 
 	return nil
 }
 
+// anthropicDomainResponse 把 Anthropic 完整响应转换为领域响应。
 func anthropicDomainResponse(
 	response *anthropic.Message,
 	location *time.Location,
@@ -190,6 +201,7 @@ func anthropicDomainResponse(
 	}, nil
 }
 
+// anthropicTools 把领域工具定义转换为 Anthropic 工具参数。
 func anthropicTools(definitions []domain.ToolDefinition) ([]anthropic.ToolUnionParam, error) {
 	tools := make([]anthropic.ToolUnionParam, 0, len(definitions))
 	for _, definition := range definitions {
@@ -243,6 +255,7 @@ func anthropicTools(definitions []domain.ToolDefinition) ([]anthropic.ToolUnionP
 	return tools, nil
 }
 
+// anthropicInput 把系统指令和消息转换为 Anthropic 系统块与会话消息。
 func anthropicInput(
 	initialInstruction string,
 	messages []domain.Message,
@@ -305,6 +318,7 @@ func anthropicInput(
 	return system, conversation, nil
 }
 
+// anthropicSystemBlocks 提取系统消息中的文本块。
 func anthropicSystemBlocks(message domain.Message) ([]anthropic.TextBlockParam, error) {
 	blocks := make([]anthropic.TextBlockParam, 0, len(message.Parts))
 	for _, part := range message.Parts {
@@ -325,6 +339,7 @@ func anthropicSystemBlocks(message domain.Message) ([]anthropic.TextBlockParam, 
 	return blocks, nil
 }
 
+// anthropicUserBlocks 把用户消息转换为文本块或工具结果块。
 func anthropicUserBlocks(message domain.Message) ([]anthropic.ContentBlockParamUnion, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(message.Parts))
 	for _, part := range message.Parts {
@@ -364,6 +379,7 @@ func anthropicUserBlocks(message domain.Message) ([]anthropic.ContentBlockParamU
 	return blocks, nil
 }
 
+// anthropicAssistantBlocks 把助手消息转换为文本、工具调用和推理块。
 func anthropicAssistantBlocks(message domain.Message) ([]anthropic.ContentBlockParamUnion, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(message.Parts))
 	for _, part := range message.Parts {
@@ -422,6 +438,7 @@ func anthropicAssistantBlocks(message domain.Message) ([]anthropic.ContentBlockP
 	return blocks, nil
 }
 
+// anthropicToolResultBlocks 把工具角色消息转换为 Anthropic 工具结果块。
 func anthropicToolResultBlocks(message domain.Message) ([]anthropic.ContentBlockParamUnion, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(message.Parts))
 	for _, part := range message.Parts {
@@ -450,6 +467,7 @@ func anthropicToolResultBlocks(message domain.Message) ([]anthropic.ContentBlock
 	return blocks, nil
 }
 
+// anthropicToolUseBlock 把领域工具调用转换为 Anthropic 工具使用块。
 func anthropicToolUseBlock(part domain.ToolCallPart) (anthropic.ContentBlockParamUnion, error) {
 	input, err := decodeJSONValue(part.Arguments)
 	if err != nil {
@@ -458,6 +476,7 @@ func anthropicToolUseBlock(part domain.ToolCallPart) (anthropic.ContentBlockPara
 	return anthropic.NewToolUseBlock(part.CallID, input, part.Name), nil
 }
 
+// anthropicReasoningBlock 从提供商原始数据恢复 Anthropic 推理块。
 func anthropicReasoningBlock(part domain.ReasoningPart) (*anthropic.ContentBlockParamUnion, error) {
 	if part.Provider != "" && part.Provider != "anthropic" {
 		return nil, nil
@@ -467,10 +486,14 @@ func anthropicReasoningBlock(part domain.ReasoningPart) (*anthropic.ContentBlock
 	}
 
 	var raw struct {
-		Type      string `json:"type"`
-		Thinking  string `json:"thinking"`
+		// Type 是 Anthropic 推理块类型。
+		Type string `json:"type"`
+		// Thinking 是思考文本。
+		Thinking string `json:"thinking"`
+		// Signature 是思考文本的签名。
 		Signature string `json:"signature"`
-		Data      string `json:"data"`
+		// Data 是脱敏思考块的数据。
+		Data string `json:"data"`
 	}
 	if err := json.Unmarshal(part.ProviderData, &raw); err != nil {
 		return nil, fmt.Errorf("anthropic reasoning data: %w", err)
@@ -488,6 +511,7 @@ func anthropicReasoningBlock(part domain.ReasoningPart) (*anthropic.ContentBlock
 	return &block, nil
 }
 
+// anthropicOutput 把 Anthropic 输出块解码为领域内容分段。
 func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart, error) {
 	parts := make([]domain.ContentPart, 0, len(blocks))
 	for _, item := range blocks {
@@ -526,6 +550,7 @@ func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart
 	return parts, nil
 }
 
+// anthropicStopReason 把 Anthropic 停止原因映射为领域停止原因。
 func anthropicStopReason(reason string) domain.LLMStopReason {
 	switch reason {
 	case "end_turn":

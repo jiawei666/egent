@@ -12,15 +12,21 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
+// bashTool 在配置的工作目录中执行 shell 命令。
 type bashTool struct {
+	// baseTool 提供工作区根目录路径解析。
 	baseTool
 }
 
+// bashInput 是 bash 工具的参数。
 type bashInput struct {
+	// Command 是要执行的 shell 命令。
 	Command string `json:"command"`
-	Timeout int    `json:"timeout"`
+	// Timeout 是命令超时秒数，零值表示不额外限制。
+	Timeout int `json:"timeout"`
 }
 
+// Definition 返回 bash 工具的描述和参数 schema。
 func (t *bashTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "bash",
@@ -33,7 +39,17 @@ func (t *bashTool) Definition() domain.ToolDefinition {
 	}
 }
 
-func (t *bashTool) Execute(parent context.Context, arguments json.RawMessage) domain.ToolResult {
+// IsConcurrencySafe 报告 shell 命令可能修改共享状态，因此必须独占执行。
+func (t *bashTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return false
+}
+
+// Execute 运行命令、合并标准输出与错误输出，并只保留末尾输出。
+func (t *bashTool) Execute(
+	parent context.Context,
+	_ domain.ToolExecutionContext,
+	arguments json.RawMessage,
+) domain.ToolResult {
 	var input bashInput
 	if err := decodeArguments(arguments, &input); err != nil {
 		return errorResult(err)
@@ -89,6 +105,7 @@ func (t *bashTool) Execute(parent context.Context, arguments json.RawMessage) do
 	return domain.ToolResult{Content: content}
 }
 
+// withCommandOutput 把命令状态说明与已捕获输出拼接。
 func withCommandOutput(prefix, output string) string {
 	if output == "" {
 		return prefix

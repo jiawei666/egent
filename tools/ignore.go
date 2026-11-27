@@ -8,18 +8,27 @@ import (
 	"strings"
 )
 
+// ignorePattern 描述一条已解析的 .gitignore 规则。
 type ignorePattern struct {
-	pattern  string
-	negated  bool
-	dirOnly  bool
+	// pattern 是去除前缀符号后的 glob 模式。
+	pattern string
+	// negated 表示该规则以 ! 开头，用于重新包含路径。
+	negated bool
+	// dirOnly 表示规则只匹配目录。
+	dirOnly bool
+	// anchored 表示规则从工作区根目录开始匹配。
 	anchored bool
 }
 
+// pathFilter 使用工作区根目录的 .gitignore 规则过滤路径。
 type pathFilter struct {
-	root     string
+	// root 是工作区绝对根目录。
+	root string
+	// patterns 是按文件顺序解析出的规则。
 	patterns []ignorePattern
 }
 
+// newPathFilter 读取并解析工作区根目录的 .gitignore；读取失败时返回空规则集。
 func newPathFilter(root string) *pathFilter {
 	filter := &pathFilter{root: root}
 	file, err := os.Open(filepath.Join(root, ".gitignore"))
@@ -56,6 +65,7 @@ func newPathFilter(root string) *pathFilter {
 	return filter
 }
 
+// ignored 报告路径是否应被忽略；后续否定规则可以覆盖先前匹配。
 func (f *pathFilter) ignored(filename string, isDir bool) bool {
 	relative, err := filepath.Rel(f.root, filename)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
@@ -81,6 +91,7 @@ func (f *pathFilter) ignored(filename string, isDir bool) bool {
 	return ignored
 }
 
+// ignorePatternMatches 判断单条忽略规则是否匹配相对路径。
 func ignorePatternMatches(pattern ignorePattern, relative string) bool {
 	if pattern.anchored || strings.Contains(pattern.pattern, "/") {
 		return matchGlob(pattern.pattern, relative)

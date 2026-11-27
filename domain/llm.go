@@ -2,9 +2,22 @@ package domain
 
 import "context"
 
-// LLM is a provider-neutral language model boundary.
+// ModelLimits 描述某个具体模型配置的硬性限制。
+//
+// 这些值属于模型本身，而不是 Agent 或上下文管理器；调用方必须根据所配置的
+// 提供商和模型能力解析它们。
+type ModelLimits struct {
+	// ContextWindow 是模型可接收的上下文窗口 token 上限。
+	ContextWindow int
+	// MaxOutputTokens 是单次响应允许生成的最大 token 数。
+	MaxOutputTokens int
+}
+
+// LLM 是与模型提供商无关的语言模型边界。
 type LLM interface {
+	// Generate 执行一次非流式模型请求。
 	Generate(ctx context.Context, request LLMRequest) (LLMResponse, error)
+	// Stream 执行流式请求，并在收到增量内容时调用 onDelta。
 	Stream(
 		ctx context.Context,
 		request LLMRequest,
@@ -12,50 +25,73 @@ type LLM interface {
 	) (LLMResponse, error)
 }
 
-// LLMDelta is one incremental update emitted while a model response is streaming.
+// LLMDelta 是模型流式响应中的一次增量更新。
 type LLMDelta struct {
-	Text      string
+	// Text 是本次新增的正文文本。
+	Text string
+	// Reasoning 是本次新增的推理内容。
 	Reasoning string
 }
 
-// LLMStreamHandler receives incremental model output. Returning an error stops
-// the stream and propagates that error to the caller.
+// LLMStreamHandler 接收模型增量输出；返回错误会终止流并向上传播。
 type LLMStreamHandler func(LLMDelta) error
 
-// LLMRequest contains the information needed for one model turn.
+// LLMRequest 包含一次模型请求所需的信息。
 //
-// MaxTokens may be zero to let the provider implementation choose its default.
+// MaxTokens 可以为零，表示由具体提供商实现选择默认值。
 type LLMRequest struct {
-	Model              string
+	// Model 是要调用的模型标识。
+	Model string
+	// InitialInstruction 是模型请求使用的基础系统指令。
 	InitialInstruction string
-	Messages           []Message
-	Tools              []ToolDefinition
-	MaxTokens          int
+	// Messages 是按顺序发送给模型的可见消息。
+	Messages []Message
+	// Tools 是本次请求允许模型调用的工具定义。
+	Tools []ToolDefinition
+	// MaxTokens 是本次响应允许生成的最大 token 数。
+	MaxTokens int
 }
 
-// LLMResponse is the model's complete response for one turn.
+// LLMResponse 是一次模型请求的完整响应。
 type LLMResponse struct {
-	ID         string
-	Message    Message
+	// ID 是提供商返回的响应标识。
+	ID string
+	// Message 是归一化后的助手消息。
+	Message Message
+	// StopReason 表示模型停止生成的原因。
 	StopReason LLMStopReason
-	Usage      LLMUsage
+	// Usage 是本次请求的 token 用量。
+	Usage LLMUsage
 }
 
+// LLMStopReason 表示模型完成响应的原因。
 type LLMStopReason string
 
 const (
-	LLMStopReasonEndTurn      LLMStopReason = "end_turn"
-	LLMStopReasonToolCalls    LLMStopReason = "tool_calls"
-	LLMStopReasonMaxTokens    LLMStopReason = "max_tokens"
+	// LLMStopReasonEndTurn 表示模型正常结束本轮输出。
+	LLMStopReasonEndTurn LLMStopReason = "end_turn"
+	// LLMStopReasonToolCalls 表示模型请求调用工具。
+	LLMStopReasonToolCalls LLMStopReason = "tool_calls"
+	// LLMStopReasonMaxTokens 表示输出因达到 token 上限而停止。
+	LLMStopReasonMaxTokens LLMStopReason = "max_tokens"
+	// LLMStopReasonStopSequence 表示输出命中了停止序列。
 	LLMStopReasonStopSequence LLMStopReason = "stop_sequence"
-	LLMStopReasonRefusal      LLMStopReason = "refusal"
-	LLMStopReasonPause        LLMStopReason = "pause"
-	LLMStopReasonOther        LLMStopReason = "other"
+	// LLMStopReasonRefusal 表示模型拒绝继续生成。
+	LLMStopReasonRefusal LLMStopReason = "refusal"
+	// LLMStopReasonPause 表示模型暂停生成。
+	LLMStopReasonPause LLMStopReason = "pause"
+	// LLMStopReasonOther 表示提供商返回了无法归类的停止原因。
+	LLMStopReasonOther LLMStopReason = "other"
 )
 
+// LLMUsage 记录一次模型请求的 token 用量。
 type LLMUsage struct {
-	InputTokens       int
-	OutputTokens      int
-	TotalTokens       int
+	// InputTokens 是输入 token 数。
+	InputTokens int
+	// OutputTokens 是输出 token 数。
+	OutputTokens int
+	// TotalTokens 是提供商报告的总 token 数。
+	TotalTokens int
+	// CachedInputTokens 是从缓存读取的输入 token 数。
 	CachedInputTokens int
 }

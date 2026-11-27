@@ -14,18 +14,25 @@ import (
 	"unicode/utf8"
 
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
 const (
+	// defaultMaxLines 是文件读取和列表输出的默认最大行数。
 	defaultMaxLines = 2000
+	// defaultMaxBytes 是文件读取和命令输出的默认最大字节数。
 	defaultMaxBytes = 50 * 1024
-	grepLineLimit   = 500
+	// grepLineLimit 是单行 grep 结果保留的最大字符数。
+	grepLineLimit = 500
 )
 
+// baseTool 保存文件工具共享的工作区根目录。
 type baseTool struct {
+	// root 是工具解析相对路径时使用的绝对工作目录。
 	root string
 }
 
+// path 把相对路径解析到工作区根目录，并清理最终路径。
 func (t baseTool) path(value string) string {
 	if filepath.IsAbs(value) {
 		return filepath.Clean(value)
@@ -33,6 +40,7 @@ func (t baseTool) path(value string) string {
 	return filepath.Join(t.root, filepath.FromSlash(value))
 }
 
+// decodeArguments 解码工具参数；空参数按空对象处理。
 func decodeArguments(arguments json.RawMessage, target any) error {
 	if len(arguments) == 0 {
 		arguments = json.RawMessage("{}")
@@ -43,6 +51,7 @@ func decodeArguments(arguments json.RawMessage, target any) error {
 	return nil
 }
 
+// errorResult 把错误转换为标记失败的领域工具结果。
 func errorResult(err error) domain.ToolResult {
 	return domain.ToolResult{
 		Content: err.Error(),
@@ -50,10 +59,12 @@ func errorResult(err error) domain.ToolResult {
 	}
 }
 
+// errorf 格式化错误并转换为标记失败的领域工具结果。
 func errorf(format string, values ...any) domain.ToolResult {
 	return errorResult(fmt.Errorf(format, values...))
 }
 
+// truncateHead 按行数和字节数限制保留文本头部，并报告是否截断。
 func truncateHead(content string, maxLines, maxBytes int) (string, bool) {
 	totalBytes := len(content)
 	lines := splitLinesForCounting(content)
@@ -80,6 +91,7 @@ func truncateHead(content string, maxLines, maxBytes int) (string, bool) {
 	return strings.Join(selected, "\n"), true
 }
 
+// truncateTail 按行数和字节数限制保留文本尾部，并报告是否截断。
 func truncateTail(content string, maxLines, maxBytes int) (string, bool) {
 	totalBytes := len(content)
 	lines := splitLinesForCounting(content)
@@ -111,6 +123,7 @@ func truncateTail(content string, maxLines, maxBytes int) (string, bool) {
 	return strings.Join(selected, "\n"), true
 }
 
+// splitLinesForCounting 按换行拆分文本，并避免把末尾换行算作空行。
 func splitLinesForCounting(content string) []string {
 	if content == "" {
 		return nil
@@ -122,6 +135,7 @@ func splitLinesForCounting(content string) []string {
 	return lines
 }
 
+// truncateUTF8Suffix 从完整 UTF-8 字符边界开始截取不超过字节上限的后缀。
 func truncateUTF8Suffix(value string, maxBytes int) string {
 	if len(value) <= maxBytes {
 		return value
@@ -133,6 +147,7 @@ func truncateUTF8Suffix(value string, maxBytes int) string {
 	return value[start:]
 }
 
+// truncateRunes 按 Unicode 字符数截断文本。
 func truncateRunes(value string, limit int) string {
 	runes := []rune(value)
 	if len(runes) <= limit {
@@ -141,6 +156,7 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit])
 }
 
+// formatSize 把字节数格式化为 B、KB 或 MB。
 func formatSize(size int) string {
 	switch {
 	case size < 1024:
@@ -152,6 +168,7 @@ func formatSize(size int) string {
 	}
 }
 
+// writeFileAtomic 通过同目录临时文件和重命名原子替换目标文件。
 func writeFileAtomic(filename string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(filename)
 	temp, err := os.CreateTemp(dir, ".egent-*")
@@ -175,17 +192,24 @@ func writeFileAtomic(filename string, data []byte, mode os.FileMode) error {
 	return os.Rename(tempName, filename)
 }
 
+// tailBuffer 是并发安全、只保留末尾指定字节数的输出缓冲器。
 type tailBuffer struct {
-	mu        sync.Mutex
-	buffer    bytes.Buffer
-	limit     int
+	// mu 保护缓冲内容和截断标记。
+	mu sync.Mutex
+	// buffer 保存当前保留的输出尾部。
+	buffer bytes.Buffer
+	// limit 是允许保留的最大字节数。
+	limit int
+	// truncated 表示是否已经丢弃过更早的输出。
 	truncated bool
 }
 
+// newTailBuffer 创建指定字节上限的尾部缓冲器。
 func newTailBuffer(limit int) *tailBuffer {
 	return &tailBuffer{limit: limit}
 }
 
+// Write 追加输出，并在超限时只保留最后 limit 个字节。
 func (b *tailBuffer) Write(data []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -211,18 +235,21 @@ func (b *tailBuffer) Write(data []byte) (int, error) {
 	return written, nil
 }
 
+// String 返回当前保留的输出内容。
 func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buffer.String()
 }
 
+// Truncated 报告缓冲器是否丢弃过输出。
 func (b *tailBuffer) Truncated() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.truncated
 }
 
+// matchGlob 匹配支持 ** 递归段的斜杠分隔 glob。
 func matchGlob(pattern, name string) bool {
 	pattern = strings.TrimPrefix(filepath.ToSlash(pattern), "./")
 	name = filepath.ToSlash(name)
@@ -252,6 +279,7 @@ func matchGlob(pattern, name string) bool {
 	return match(0, 0)
 }
 
+// matchPathGlob 匹配文件路径；不含斜杠的模式只匹配路径的最后一段。
 func matchPathGlob(pattern, relativePath string) bool {
 	pattern = strings.TrimPrefix(filepath.ToSlash(pattern), "./")
 	relativePath = strings.TrimPrefix(filepath.ToSlash(relativePath), "./")
@@ -261,6 +289,7 @@ func matchPathGlob(pattern, relativePath string) bool {
 	return matchGlob(pattern, relativePath)
 }
 
+// readMaybeBinary 读取文本文件；探测到 NUL 字节时返回二进制文件错误。
 func readMaybeBinary(filename string) (string, error) {
 	file, err := os.Open(filename)
 	if err != nil {
@@ -274,7 +303,7 @@ func readMaybeBinary(filename string) (string, error) {
 		return "", err
 	}
 	if bytes.IndexByte(probe[:count], 0) >= 0 {
-		return "", errBinaryFile
+		return "", apperrors.ErrToolsBinaryFile
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
@@ -286,5 +315,3 @@ func readMaybeBinary(filename string) (string, error) {
 	}
 	return string(content), nil
 }
-
-var errBinaryFile = errors.New("binary file")

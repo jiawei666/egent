@@ -1,0 +1,33 @@
+package domain
+
+import "context"
+
+// SessionRepository 持久化会话生命周期事实。
+type SessionRepository interface {
+	// Create 创建一条新会话记录。
+	Create(ctx context.Context, session *Session) error
+	// Get 按标识读取会话；不存在时应返回可识别的未找到错误。
+	Get(ctx context.Context, sessionID string) (*Session, error)
+	// NextTurnSequence 为会话分配下一个单调递增的轮次序号。
+	NextTurnSequence(ctx context.Context, sessionID string) (uint64, error)
+}
+
+// MessageRepository 持久化只追加的会话消息。
+//
+// Append 返回补全持久化 ID 和序号后的消息。
+type MessageRepository interface {
+	// Append 原子地追加一组消息并分配持久化标识和序号。
+	Append(ctx context.Context, messages []Message) ([]Message, error)
+	// List 按序号顺序返回指定会话的全部原始消息。
+	List(ctx context.Context, sessionID string) ([]Message, error)
+}
+
+// CompactionRepository 持久化上下文压缩检查点。
+//
+// Append 记录检查点及其来源范围，但不得删除或改写原始消息。
+type CompactionRepository interface {
+	// Append 保存一次压缩检查点。
+	Append(ctx context.Context, compaction ContextCompaction) error
+	// List 按创建顺序返回指定会话的压缩检查点。
+	List(ctx context.Context, sessionID string) ([]ContextCompaction, error)
+}

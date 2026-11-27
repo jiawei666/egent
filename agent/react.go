@@ -1,0 +1,710 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/jiawei666/egent/contextmgr"
+	"github.com/jiawei666/egent/domain"
+)
+
+const (
+	// defaultMaxSteps 是单个轮次允许执行的最大 ReAct 步骤数。
+	defaultMaxSteps = 20
+	// defaultMaxParallelToolCalls 是一组并发安全工具调用的默认并发上限。
+	defaultMaxParallelToolCalls = 10
+)
+
+// executedToolCall 关联一次工具调用及其执行结果。
+type executedToolCall struct {
+	// Call 是模型请求执行的工具调用。
+	Call domain.ToolCallPart
+	// Result 是工具返回的结果。
+	Result domain.ToolResult
+}
+
+// ReActConfig 配置内置 ReAct Agent。
+type ReActConfig struct {
+	// Name 是 Agent 的稳定名称。
+	Name string
+	// Description 是面向调用方的 Agent 描述。
+	Description string
+	// Instruction 是每次模型请求使用的系统指令。
+	Instruction string
+	// ModelName 是请求模型时使用的标识。
+	ModelName string
+	// Model 是执行模型请求的语言模型实现。
+	Model domain.LLM
+	// Tools 是当前 Agent 可调用的工具注册表。
+	Tools *domain.ToolRegistry
+	// Middlewares 是按注册顺序应用的中间件列表。
+	Middlewares []Middleware
+	// ContextManager 负责请求预算、历史投影和压缩。
+	ContextManager *contextmgr.Manager
+	// Summarizer 负责生成压缩摘要；为空时使用当前模型创建默认摘要器。
+	Summarizer *contextmgr.LLMSummarizer
+	// MessageRepository 是绑定到 Agent 实例的消息持久化依赖。
+	MessageRepository domain.MessageRepository
+	// CompactionRepository 是绑定到 Agent 实例的压缩检查点持久化依赖。
+	CompactionRepository domain.CompactionRepository
+	// MaxSteps 是单个轮次允许的最大模型步骤数，零值使用默认值。
+	MaxSteps int
+	// MaxTokens 是每次主模型响应的最大输出 token 数。
+	MaxTokens int
+	// Streaming 决定模型调用是否启用流式增量。
+	Streaming bool
+	// MaxParallelToolCalls 限制一个连续并发安全工具组的并发数。
+	MaxParallelToolCalls int
+}
+
+// ReActAgent 执行 ReAct 循环并发布轮次事件。
+type ReActAgent struct {
+	// config 是创建时校验并补全默认值的不可变配置。
+	config ReActConfig
+}
+
+var _ Agent = (*ReActAgent)(nil)
+
+// NewReActAgent 校验配置并创建一个 ReAct Agent。
+func NewReActAgent(config ReActConfig) (*ReActAgent, error) {
+	if config.Name == "" {
+		return nil, fmt.Errorf("agent: name is required")
+	}
+	if config.Model == nil {
+		return nil, fmt.Errorf("agent: model is required")
+	}
+	if config.ContextManager == nil {
+		return nil, fmt.Errorf("agent: context manager is required")
+	}
+	if config.Summarizer == nil {
+		config.Summarizer = contextmgr.NewLLMSummarizer(config.Model, config.ModelName)
+	}
+	if config.MaxSteps < 0 {
+		return nil, fmt.Errorf("agent: max steps must not be negative")
+	}
+	if config.MaxSteps == 0 {
+		config.MaxSteps = defaultMaxSteps
+	}
+	if config.MaxTokens < 0 {
+		return nil, fmt.Errorf("agent: max tokens must not be negative")
+	}
+	if config.MaxParallelToolCalls < 0 {
+		return nil, fmt.Errorf("agent: max parallel tool calls must not be negative")
+	}
+	if config.MaxParallelToolCalls == 0 {
+		config.MaxParallelToolCalls = defaultMaxParallelToolCalls
+	}
+	for index, middleware := range config.Middlewares {
+		if middleware == nil {
+			return nil, fmt.Errorf("agent: middleware %d is nil", index)
+		}
+	}
+	return &ReActAgent{config: config}, nil
+}
+
+// Name 返回 Agent 名称。
+func (a *ReActAgent) Name() string {
+	return a.config.Name
+}
+
+// Description 返回 Agent 描述。
+func (a *ReActAgent) Description() string {
+	return a.config.Description
+}
+
+// Turn 启动一个异步 ReAct 轮次并返回单消费者事件流。
+func (a *ReActAgent) Turn(
+	ctx context.Context,
+	input domain.TurnInput,
+) (*EventStream, error) {
+	if input.TurnID == "" {
+		return nil, fmt.Errorf("agent: turn id is required")
+	}
+	if len(input.Messages) == 0 {
+		return nil, fmt.Errorf("agent: at least one input message is required")
+	}
+
+	turnID := input.TurnID
+	sessionID := input.SessionID
+	if sessionID == "" {
+		sessionID = firstSessionID(input.Messages)
+	}
+	inbox := input.Inbox
+	if inbox == nil {
+		inbox = domain.NewMessageInbox()
+		input.Inbox = inbox
+	}
+	turnCtx, stream, writer := newEventStream(ctx, turnID)
+	writer.emit(domain.TurnEvent{Type: domain.EventTurnStarted})
+
+	go func() {
+		defer stream.Close()
+		defer writer.close()
+
+		turnContext := &TurnContext{
+			TurnID:       turnID,
+			SessionID:    sessionID,
+			AgentName:    a.config.Name,
+			ParentTurnID: input.ParentTurnID,
+			TurnSequence: input.TurnSequence,
+		}
+		turn := wrapTurn(a.config.Middlewares, a.reActTurn(writer))
+		result, err := turn(turnCtx, turnContext, input)
+		if err != nil {
+			writer.fail(err)
+			return
+		}
+		writer.complete(result)
+	}()
+
+	return stream, nil
+}
+
+// reActTurn 返回包含完整模型步骤、工具执行和持久化流程的轮次函数。
+func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
+	return func(
+		ctx context.Context,
+		turnContext *TurnContext,
+		input domain.TurnInput,
+	) (domain.TurnResult, error) {
+		messages := cloneMessages(input.Messages)
+		var totalUsage domain.LLMUsage
+		var tools []domain.ToolDefinition
+		if a.config.Tools != nil {
+			tools = a.config.Tools.Definitions()
+		}
+
+		modelCall := wrapModel(a.config.Middlewares, a.modelCall(writer))
+		toolCall := wrapTool(a.config.Middlewares, a.toolCall(turnContext))
+
+		for step := 1; step <= a.config.MaxSteps; step++ {
+			if input.Inbox != nil {
+				incoming := normalizeTurnMessages(
+					input.Inbox.DrainNextStep(),
+					turnContext,
+					step,
+				)
+				persisted, persistErr := a.persistMessages(ctx, incoming)
+				if persistErr != nil {
+					callErr := fmt.Errorf("agent: persist inbox messages: %w", persistErr)
+					writer.emit(domain.TurnEvent{
+						Type:      domain.EventStepFailed,
+						StepIndex: step,
+						Err:       callErr,
+					})
+					return domain.TurnResult{}, callErr
+				}
+				messages = append(messages, persisted...)
+			}
+
+			writer.emit(domain.TurnEvent{
+				Type:      domain.EventStepStarted,
+				StepIndex: step,
+			})
+
+			prepared, err := a.config.ContextManager.PrepareRequestWithCompaction(
+				ctx,
+				domain.LLMRequest{
+					Model:              a.config.ModelName,
+					InitialInstruction: a.config.Instruction,
+					Messages:           cloneMessages(messages),
+					Tools:              tools,
+					MaxTokens:          a.config.MaxTokens,
+				},
+				a.config.Summarizer,
+			)
+			if err != nil {
+				callErr := fmt.Errorf("agent: prepare context: %w", err)
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepFailed,
+					StepIndex: step,
+					Err:       callErr,
+				})
+				return domain.TurnResult{}, callErr
+			}
+			if prepared.CompactionError != nil {
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventContextCompactionFailed,
+					StepIndex: step,
+					Err:       prepared.CompactionError,
+				})
+			}
+			if prepared.Compaction != nil {
+				prepared.Compaction.SessionID = turnContext.SessionID
+				prepared.Compaction.TurnID = turnContext.TurnID
+				prepared.Compaction.TurnSequence = turnContext.TurnSequence
+				prepared.Compaction.SummaryMessage.SessionID = turnContext.SessionID
+				prepared.Compaction.SummaryMessage.TurnID = turnContext.TurnID
+				prepared.Compaction.SummaryMessage.TurnSequence =
+					turnContext.TurnSequence
+				if a.config.CompactionRepository != nil {
+					if compactErr := a.config.CompactionRepository.Append(
+						ctx,
+						*prepared.Compaction,
+					); compactErr != nil {
+						callErr := fmt.Errorf(
+							"agent: persist context compaction: %w",
+							compactErr,
+						)
+						writer.emit(domain.TurnEvent{
+							Type:      domain.EventStepFailed,
+							StepIndex: step,
+							Err:       callErr,
+						})
+						return domain.TurnResult{}, callErr
+					}
+				}
+				messages = cloneMessages(prepared.Request.Messages)
+				compactionCopy := *prepared.Compaction
+				writer.emit(domain.TurnEvent{
+					Type:       domain.EventContextCompacted,
+					StepIndex:  step,
+					Compaction: &compactionCopy,
+				})
+			}
+
+			response, err := modelCall(
+				ctx,
+				prepared.Request,
+				func(delta domain.LLMDelta) error {
+					if delta.Text == "" && delta.Reasoning == "" {
+						return nil
+					}
+					ok := writer.emit(domain.TurnEvent{
+						Type:      domain.EventModelDelta,
+						StepIndex: step,
+						Delta:     &delta,
+					})
+					if ok {
+						return nil
+					}
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					return context.Canceled
+				},
+			)
+			if err != nil {
+				callErr := fmt.Errorf("agent: model call: %w", err)
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepFailed,
+					StepIndex: step,
+					Err:       callErr,
+				})
+				return domain.TurnResult{}, callErr
+			}
+			addUsage(&totalUsage, response.Usage)
+			a.config.ContextManager.ObserveUsage(
+				prepared.EstimatedInputTokens,
+				response.Usage,
+			)
+			if response.StopReason == domain.LLMStopReasonMaxTokens {
+				callErr := fmt.Errorf(
+					"agent: model output was truncated at %d max tokens",
+					prepared.Request.MaxTokens,
+				)
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepFailed,
+					StepIndex: step,
+					Err:       callErr,
+				})
+				return domain.TurnResult{}, callErr
+			}
+
+			assistant := cloneMessage(response.Message)
+			assistant.ID = ensureMessageID(assistant.ID, "assistant")
+			assistant.SessionID = turnContext.SessionID
+			assistant.TurnID = turnContext.TurnID
+			assistant.TurnSequence = turnContext.TurnSequence
+			assistant.StepSeq = step
+			if assistant.CreatedAt.IsZero() {
+				assistant.CreatedAt = time.Now()
+			}
+			assistantCopy := cloneMessage(assistant)
+			writer.emit(domain.TurnEvent{
+				Type:      domain.EventModelCompleted,
+				StepIndex: step,
+				Message:   &assistantCopy,
+			})
+
+			calls := toolCalls(assistant)
+			if len(calls) == 0 {
+				persistedFinal, persistErr := a.persistMessages(
+					ctx,
+					[]domain.Message{assistant},
+				)
+				if persistErr != nil {
+					callErr := fmt.Errorf(
+						"agent: persist final assistant message: %w",
+						persistErr,
+					)
+					writer.emit(domain.TurnEvent{
+						Type:      domain.EventStepFailed,
+						StepIndex: step,
+						Err:       callErr,
+					})
+					return domain.TurnResult{}, callErr
+				}
+				if len(persistedFinal) > 0 {
+					assistant = persistedFinal[0]
+				}
+				messages = append(messages, assistant)
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepCompleted,
+					StepIndex: step,
+				})
+				return domain.TurnResult{
+					Message: assistant,
+					Usage:   totalUsage,
+				}, nil
+			}
+
+			persistedAssistant, persistErr := a.persistMessages(
+				ctx,
+				[]domain.Message{assistant},
+			)
+			if persistErr != nil {
+				callErr := fmt.Errorf("agent: persist assistant message: %w", persistErr)
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepFailed,
+					StepIndex: step,
+					Err:       callErr,
+				})
+				return domain.TurnResult{}, callErr
+			}
+			if len(persistedAssistant) > 0 {
+				assistant = persistedAssistant[0]
+			}
+			messages = append(messages, assistant)
+
+			results := a.executeToolCalls(ctx, calls, toolCall, writer, step)
+
+			fullParts := make([]domain.ContentPart, 0, len(results))
+			modelParts := make([]domain.ContentPart, 0, len(results))
+			for _, result := range results {
+				fullParts = append(fullParts, domain.ToolResultPart{
+					CallID:  result.Call.CallID,
+					Content: result.Result.Content,
+					IsError: result.Result.IsError,
+				})
+				admission := a.config.ContextManager.AdmitToolResult(
+					result.Call,
+					result.Result,
+				)
+				modelParts = append(modelParts, domain.ToolResultPart{
+					CallID:  result.Call.CallID,
+					Content: admission.Result.Content,
+					IsError: admission.Result.IsError,
+				})
+			}
+			fullToolMessage := domain.Message{
+				ID:           newID("tool"),
+				SessionID:    turnContext.SessionID,
+				TurnID:       turnContext.TurnID,
+				TurnSequence: turnContext.TurnSequence,
+				StepSeq:      step,
+				Role:         domain.RoleTool,
+				Parts:        fullParts,
+				CreatedAt:    time.Now(),
+			}
+			persistedTool, persistErr := a.persistMessages(
+				ctx,
+				[]domain.Message{fullToolMessage},
+			)
+			if persistErr != nil {
+				callErr := fmt.Errorf("agent: persist tool result: %w", persistErr)
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepFailed,
+					StepIndex: step,
+					Err:       callErr,
+				})
+				return domain.TurnResult{}, callErr
+			}
+			if len(persistedTool) > 0 {
+				fullToolMessage = persistedTool[0]
+			}
+			modelToolMessage := fullToolMessage
+			modelToolMessage.Parts = modelParts
+			messages = append(messages, modelToolMessage)
+
+			writer.emit(domain.TurnEvent{
+				Type:      domain.EventStepCompleted,
+				StepIndex: step,
+			})
+		}
+
+		return domain.TurnResult{}, fmt.Errorf(
+			"agent: exceeded max steps (%d)",
+			a.config.MaxSteps,
+		)
+	}
+}
+
+// executeToolCalls 按顺序执行独占工具，并把相邻并发安全工具组成并行批次。
+func (a *ReActAgent) executeToolCalls(
+	ctx context.Context,
+	calls []domain.ToolCallPart,
+	toolCall ToolFunc,
+	writer *eventWriter,
+	step int,
+) []executedToolCall {
+	results := make([]executedToolCall, len(calls))
+
+	for start := 0; start < len(calls); {
+		if !a.isConcurrencySafe(calls[start]) {
+			results[start] = a.executeToolCall(ctx, calls[start], toolCall, writer, step)
+			start++
+			continue
+		}
+
+		end := start + 1
+		for end < len(calls) && a.isConcurrencySafe(calls[end]) {
+			end++
+		}
+		a.executeParallelToolCalls(
+			ctx,
+			calls[start:end],
+			results[start:end],
+			toolCall,
+			writer,
+			step,
+		)
+		start = end
+	}
+
+	return results
+}
+
+// executeParallelToolCalls 使用信号量限制并发数并等待整批工具完成。
+func (a *ReActAgent) executeParallelToolCalls(
+	ctx context.Context,
+	calls []domain.ToolCallPart,
+	results []executedToolCall,
+	toolCall ToolFunc,
+	writer *eventWriter,
+	step int,
+) {
+	limit := a.config.MaxParallelToolCalls
+	if limit <= 0 {
+		limit = defaultMaxParallelToolCalls
+	}
+	semaphore := make(chan struct{}, limit)
+
+	var waitGroup sync.WaitGroup
+	for index, call := range calls {
+		waitGroup.Add(1)
+		go func(index int, call domain.ToolCallPart) {
+			defer waitGroup.Done()
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
+			results[index] = a.executeToolCall(ctx, call, toolCall, writer, step)
+		}(index, call)
+	}
+	waitGroup.Wait()
+}
+
+// executeToolCall 执行单个工具并发布开始、完成事件。
+func (a *ReActAgent) executeToolCall(
+	ctx context.Context,
+	call domain.ToolCallPart,
+	toolCall ToolFunc,
+	writer *eventWriter,
+	step int,
+) executedToolCall {
+	callCopy := call
+	writer.emit(domain.TurnEvent{
+		Type:      domain.EventToolStarted,
+		StepIndex: step,
+		ToolCall:  &callCopy,
+	})
+
+	result := toolCall(ctx, call)
+	resultCopy := result
+	writer.emit(domain.TurnEvent{
+		Type:       domain.EventToolCompleted,
+		StepIndex:  step,
+		ToolCall:   &callCopy,
+		ToolResult: &resultCopy,
+	})
+
+	return executedToolCall{
+		Call:   call,
+		Result: result,
+	}
+}
+
+// isConcurrencySafe 查询工具注册表，判断该调用能否与其他工具并发。
+func (a *ReActAgent) isConcurrencySafe(call domain.ToolCallPart) bool {
+	return a.config.Tools != nil &&
+		a.config.Tools.IsConcurrencySafe(call.Name, call.Arguments)
+}
+
+// modelCall 根据配置选择流式或非流式模型调用。
+func (a *ReActAgent) modelCall(writer *eventWriter) ModelFunc {
+	return func(
+		ctx context.Context,
+		request domain.LLMRequest,
+		onDelta domain.LLMStreamHandler,
+	) (domain.LLMResponse, error) {
+		if a.config.Streaming {
+			return a.config.Model.Stream(ctx, request, onDelta)
+		}
+		return a.config.Model.Generate(ctx, request)
+	}
+}
+
+// toolCall 构造带 Runtime 身份和 panic 隔离的工具执行函数。
+func (a *ReActAgent) toolCall(turnContext *TurnContext) ToolFunc {
+	execution := domain.ToolExecutionContext{}
+	if turnContext != nil {
+		execution = domain.ToolExecutionContext{
+			TurnID:       turnContext.TurnID,
+			SessionID:    turnContext.SessionID,
+			AgentName:    turnContext.AgentName,
+			ParentTurnID: turnContext.ParentTurnID,
+		}
+	}
+
+	return func(ctx context.Context, call domain.ToolCallPart) (result domain.ToolResult) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				result = domain.ToolResult{
+					Content: fmt.Sprintf(
+						"tool %q panicked: %v",
+						call.Name,
+						recovered,
+					),
+					IsError: true,
+				}
+			}
+		}()
+
+		if a.config.Tools == nil {
+			return domain.ToolResult{
+				Content: fmt.Sprintf("tool %q is unavailable", call.Name),
+				IsError: true,
+			}
+		}
+		return a.config.Tools.Execute(ctx, execution, call.Name, call.Arguments)
+	}
+}
+
+// toolCalls 按顺序提取助手消息中的全部工具调用。
+func toolCalls(message domain.Message) []domain.ToolCallPart {
+	calls := make([]domain.ToolCallPart, 0)
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.ToolCallPart:
+			calls = append(calls, value)
+		case *domain.ToolCallPart:
+			if value != nil {
+				calls = append(calls, *value)
+			}
+		}
+	}
+	return calls
+}
+
+// addUsage 将一次模型用量累加到轮次总用量。
+func addUsage(total *domain.LLMUsage, usage domain.LLMUsage) {
+	total.InputTokens += usage.InputTokens
+	total.OutputTokens += usage.OutputTokens
+	total.TotalTokens += usage.TotalTokens
+	total.CachedInputTokens += usage.CachedInputTokens
+}
+
+// normalizeTurnMessages 为注入消息补齐标识、轮次归属、步骤序号和时间。
+func normalizeTurnMessages(
+	messages []domain.Message,
+	turnContext *TurnContext,
+	step int,
+) []domain.Message {
+	normalized := cloneMessages(messages)
+	for index := range normalized {
+		if normalized[index].ID == "" {
+			normalized[index].ID = newID("message")
+		}
+		if turnContext != nil {
+			normalized[index].SessionID = turnContext.SessionID
+			normalized[index].TurnID = turnContext.TurnID
+			normalized[index].TurnSequence = turnContext.TurnSequence
+		}
+		if normalized[index].StepSeq == 0 {
+			normalized[index].StepSeq = step
+		}
+		if normalized[index].CreatedAt.IsZero() {
+			normalized[index].CreatedAt = time.Now()
+		}
+	}
+	return normalized
+}
+
+// persistMessages 通过 Agent 实例绑定的仓储持久化消息。
+//
+// 未配置消息仓储时直接返回原消息，便于无持久化的独立运行。
+func (a *ReActAgent) persistMessages(
+	ctx context.Context,
+	messages []domain.Message,
+) ([]domain.Message, error) {
+	if a.config.MessageRepository == nil || len(messages) == 0 {
+		return messages, nil
+	}
+	persisted, err := a.config.MessageRepository.Append(ctx, messages)
+	if err != nil {
+		return nil, err
+	}
+	if len(persisted) != len(messages) {
+		return nil, fmt.Errorf(
+			"agent: message repository returned %d messages for %d inputs",
+			len(persisted),
+			len(messages),
+		)
+	}
+	return persisted, nil
+}
+
+// ensureMessageID 在标识为空时根据前缀生成新标识。
+func ensureMessageID(id, prefix string) string {
+	if id != "" {
+		return id
+	}
+	return newID(prefix)
+}
+
+// cloneMessages 复制消息切片以及每条消息的分段切片。
+func cloneMessages(messages []domain.Message) []domain.Message {
+	cloned := make([]domain.Message, len(messages))
+	for index, message := range messages {
+		cloned[index] = cloneMessage(message)
+	}
+	return cloned
+}
+
+// cloneMessage 复制单条消息的分段切片。
+func cloneMessage(message domain.Message) domain.Message {
+	message.Parts = append([]domain.ContentPart(nil), message.Parts...)
+	return message
+}
+
+// firstSessionID 返回消息列表中第一个非空会话标识。
+func firstSessionID(messages []domain.Message) string {
+	for _, message := range messages {
+		if message.SessionID != "" {
+			return message.SessionID
+		}
+	}
+	return ""
+}
+
+// newID 生成带前缀的随机标识，随机源失败时回退到纳秒时间戳。
+func newID(prefix string) string {
+	var value [12]byte
+	if _, err := rand.Read(value[:]); err == nil {
+		return prefix + "_" + hex.EncodeToString(value[:])
+	}
+	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+}

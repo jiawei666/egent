@@ -1,3 +1,4 @@
+// Package llm 提供 OpenAI 与 Anthropic 的领域模型适配器。
 package llm
 
 import (
@@ -7,7 +8,7 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
-// New creates the provider selected by config.Default.LLM.Provider.
+// New 根据 config.Default.LLM.Provider 创建对应提供商客户端。
 func New() (domain.LLM, error) {
 	switch config.Default.LLM.Provider {
 	case config.ProviderOpenAI:

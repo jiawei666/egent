@@ -6,6 +6,7 @@ import (
 	"fmt"
 )
 
+// decodeJSONObject 解码 JSON 对象，并把空值或 null 视为空对象。
 func decodeJSONObject(raw json.RawMessage) (map[string]any, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
@@ -25,6 +26,7 @@ func decodeJSONObject(raw json.RawMessage) (map[string]any, error) {
 	return object, nil
 }
 
+// decodeJSONValue 解码任意 JSON 值，并把空值或 null 视为空对象。
 func decodeJSONValue(raw json.RawMessage) (any, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
