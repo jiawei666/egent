@@ -1,24 +1,105 @@
+```text
+███████╗ ██████╗ ███████╗███╗   ██╗████████╗
+██╔════╝██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝
+█████╗  ██║  ███╗█████╗  ██╔██╗ ██║   ██║
+██╔══╝  ██║   ██║██╔══╝  ██║╚██╗██║   ██║
+███████╗╚██████╔╝███████╗██║ ╚████║   ██║
+╚══════╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
+```
+
 # egent
 
-egent 是一个跑在终端里的 coding agent，同时也是一个以 coding agent 为目标的 Go Agent 框架。
-它通过 ReAct 循环调用模型和文件、搜索、命令等工具，在 Bubble Tea 终端界面里完成真实的仓库修改。
+**终端里的 coding agent，也是一个可复用的 Go Agent 框架。**
+
+egent 在终端中运行 ReAct 循环：模型决定下一步，egent 调用文件、搜索与命令工具
+执行真实操作，再把结果送回模型，直到任务完成或被中断。
+
+执行内核只依赖 `domain` 定义的接口。模型提供商、工具、SQLite、终端界面和链路
+追踪都在 `main.go` 装配注入，因此同一套循环既能直接作为命令行工具使用，也能
+嵌入其他 Go 程序复用。项目仍在迭代，已实现能力与已知限制见[当前边界](#当前边界)。
+
+## 目录
+
+- [工作原理](#工作原理)
+- [特性](#特性)
+- [环境要求](#环境要求)
+- [快速开始](#快速开始)
+- [配置](#配置)
+- [使用](#使用)
+- [内置工具](#内置工具)
+- [架构](#架构)
+- [上下文管理](#上下文管理)
+- [可观测性](#可观测性)
+- [作为框架嵌入](#作为框架嵌入)
+- [开发与验证](#开发与验证)
+- [当前边界](#当前边界)
+- [相关文档](#相关文档)
+
+## 工作原理
+
+```text
+用户输入
+   │
+   ▼
+Runtime ── 会话历史、轮次序号、事件广播
+   │
+   ▼
+ReAct 循环 ──► 模型（OpenAI / Anthropic，流式）
+   │              │
+   │              ├── 文本与推理摘要 ──► 流式事件 ──► TUI
+   │              └── 工具调用 ──► 并行或独占执行 ──┐
+   │                                               │
+   └───────────────── 结果回填 ◄───────────────────┘
+   │
+   ▼
+SQLite 消息日志 · 上下文压缩 · Langfuse trace
+```
+
+一轮任务由若干**步骤**组成，每个步骤是一次模型调用及其工具执行。轮次、步骤、
+模型和工具四类中间件按注册顺序由外向内包装模型请求和工具调用，观测、限流与
+日志都可以从这里接入。
 
 ## 特性
 
-- **ReAct 执行循环**：轮次（Turn）→ 步骤（Step）→ 模型调用与工具执行，支持步骤内工具并行批次。
-- **中间件**：轮次、步骤、模型、工具四类中间件按注册顺序由外向内包装，便于观测、限流和日志接入。
-- **上下文管理**：token 预算估算、工具结果字节裁剪、历史投影与摘要压缩，超预算时自动生成压缩检查点。
-- **多模型提供商**：OpenAI Responses API 与 Anthropic Messages API，流式与非流式响应归一化为同一套领域类型。
-- **持久化会话**：SQLite（纯 Go 驱动，无 CGO）+ Goose 版本化 SQL 迁移，消息日志只追加。
-- **事件流与子 Agent**：单消费者事件流、会话级订阅广播、输入注入（inbox）和子 Agent 编排。
-- **终端界面**：流式输出、Markdown 渲染、工具结果折叠、文件 diff 预览、拖拽选择复制。
-- **可观测性**：通过 OTLP/HTTP 把 agent、step、generation、tool 层级 trace 送到 Langfuse。
+**执行内核**
+
+- **ReAct 循环**：轮次（Turn）→ 步骤（Step）→ 模型调用与工具执行。单轮最大
+  步骤数可配置，默认 20，当前 TUI 装配为 100。
+- **工具并行**：并发安全的工具按批次并行执行（默认上限 10，TUI 装配为 8）。
+  `bash`、`edit`、`write` 独占执行并打断并行批次；返回给模型的结果始终按模型
+  发起调用的顺序排列。
+- **四类中间件**：轮次、步骤、模型、工具中间件都实现同一个 `agent.Middleware`
+  接口，嵌入 `agent.BaseMiddleware` 即可只覆盖需要的钩子。
+
+**模型与上下文**
+
+- **双提供商**：OpenAI Responses API 与 Anthropic Messages API，流式与非流式
+  响应归一化为同一套领域类型。
+- **上下文预算**：按模型窗口估算 token，裁剪工具结果、投影历史，并在超出阈值
+  时生成压缩检查点。
+- **流式合并**：连续同类型 delta 先合并再批量发布，避免高频增量拖慢终端渲染。
+
+**会话与运行时**
+
+- **持久化会话**：SQLite（纯 Go 驱动，无 CGO）+ Goose 版本化 SQL 迁移；消息日志
+  只追加，不覆盖历史。
+- **事件流**：Agent 使用单消费者事件流，Runtime 将其广播为会话订阅。慢订阅者
+  缓冲耗尽时只关闭该订阅，不阻塞执行主循环。
+- **输入注入与子 Agent**：运行中的轮次可以接收补充输入；Runtime 支持创建独立
+  会话的子轮次，并把结果回传父轮次。
+
+**终端与可观测性**
+
+- **终端界面**：流式输出、Markdown 渲染、工具结果折叠、文件 diff 预览，以及
+  覆盖整个界面的鼠标拖选复制。
+- **链路追踪**：通过 OTLP/HTTP 把 agent、step、generation、tool 层级 trace
+  发送到 Langfuse。
 
 ## 环境要求
 
-- Go 1.24 及以上（版本以 `go.mod` 为准）
+- Go 1.24.2 及以上（以 `go.mod` 为准）
 - 可用的模型接口与 API Key（OpenAI 或 Anthropic 兼容端点）
-- `bash`（`bash` 工具依赖宿主机可用的 shell）
+- `bash`（`bash` 工具通过 `bash -lc` 执行命令）
 
 项目使用纯 Go SQLite 驱动，不需要 CGO，也不需要本地 C 编译器。
 
@@ -44,50 +125,66 @@ OPENAI_API_KEY=sk-...          # provider=anthropic 时改为 ANTHROPIC_API_KEY
 go run .
 ```
 
-默认会在当前目录创建 `./egent.db`（会话数据）和 `./log/egent.log`（运行日志），两者都不纳入版本控制。
+也可以先构建再运行：
+
+```sh
+go build -o egent .
+./egent
+```
+
+默认会在当前目录创建 `./egent.db`（会话数据，含 WAL/SHM 文件）和
+`./log/egent.log`（运行日志），两者都不纳入版本控制。
 
 ## 配置
 
-配置由 `config.Load` 统一读取：进程环境变量优先于 `.env` 文件。完整清单见 [`.env.example`](.env.example)。
+配置由 `config.Load` 统一读取：进程环境变量优先于 `.env` 文件，空字符串视为
+未设置。完整模板见 [`.env.example`](.env.example)。
+
+### 模型与运行
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `EGENT_TIMEZONE` | 系统时区 | IANA 时区名或 `local`，用于时间相关提示 |
 | `EGENT_LLM_PROVIDER` | `openai` | `openai` 或 `anthropic` |
 | `EGENT_LLM_MODEL` | 无（必填） | 模型名称 |
 | `EGENT_LLM_CONTEXT_WINDOW` | `128000` | 模型上下文窗口，必须大于 `EGENT_LLM_MAX_TOKENS` |
 | `EGENT_LLM_MAX_TOKENS` | `4096` | 单次输出硬上限 |
-| `EGENT_LLM_REASONING_SUMMARY` | `auto` | `off`、`auto`、`concise`、`detailed`；非 reasoning 接口可设 `off` |
-| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — / 官方地址 | OpenAI Responses API 凭据与端点 |
-| `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` | — / 官方地址 | Anthropic Messages API 凭据与端点 |
+| `EGENT_LLM_REASONING_SUMMARY` | `auto` | `off`、`auto`、`concise`、`detailed`；仅 OpenAI Responses 使用，非 reasoning 接口可设 `off` |
+| `OPENAI_API_KEY` | 无（`provider=openai` 时必填） | OpenAI API 凭据 |
+| `OPENAI_BASE_URL` | 官方地址 | 自定义 OpenAI 兼容端点，留空使用官方地址 |
+| `ANTHROPIC_API_KEY` | 无（`provider=anthropic` 时必填） | Anthropic API 凭据 |
+| `ANTHROPIC_BASE_URL` | 官方地址 | 自定义 Anthropic 兼容端点，留空使用官方地址 |
 | `EGENT_SQLITE_PATH` | `./egent.db` | SQLite 数据库路径 |
 | `EGENT_WORKDIR` | `.` | 文件与命令工具的默认工作目录 |
-| `EGENT_LOG_PATH` | `./log/egent.log` | 运行日志文件 |
-| `EGENT_TIMEZONE` | 系统时区 | 用于时间相关提示的时区 |
+| `EGENT_LOG_PATH` | `./log/egent.log` | 运行日志文件，自动创建父目录并以追加方式写入 |
 
-上下文管理：
+启动时会校验提供商类型、模型名、token 上限与上下文窗口的关系，以及各比例的
+取值范围；不合法时直接报错退出，不会带着错误配置运行。
+
+### 上下文管理
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `EGENT_CONTEXT_TRIGGER_RATIO` | `0.80` | 触发压缩的上下文占用比例，取值 `[0,1)` |
-| `EGENT_CONTEXT_HEADROOM_RATIO` | `0.05` | 为输出预留的余量比例 |
-| `EGENT_CONTEXT_RETAIN_RATIO` | `0.16` | 压缩后保留的近期历史比例 |
+| `EGENT_CONTEXT_TRIGGER_RATIO` | `0.80` | 触发压缩的上下文占用比例，取值 `(0,1]` |
+| `EGENT_CONTEXT_HEADROOM_RATIO` | `0.05` | 为输出预留的余量比例，取值 `[0,1)` |
+| `EGENT_CONTEXT_RETAIN_RATIO` | `0.16` | 压缩后保留的近期历史比例，取值 `[0,1)` |
 | `EGENT_TOOL_RESULT_MAX_BYTES` | `16384` | 送入模型的单条工具结果字节上限 |
 | `EGENT_CONTEXT_SUMMARY_MAX_TOKENS` | `65536` | 摘要生成的输出上限 |
 
-链路追踪：
+### 链路追踪
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EGENT_TRACE_ENABLED` | `false` | 是否启用 OTLP 导出 |
 | `EGENT_TRACE_OTLP_ENDPOINT` | `http://localhost:3377/api/public/otel` | Langfuse OTLP 端点 |
-| `EGENT_TRACE_PUBLIC_KEY` / `EGENT_TRACE_SECRET_KEY` | 无 | Langfuse 项目密钥，用于 Basic 认证 |
+| `EGENT_TRACE_PUBLIC_KEY` / `EGENT_TRACE_SECRET_KEY` | 无 | Langfuse 项目密钥，必须成对设置，用于 Basic 认证 |
 | `EGENT_TRACE_SERVICE_NAME` | `egent` | OTel service name |
-| `EGENT_TRACE_CAPTURE_CONTENT` | `true` | 为 `false` 时不写入提示词、模型输出和工具内容 |
-| `EGENT_TRACE_SAMPLE_RATE` | `1` | 采样比例 |
+| `EGENT_TRACE_CAPTURE_CONTENT` | `false` | 为 `false` 时不写入提示词、模型输出和工具内容；`.env.example` 中显式设为 `true` |
+| `EGENT_TRACE_SAMPLE_RATE` | `1` | 根 trace 采样比例，取值 `[0,1]` |
 
-## 终端界面
+## 使用
 
-启动后直接描述任务并回车，Agent 会持续调用工具直到给出总结。
+启动后直接描述任务并回车，Agent 会持续调用工具，直到给出总结。
 
 | 按键 | 作用 |
 | --- | --- |
@@ -97,12 +194,25 @@ go run .
 | `Tab` | 运行中把草稿排入队列，等当前轮次结束后发送 |
 | `PgUp` / `PgDn` / 滚轮 | 滚动 transcript |
 | `Ctrl+U` / `Ctrl+D` | 输入框为空时上下翻半页 |
-| 鼠标拖拽 | 选中 transcript 文本，松开即复制 |
-| `?` | 显示快捷键帮助（输入框为空时生效） |
+| 鼠标拖拽 | 选中整个界面中的文本（含输入框和底部栏），松开即复制 |
+| `?` | 显示快捷键帮助和 session/turn/log 标识（输入框为空时生效） |
 | `Ctrl+C` | 退出 |
 
-界面在输入框上方显示灰色运行状态（启动中 / 运行中 + 耗时），工具调用以折叠块展示，
-`edit`、`write` 完成后会显示一次结构化 diff 预览。
+界面自上而下分为三部分：
+
+- **transcript**：欢迎字标作为首块保留在会话中，和用户输入、助手回复一起
+  滚动；字标随终端宽度切换，助手正文以 Markdown 渲染，工具调用以折叠块
+  展示，普通结果只保留固定行数预览，`edit`、`write` 完成后显示一次结构化
+  diff 预览。
+- **运行状态行**：灰色状态文字（启动中 / 运行中 + 耗时）；运行中会把最新一段
+  推理摘要压成单行显示在这里。轮次结束后若有排队草稿，该行显示排队数量。
+- **底部输入组件**：无底色圆角输入框，最多显示 10 行；超出时首行显示
+  `...`，底部保留最新内容。模型、session ID 和随状态变化的快捷键提示位于
+  输入框下方第一行；工作目录位于下一行，并使用独立强调色。两行都与输入框
+  同宽对齐，但不放进输入框边框内部。
+
+上下文压缩发生时，界面会插入一条 “Context compacted” 通知；压缩失败同样会显式
+提示，不会静默丢弃历史。
 
 ## 内置工具
 
@@ -118,60 +228,147 @@ go run .
 | `edit` | 对单个文件做精确文本替换，每处 `oldText` 必须唯一匹配 | 独占 |
 | `write` | 创建或覆盖文件，自动创建父目录 | 独占 |
 
-独占工具会打断并行批次；返回给模型的结果始终按原工具调用顺序排列。
+`read` 单次输出限制为 2000 行或 50KB（从头读取，超出时提示用 `offset` 继续）；
+`bash` 保留末尾 2000 行或 50KB，并支持可选的 `timeout` 秒数。独占工具会打断并行
+批次，安全工具可以并发，但最终返回给模型的结果仍按模型发起调用的顺序排列。
 
 ## 架构
 
 ```text
-main.go                启动与依赖装配
-  ├── config/          环境变量加载、默认值与校验
-  ├── llm/             OpenAI Responses / Anthropic Messages 适配
-  ├── tools/           文件、搜索、命令工具与注册表
-  ├── contextmgr/      上下文预算、裁剪与摘要压缩
-  ├── agent/           Agent 接口、ReAct 循环、事件流、中间件
-  ├── runtime/         会话与轮次生命周期、事件广播、子 Agent、输入注入
-  ├── storage/sqlite/  连接、迁移执行器、实体仓储
-  ├── observability/   OTLP / Langfuse 导出与观测中间件
-  └── ui/tui/          Bubble Tea 终端界面
+main.go                 启动、配置加载与依赖装配
+├── config/             环境变量、默认值与校验
+├── domain/             会话、消息、轮次、事件、模型与工具协议、仓储接口
+├── agent/              Agent 接口、ReAct 循环、事件流、四类中间件
+├── contextmgr/         token 预算、工具结果裁剪、历史投影与摘要压缩
+├── runtime/            会话与轮次生命周期、事件广播、输入注入、子 Agent
+├── llm/                OpenAI Responses / Anthropic Messages 适配
+├── tools/              read、ls、find、grep、bash、edit、write
+├── storage/sqlite/     SQLite 连接、Goose 迁移、实体仓储
+├── observability/      OTLP / Langfuse 导出与观测中间件
+├── ui/tui/             Bubble Tea 终端界面
+└── pkg/errors/         可跨包匹配的哨兵错误
 ```
 
-依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用 `domain` 与
-`contextmgr`；`runtime` 编排 `agent`。`llm`、`tools`、SQLite、`observability` 与
-`ui/tui` 都是具体实现，通过 `main.go` 装配注入，核心执行层只依赖领域接口。
+依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用 `domain`
+与 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools`、SQLite、`observability`
+与 `ui/tui` 都是具体实现，通过 `main.go` 装配注入，核心执行层只依赖领域接口，
+不直接引入提供商 SDK、OTel、GORM 或终端 UI。子 Agent 工具放在
+`runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
 
-领域模型要点：`Session` 持续追加消息，`Turn` 是一次任务轮次，`Step` 是轮次内的一次
-模型调用及其工具执行；`Message` 由 `Role` 和有序 `[]ContentPart` 组成，同一条助手消息
-可同时包含文本、推理和工具调用。更细的约定见 [`AGENTS.md`](AGENTS.md)。
+领域模型要点：
+
+- `Session` 持续追加消息；`Turn` 是一次任务轮次；`Step` 是轮次内的一次模型调用
+  及其工具执行。
+- `Message` 由 `Role` 和有序的 `[]ContentPart` 组成，同一条助手消息可以同时包含
+  文本、推理和工具调用。
+- `ToolCallPart` 与 `ToolResultPart` 通过 `CallID` 关联，工具结果保留为独立的
+  `tool` 角色消息。
+- `Message.Source` 记录宿主侧来源（用户、子 Agent、压缩摘要等），不会序列化到
+  模型请求中，避免把子 Agent 结果或摘要误当成人类输入。
+- 图片与文件通过 `AssetID` 引用元数据，不把附件二进制写入消息。
+- 压缩检查点保存为 `ContextCompaction`，恢复模型可见历史时使用
+  `domain.BuildVisibleMessages` 遮蔽被摘要替代的原始消息。
+
+更细的目录归属、持久化边界和编码约定见 [`AGENTS.md`](AGENTS.md)。
 
 ## 上下文管理
 
-`contextmgr` 按模型窗口和输出上限计算预算：
+`contextmgr` 根据模型窗口和输出上限计算预算，超预算时按以下顺序处理：
 
-1. 超过 `EGENT_CONTEXT_TRIGGER_RATIO` 时先裁剪工具结果副本（成组保留工具调用与结果）；
-2. 仍超出则保留近期历史（`EGENT_CONTEXT_RETAIN_RATIO`），把更早部分交给模型生成摘要；
-3. 摘要保存为 `ContextCompaction`，恢复历史时用 `domain.BuildVisibleMessages` 遮蔽被替代的原始消息。
+1. **裁剪工具结果副本**：超过 `EGENT_TOOL_RESULT_MAX_BYTES` 的单条结果会被截断，
+   并成组保留工具调用与结果；原始完整结果仍写入消息日志。
+2. **摘要旧历史**：占用仍超过 `EGENT_CONTEXT_TRIGGER_RATIO` 时，保留近期历史
+   （`EGENT_CONTEXT_RETAIN_RATIO`），把更早的连续消息交给模型生成摘要。
+3. **保存检查点**：摘要保存为 `ContextCompaction`，后续请求用
+   `domain.BuildVisibleMessages` 应用最新摘要并跳过被遮蔽的原始消息。
 
-消息日志中保留工具实际返回的完整内容，只有送入模型的副本会被裁剪。
+消息日志只追加，压缩不会删除或覆盖旧消息；只有送入模型的副本会被裁剪或替换。
 
 ## 可观测性
 
-启用 `EGENT_TRACE_ENABLED=true` 并填好 Langfuse 密钥后，每次顶层轮次会成为一条 trace：
+启用 `EGENT_TRACE_ENABLED=true` 并填好 Langfuse 密钥后，每次顶层轮次会成为一条
+trace：
 
 ```text
 Session
 └── Trace = 一次顶层 Turn
     └── agent: main
-        ├── chain: step → generation: llm / tool: bash
-        └── chain: step → generation: llm
+        ├── chain: step 1 → generation: llm / tool: echo
+        └── chain: step 2 → generation: llm
 ```
 
-不依赖真实模型的验收命令：
+`EGENT_TRACE_CAPTURE_CONTENT=false` 时仍上报层级、耗时、模型名、TTFT 和 token
+用量，但不写入提示词、模型输出和工具内容。
 
-```sh
-go run ./cmd/trace-smoke
+部署方式、字段映射、内容采集开关和排障细节见
+[`docs/observability.md`](docs/observability.md)；项目级调试流程见
+[`.agents/skills/egent-langfuse-debugging/SKILL.md`](.agents/skills/egent-langfuse-debugging/SKILL.md)。
+
+## 作为框架嵌入
+
+`main.go` 是完整的装配示例。下面的最小程序复用同一套 Runtime、ReAct 循环和内置
+工具，只把终端界面换成自己的调用入口（省略了 import 和错误处理辅助函数）：
+
+```go
+func main() {
+	ctx := context.Background()
+	cfg := must(config.Load())
+
+	worker := must(agent.NewReActAgent(agent.ReActConfig{
+		Name:        "main",
+		Instruction: "You are a coding agent working inside a terminal.",
+		ModelName:   cfg.LLM.Model,
+		Model:       must(llm.New()),
+		Tools:       must(tools.New()),
+		ContextManager: must(contextmgr.NewManager(contextmgr.Config{
+			Model: domain.ModelLimits{
+				ContextWindow:   cfg.LLM.ContextWindow,
+				MaxOutputTokens: cfg.LLM.MaxTokens,
+			},
+			TriggerRatio:       cfg.Context.TriggerRatio,
+			HeadroomRatio:      cfg.Context.HeadroomRatio,
+			RetainRatio:        cfg.Context.RetainRatio,
+			ToolResultMaxBytes: cfg.Context.ToolResultMaxBytes,
+			SummaryMaxTokens:   cfg.Context.SummaryMaxTokens,
+		})),
+		MaxTokens: cfg.LLM.MaxTokens,
+		Streaming: true,
+	}))
+
+	manager := runtime.NewManager()
+	if err := manager.RegisterAgent(runtime.AgentRegistration{Agent: worker}); err != nil {
+		log.Fatal(err)
+	}
+	session := must(manager.CreateSession(ctx, runtime.CreateSessionRequest{Title: "demo"}))
+	handle := must(manager.StartTurn(ctx, runtime.StartTurnRequest{
+		SessionID: session.ID,
+		AgentName: "main",
+		Input: domain.TurnInput{Messages: []domain.Message{{
+			Role:  domain.RoleUser,
+			Parts: []domain.ContentPart{domain.TextPart{Text: "列出当前目录"}},
+		}}},
+	}))
+	outcome := must(handle.Wait(ctx))
+	fmt.Println(outcome.Result.Message)
+}
 ```
 
-部署、字段映射和排障细节见 [`docs/observability.md`](docs/observability.md)。
+`must` 是示例中的通用错误处理辅助函数：
+`func must[T any](value T, err error) T { if err != nil { log.Fatal(err) }; return value }`。
+几个常用扩展点：
+
+- **更换模型**：实现 `domain.LLM` 的 `Generate` 与 `Stream`，或在 `llm/` 中新增
+  提供商适配；领域请求和响应类型保持不变。
+- **新增工具**：实现 `domain.Tool` 的 `Definition`、`Execute`、
+  `IsConcurrencySafe`，再注册到 `domain.ToolRegistry`。新增工具默认按独占设计，
+  有依据并验证后再声明并发安全。
+- **接入观测/限流**：实现 `agent.Middleware`，嵌入 `agent.BaseMiddleware` 后只
+  覆盖需要包装的轮次、步骤、模型或工具调用。
+- **持久化**：用 `runtime.NewManagerWithRepositories` 传入会话、消息和压缩仓储；
+  只给 Runtime 传仓储不会自动补齐 Agent 的持久化依赖。
+
+不配置仓储时 Runtime 完全在内存中运行；需要完整轮次事件时，先调用
+`SubscribeSession` 再启动轮次，会话订阅不回放历史。
 
 ## 开发与验证
 
@@ -188,16 +385,33 @@ gofmt -l .                    # 检查格式
 go test -race ./agent ./runtime ./tools
 ```
 
-竞态检测需要支持的工具链和 CGO，不要与 `CGO_ENABLED=0` 混用。
+竞态检测需要支持的工具链和 CGO，不要与 `CGO_ENABLED=0` 混用。普通测试使用假模型
+和临时数据库，不依赖个人 API Key；包测试通过不等于真实提供商调用或完整应用运行
+已验收。
 
 开发规范（目录归属、领域模型约定、持久化边界、Go 注释与交付要求）统一写在
-[`AGENTS.md`](AGENTS.md)，改动前请先阅读。项目级 Agent Skills 位于 `.agents/skills/`。
+[`AGENTS.md`](AGENTS.md)，改动前请先阅读。
 
 ## 当前边界
 
 - TUI 每次启动创建新会话，暂不支持从 SQLite 恢复既有 transcript。
 - `runtime.ResumeTurn`、中断轮次恢复和真实审批协议尚未实现，界面不提供审批视图。
-- 界面不展示 reasoning 摘要，只显示灰色运行状态；流式正文为纯文本，步骤完成后统一渲染 Markdown。
-- 文件 diff 来自工具完成事件的结构化数据，暂不持久化，重启后无法从旧 transcript 还原。
+- 界面不展示原始 reasoning；推理摘要只在灰色运行状态行内单行显示，不进入
+  transcript。流式正文为纯文本，步骤完成后统一渲染 Markdown。
+- 工具输出和 diff 使用固定预览行数，不提供视图展开快捷键；完整工具结果仍写入
+  消息日志。
+- 文件 diff 来自工具完成事件的结构化数据，暂不持久化，重启后无法从旧 transcript
+  还原。
 - 图片和文件已有领域引用与元数据存储，但 LLM 适配器尚无附件内容解析链路。
 - `EGENT_WORKDIR` 只是工具的默认工作目录，当前不构成文件系统沙箱。
+- 子 Agent 是 Runtime 能力，默认 TUI 装配尚未注册子 Agent 工具。
+- 链路追踪只支持 OTLP/HTTP，不支持 OTLP/gRPC；内容采集开启后，提示词、工具参数
+  与结果、模型输出会复制到 Langfuse。
+- 模型调用需要真实 `.env`/环境变量和可用的提供商接口，单元测试不会覆盖真实调用。
+
+## 相关文档
+
+- [`AGENTS.md`](AGENTS.md)：目录职责、领域模型、持久化与验证约定。
+- [`docs/observability.md`](docs/observability.md)：Langfuse 部署、字段映射与排障。
+- [`.agents/skills/egent-langfuse-debugging/SKILL.md`](.agents/skills/egent-langfuse-debugging/SKILL.md)：
+  项目级调试流程。
