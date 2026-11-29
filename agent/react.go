@@ -181,7 +181,11 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 		modelCall := wrapModel(a.config.Middlewares, a.modelCall(writer))
 		toolCall := wrapTool(a.config.Middlewares, a.toolCall(turnContext))
 
-		for step := 1; step <= a.config.MaxSteps; step++ {
+		stepCall := wrapStep(a.config.Middlewares, func(
+			ctx context.Context,
+			turnContext *TurnContext,
+			step int,
+		) (StepResult, error) {
 			if input.Inbox != nil {
 				incoming := normalizeTurnMessages(
 					input.Inbox.DrainNextStep(),
@@ -196,7 +200,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 						StepIndex: step,
 						Err:       callErr,
 					})
-					return domain.TurnResult{}, callErr
+					return StepResult{}, callErr
 				}
 				messages = append(messages, persisted...)
 			}
@@ -224,7 +228,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					StepIndex: step,
 					Err:       callErr,
 				})
-				return domain.TurnResult{}, callErr
+				return StepResult{}, callErr
 			}
 			if prepared.CompactionError != nil {
 				writer.emit(domain.TurnEvent{
@@ -255,7 +259,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 							StepIndex: step,
 							Err:       callErr,
 						})
-						return domain.TurnResult{}, callErr
+						return StepResult{}, callErr
 					}
 				}
 				messages = cloneMessages(prepared.Request.Messages)
@@ -295,7 +299,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					StepIndex: step,
 					Err:       callErr,
 				})
-				return domain.TurnResult{}, callErr
+				return StepResult{}, callErr
 			}
 			addUsage(&totalUsage, response.Usage)
 			a.config.ContextManager.ObserveUsage(
@@ -312,7 +316,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					StepIndex: step,
 					Err:       callErr,
 				})
-				return domain.TurnResult{}, callErr
+				return StepResult{}, callErr
 			}
 
 			assistant := cloneMessage(response.Message)
@@ -347,7 +351,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 						StepIndex: step,
 						Err:       callErr,
 					})
-					return domain.TurnResult{}, callErr
+					return StepResult{}, callErr
 				}
 				if len(persistedFinal) > 0 {
 					assistant = persistedFinal[0]
@@ -357,9 +361,12 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					Type:      domain.EventStepCompleted,
 					StepIndex: step,
 				})
-				return domain.TurnResult{
-					Message: assistant,
-					Usage:   totalUsage,
+				return StepResult{
+					Done: true,
+					Result: domain.TurnResult{
+						Message: assistant,
+						Usage:   totalUsage,
+					},
 				}, nil
 			}
 
@@ -374,7 +381,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					StepIndex: step,
 					Err:       callErr,
 				})
-				return domain.TurnResult{}, callErr
+				return StepResult{}, callErr
 			}
 			if len(persistedAssistant) > 0 {
 				assistant = persistedAssistant[0]
@@ -422,7 +429,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					StepIndex: step,
 					Err:       callErr,
 				})
-				return domain.TurnResult{}, callErr
+				return StepResult{}, callErr
 			}
 			if len(persistedTool) > 0 {
 				fullToolMessage = persistedTool[0]
@@ -435,6 +442,17 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				Type:      domain.EventStepCompleted,
 				StepIndex: step,
 			})
+			return StepResult{}, nil
+		})
+
+		for step := 1; step <= a.config.MaxSteps; step++ {
+			outcome, err := stepCall(ctx, turnContext, step)
+			if err != nil {
+				return domain.TurnResult{}, err
+			}
+			if outcome.Done {
+				return outcome.Result, nil
+			}
 		}
 
 		return domain.TurnResult{}, fmt.Errorf(

@@ -50,6 +50,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	observabilityConfig, err := loadObservabilityConfig()
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		TimeZone: timeZone,
 		LLM: LLM{
@@ -71,7 +76,8 @@ func Load() (Config, error) {
 		Tools: Tools{
 			WorkingDirectory: env("EGENT_WORKDIR", "."),
 		},
-		Context: contextConfig,
+		Context:       contextConfig,
+		Observability: observabilityConfig,
 	}
 
 	switch provider {
@@ -88,6 +94,58 @@ func Load() (Config, error) {
 	Default = cfg
 	time.Local = cfg.TimeZone.Location
 	return cfg, nil
+}
+
+// loadObservabilityConfig 加载 Langfuse/OTLP 链路追踪配置。
+func loadObservabilityConfig() (Observability, error) {
+	enabled := false
+	if raw := env("EGENT_TRACE_ENABLED", ""); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Observability{}, fmt.Errorf("EGENT_TRACE_ENABLED must be a boolean")
+		}
+		enabled = parsed
+	}
+
+	sampleRatio := 1.0
+	if raw := env("EGENT_TRACE_SAMPLE_RATE", ""); raw != "" {
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || parsed < 0 || parsed > 1 {
+			return Observability{}, fmt.Errorf(
+				"EGENT_TRACE_SAMPLE_RATE must be a number in [0, 1]",
+			)
+		}
+		sampleRatio = parsed
+	}
+
+	captureContent := false
+	if raw := env("EGENT_TRACE_CAPTURE_CONTENT", ""); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Observability{}, fmt.Errorf(
+				"EGENT_TRACE_CAPTURE_CONTENT must be a boolean",
+			)
+		}
+		captureContent = parsed
+	}
+
+	publicKey := env("EGENT_TRACE_PUBLIC_KEY", "")
+	secretKey := env("EGENT_TRACE_SECRET_KEY", "")
+	if (publicKey == "") != (secretKey == "") {
+		return Observability{}, fmt.Errorf(
+			"EGENT_TRACE_PUBLIC_KEY and EGENT_TRACE_SECRET_KEY must be set together",
+		)
+	}
+
+	return Observability{
+		Enabled:        enabled,
+		Endpoint:       env("EGENT_TRACE_OTLP_ENDPOINT", "http://localhost:3377/api/public/otel"),
+		PublicKey:      publicKey,
+		SecretKey:      secretKey,
+		ServiceName:    env("EGENT_TRACE_SERVICE_NAME", "egent"),
+		CaptureContent: captureContent,
+		SampleRatio:    sampleRatio,
+	}, nil
 }
 
 // loadContextConfig 加载上下文压缩与裁剪策略。

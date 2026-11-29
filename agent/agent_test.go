@@ -356,6 +356,8 @@ func TestReActAgentExecutesToolsAndMiddlewareInOrder(t *testing.T) {
 	want := []string{
 		"A:turn:before",
 		"B:turn:before",
+		"A:step:before:1",
+		"B:step:before:1",
 		"A:model:before",
 		"B:model:before",
 		"B:model:after",
@@ -364,15 +366,105 @@ func TestReActAgentExecutesToolsAndMiddlewareInOrder(t *testing.T) {
 		"B:tool:before",
 		"B:tool:after",
 		"A:tool:after",
+		"B:step:after:1",
+		"A:step:after:1",
+		"A:step:before:2",
+		"B:step:before:2",
 		"A:model:before",
 		"B:model:before",
 		"B:model:after",
 		"A:model:after",
+		"B:step:after:2",
+		"A:step:after:2",
 		"B:turn:after",
 		"A:turn:after",
 	}
 	if !reflect.DeepEqual(order, want) {
 		t.Fatalf("middleware order = %#v, want %#v", order, want)
+	}
+}
+
+// TestReActAgentStepMiddlewarePropagatesContext 验证步骤中间件派生的 context
+// 会传递给该步骤内的模型调用。
+func TestReActAgentStepMiddlewarePropagatesContext(t *testing.T) {
+	t.Parallel()
+
+	key := stepContextKey{}
+	var modelContextValue string
+	model := &fakeLLM{
+		generate: func(
+			ctx context.Context,
+			_ domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			modelContextValue, _ = ctx.Value(key).(string)
+			return textResponse("finished"), nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "worker",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+		Middlewares: []Middleware{
+			&stepContextMiddleware{key: key, value: "from-step"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-step-context",
+		Messages: []domain.Message{userMessage("check context")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	if _, err := stream.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+	if modelContextValue != "from-step" {
+		t.Fatalf("model context value = %q, want from-step", modelContextValue)
+	}
+}
+
+// TestReActAgentStepMiddlewareObservesError 验证步骤中间件能看到步骤失败。
+func TestReActAgentStepMiddlewareObservesError(t *testing.T) {
+	t.Parallel()
+
+	model := &fakeLLM{
+		generate: func(
+			context.Context,
+			domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			return domain.LLMResponse{}, errors.New("provider failed")
+		},
+	}
+	middleware := &stepErrorMiddleware{}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "worker",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+		Middlewares:    []Middleware{middleware},
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-step-error",
+		Messages: []domain.Message{userMessage("fail")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	if _, err := stream.Wait(context.Background()); err == nil {
+		t.Fatal("Wait() error = nil, want provider failure")
+	}
+	if middleware.calls != 1 {
+		t.Fatalf("step calls = %d, want 1", middleware.calls)
+	}
+	if middleware.err == nil || !strings.Contains(middleware.err.Error(), "provider failed") {
+		t.Fatalf("step error = %v, want provider failure", middleware.err)
 	}
 }
 
@@ -914,6 +1006,55 @@ type recordingMiddleware struct {
 	order *[]string
 }
 
+// stepContextKey 是步骤 context 传播测试使用的键类型。
+type stepContextKey struct{}
+
+// stepContextMiddleware 向步骤 context 写入测试值。
+type stepContextMiddleware struct {
+	// BaseMiddleware 提供未覆盖钩子的空实现。
+	BaseMiddleware
+	// key 是要写入 context 的键。
+	key any
+	// value 是要写入 context 的值。
+	value any
+}
+
+// WrapStep 写入测试值后执行下层步骤。
+func (m *stepContextMiddleware) WrapStep(next StepFunc) StepFunc {
+	return func(
+		ctx context.Context,
+		turnContext *TurnContext,
+		stepIndex int,
+	) (StepResult, error) {
+		ctx = context.WithValue(ctx, m.key, m.value)
+		return next(ctx, turnContext, stepIndex)
+	}
+}
+
+// stepErrorMiddleware 记录步骤执行的次数和错误。
+type stepErrorMiddleware struct {
+	// BaseMiddleware 提供未覆盖钩子的空实现。
+	BaseMiddleware
+	// calls 是步骤执行次数。
+	calls int
+	// err 是步骤返回的错误。
+	err error
+}
+
+// WrapStep 记录步骤错误后向上返回。
+func (m *stepErrorMiddleware) WrapStep(next StepFunc) StepFunc {
+	return func(
+		ctx context.Context,
+		turnContext *TurnContext,
+		stepIndex int,
+	) (StepResult, error) {
+		m.calls++
+		result, err := next(ctx, turnContext, stepIndex)
+		m.err = err
+		return result, err
+	}
+}
+
 // WrapTurn 记录轮次调用并执行下层函数。
 func (m *recordingMiddleware) WrapTurn(next TurnFunc) TurnFunc {
 	return func(
@@ -924,6 +1065,26 @@ func (m *recordingMiddleware) WrapTurn(next TurnFunc) TurnFunc {
 		*m.order = append(*m.order, m.name+":turn:before")
 		result, err := next(ctx, turnContext, input)
 		*m.order = append(*m.order, m.name+":turn:after")
+		return result, err
+	}
+}
+
+// WrapStep 记录步骤调用并执行下层函数。
+func (m *recordingMiddleware) WrapStep(next StepFunc) StepFunc {
+	return func(
+		ctx context.Context,
+		turnContext *TurnContext,
+		stepIndex int,
+	) (StepResult, error) {
+		*m.order = append(
+			*m.order,
+			fmt.Sprintf("%s:step:before:%d", m.name, stepIndex),
+		)
+		result, err := next(ctx, turnContext, stepIndex)
+		*m.order = append(
+			*m.order,
+			fmt.Sprintf("%s:step:after:%d", m.name, stepIndex),
+		)
 		return result, err
 	}
 }

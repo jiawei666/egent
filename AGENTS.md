@@ -21,25 +21,28 @@
 | 路径 | 职责与代码归属 |
 | --- | --- |
 | `domain/` | 领域模型和接口：会话、消息分段、轮次、事件、收件箱、模型与工具协议、实体仓储接口；保持与具体 SDK、数据库无关。 |
-| `agent/` | `Agent` 接口、ReAct 循环、单消费者事件流，以及轮次、模型、工具三类中间件。 |
+| `agent/` | `Agent` 接口、ReAct 循环、单消费者事件流，以及轮次、步骤、模型、工具四类中间件。 |
 | `runtime/` | Agent 注册、会话生命周期、轮次启动和取消、输入注入、子 Agent 编排、会话事件广播。 |
 | `contextmgr/` | 模型上下文预算、token 估算、工具结果裁剪、历史投影与摘要压缩。 |
 | `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
 | `tools/` | 文件、搜索、命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
 | `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取。 |
+| `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
 | `storage/sqlite/migration/` | Goose 迁移执行器；版本化 SQL 放在 `migrations/`，通过 `go:embed` 嵌入。 |
 | `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`、`asset.go`；存放表映射与读写实现。 |
 | `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
 | `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
 | `main.go` | 应用启动与依赖装配入口；实现状态见下文。 |
+| `cmd/trace-smoke/` | 使用假模型和假工具向真实 Langfuse 发送验收 trace 的独立命令。 |
 
 测试文件放在被测包内，沿用 `*_test.go` 命名。
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用
-`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools` 和 SQLite
-提供具体实现，通过装配注入。核心执行层通过领域接口访问模型、工具和仓储，
-不直接引入提供商 SDK 或 GORM。依赖 Runtime 的子 Agent 工具放在
+`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools`、SQLite
+和 `observability` 提供具体实现，通过装配注入。核心执行层通过领域接口访问
+模型、工具和仓储，不直接引入提供商 SDK、OTel 或 GORM。依赖 Runtime 的子
+Agent 工具放在
 `runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
 
 ## 领域模型与消息
@@ -107,8 +110,9 @@
   返回给模型的结果保持原工具调用顺序。
 - 内置读取、搜索、列表工具允许并发，`bash`、`edit`、`write` 独占执行。
   新增工具默认按独占设计，有依据并验证后再声明并发安全。
-- 中间件按注册顺序由外向内包装。`WrapTool` 可能并发执行，共享状态需要同步；
-  保持取消、错误和结果沿调用链传播。
+- 中间件按注册顺序由外向内包装。`WrapStep` 每次 ReAct 步骤调用一次并包住
+  该步骤的模型和工具调用；派生 context 必须向步骤内部传播。`WrapTool` 可能
+  并发执行，共享状态需要同步；保持取消、错误和结果沿调用链传播。
 - 子 Agent 通过 Runtime 创建独立会话和轮次，以 `ParentTurnID` 关联，结果由
   Runtime 回传。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
   状态，等待后代使用 `WaitChildren`。
@@ -158,6 +162,7 @@
 | 修改消息分段或来源 | `domain/part.go`、`domain/message.go`、仓储 JSON 编解码、两个 LLM 适配器，以及上下文处理。 |
 | 新增持久化字段或实体 | 领域类型、对应仓储文件、SQL 迁移、`database.Database` 装配；需要核心层访问时沿用实体接口。 |
 | 修改 ReAct 或中间件 | `agent/react.go`、`agent/middleware.go`、`agent/agent_test.go`、`agent/parallel_test.go`。 |
+| 修改链路追踪 | `observability/`、`config/` 的 `Observability`、`.env.example`、`cmd/trace-smoke/`、`docs/observability.md`；验证 span 层级、内容开关、OTLP 认证头和关闭刷新。 |
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
@@ -180,9 +185,10 @@
 
 ```sh
 CGO_ENABLED=0 go test ./agent/... ./config/... ./contextmgr/... ./domain/... \
-  ./llm/... ./pkg/... ./runtime/... ./storage/... ./tools/...
+  ./llm/... ./observability/... ./pkg/... ./runtime/... ./storage/... ./tools/...
 go vet ./agent/... ./config/... ./contextmgr/... ./domain/... \
-  ./llm/... ./pkg/... ./runtime/... ./storage/... ./tools/...
+  ./llm/... ./observability/... ./pkg/... ./runtime/... ./storage/... ./tools/...
+go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
 ```
 
 ## 当前实现边界
@@ -194,6 +200,10 @@ go vet ./agent/... ./config/... ./contextmgr/... ./domain/... \
 - `main.go` 当前为空，`go run .`、`go build ./...` 和 `go test ./...` 会因
   `expected 'package', found 'EOF'` 失败。入口完成前使用上面的包级命令并
   如实说明这一限制；入口完成后恢复全仓构建和测试。
+- Langfuse 接入已经具备独立 `observability` 包、配置、Step 中间件和 smoke
+  命令，并已在本机 Langfuse 4.88.0 验证真实 OTLP 入库、层级、完整 prompt、
+  工具输入输出、token 用量、耗时和 TTFT；尚未接入根 `main.go`，异步子 Agent
+  的实际 waterfall 展示仍需在完整 Runtime 装配后验收。
 - ReAct 的系统指令来自 `ReActConfig.Instruction`；当前 Runtime 不会自动把
   `Session.InitialInstruction` 注入其中，装配 Agent 时需要显式设置。
 - `runtime.ResumeTurn` 尚未实现；压缩检查点恢复历史不等于恢复中断的执行轮次。

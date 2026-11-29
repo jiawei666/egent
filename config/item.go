@@ -26,6 +26,8 @@ type Config struct {
 	Tools Tools
 	// Context 是上下文管理策略。
 	Context Context
+	// Observability 是 Langfuse/OTLP 链路追踪配置。
+	Observability Observability
 }
 
 // Default 由 Load 填充一次，供应用其他部分引用。
@@ -87,4 +89,22 @@ type Context struct {
 	ToolResultMaxBytes int
 	// SummaryMaxTokens 是生成压缩摘要时允许的最大 token 数。
 	SummaryMaxTokens int
+}
+
+// Observability 保存外部链路追踪后端的连接和采集配置。
+type Observability struct {
+	// Enabled 表示是否启用链路追踪导出。
+	Enabled bool
+	// Endpoint 是 Langfuse OTLP/HTTP 基础地址。
+	Endpoint string
+	// PublicKey 是 Langfuse 项目的 public key。
+	PublicKey string
+	// SecretKey 是 Langfuse 项目的 secret key。
+	SecretKey string
+	// ServiceName 是上报到追踪后端的服务名称。
+	ServiceName string
+	// CaptureContent 表示是否把提示词和工具结果写入 trace。
+	CaptureContent bool
+	// SampleRatio 是根 trace 的采样比例，范围是 [0, 1]。
+	SampleRatio float64
 }
