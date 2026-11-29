@@ -1,13 +1,210 @@
-# 项目约束
+# egent 开发规范
 
-## 注释
+本文件适用于整个仓库，是后续开发的默认依据。目标是让开发者和 Agent 能根据
+已有约定自行完成实现与验证，减少用户重复交代。用户当前明确要求优先；新增的
+长期约定和目录职责变化应同步到本文件，临时讨论、待选方案不写成项目规则。
 
-- 所有 Go 注释统一使用中文，不保留英文说明。
-- 所有包、类型、结构体字段、函数和方法都必须有中文注释。
-- `//go:embed`、`//go:generate` 等 Go 工具指令必须保持原始写法，不受中文
-  注释规则影响。
+## 开发方式
 
-## 数据库
+- 始终使用中文沟通，项目说明和开发文档使用中文。
+- egent 是以 coding agent 为目标的 Go Agent 框架。沿用用户已经确定的架构，
+  按当前需求逐步实现；讨论方案与实施代码分开，不把讨论中的建议当成已确认需求。
+- 开始修改前先检查 `git status --short`，阅读目标模块、调用方及相邻测试。
+  保留用户已有改动，依据当前源码确认实现状态。
+- 文件归属、已有 API 的使用和局部实现方式，按本文件及同类代码自行决定。
+  只有需求确实缺少关键语义，或需要改变已确定的架构边界时，再向用户说明取舍。
+- 优先复用已有类型和流程。新增抽象、依赖或目录应服务当前需求，不提前搭建
+  配置框架、插件系统、工作流引擎或多数据库支持。
 
+## 目录与职责
+
+| 路径 | 职责与代码归属 |
+| --- | --- |
+| `domain/` | 领域模型和接口：会话、消息分段、轮次、事件、收件箱、模型与工具协议、实体仓储接口；保持与具体 SDK、数据库无关。 |
+| `agent/` | `Agent` 接口、ReAct 循环、单消费者事件流，以及轮次、模型、工具三类中间件。 |
+| `runtime/` | Agent 注册、会话生命周期、轮次启动和取消、输入注入、子 Agent 编排、会话事件广播。 |
+| `contextmgr/` | 模型上下文预算、token 估算、工具结果裁剪、历史投影与摘要压缩。 |
+| `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
+| `tools/` | 文件、搜索、命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
+| `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取。 |
+| `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
+| `storage/sqlite/migration/` | Goose 迁移执行器；版本化 SQL 放在 `migrations/`，通过 `go:embed` 嵌入。 |
+| `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`、`asset.go`；存放表映射与读写实现。 |
+| `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
+| `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
+| `main.go` | 应用启动与依赖装配入口；实现状态见下文。 |
+
+测试文件放在被测包内，沿用 `*_test.go` 命名。
+
+依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用
+`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools` 和 SQLite
+提供具体实现，通过装配注入。核心执行层通过领域接口访问模型、工具和仓储，
+不直接引入提供商 SDK 或 GORM。依赖 Runtime 的子 Agent 工具放在
+`runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
+
+## 领域模型与消息
+
+- `Session` 是持续追加消息的会话；`Turn` 是一次 Agent 任务轮次；`Step` 是
+  轮次中的一次模型调用及其工具执行。沿用现有命名，不另造同义概念。
+- `Message` 使用 `Role` 和有序的 `[]ContentPart`。同一条助手消息可以同时
+  包含文本、推理和工具调用；保持分段顺序，不改成单一消息类型或纯文本字段。
+- `ToolCallPart` 与 `ToolResultPart` 通过 `CallID` 关联；结果保留为独立的
+  `tool` 角色消息。提供商所需的协议差异在 `llm/` 转换。
+- `Message.Source` 是宿主侧来源信息，不序列化到模型提供商请求。子 Agent
+  结果和压缩摘要即使采用 `user` 角色，也不能当成直接的人类输入。新增来源类型
+  必须有实际消费方。
+- 图片和文件通过 `AssetID` 引用附件元数据，不把附件二进制写入消息。
+  提供商专有的推理数据使用已有 `ReasoningPart.ProviderData` 边界处理。
+- 区分各类序号：`TurnSequence` 是会话内轮次序号，`Message.Sequence` 是
+  会话内消息顺序，`StepSeq` 是轮次内步骤；事件的 `Sequence` 与 Hub 的
+  `DeliverySeq` 分别表示轮次事件顺序和会话投递顺序。消息读取按持久化序号排序，
+  不用时间戳替代。
+
+## 持久化与数据库
+
+- 使用 SQLite、GORM 和现有纯 Go SQLite 驱动，保持存储实现不依赖 CGO。
 - 所有表都不使用外键，不通过 `FOREIGN KEY`、`REFERENCES` 或
   `ON DELETE CASCADE` 维护依赖关系。对象依赖由应用层显式处理。
+- 按实体使用 `SessionRepository`、`MessageRepository`、
+  `CompactionRepository`。沿用这些接口，不重新增加泛化的 `History` 聚合层，
+  也不为当前单一 SQLite 实现扩展通用存储框架。
+- 一个实体表的行映射和读写方法放在同一个仓储文件，方法挂在对应的
+  `SessionStore`、`MessageStore` 等结构体上。所有仓储放在同一平铺目录，
+  不按表再拆子目录，也不把各表方法集中到一个全局 Store。
+- 表结构通过 Goose SQL 迁移维护，不使用 `AutoMigrate` 或仓储内的临时建表
+  语句。变更已应用的表结构时新增递增版本的迁移，维护对应的 Up/Down；
+  不通过改写历史迁移假装已有数据库会自动更新。
+- 会话创建与消息保存是两个步骤。持久化模式先调用 `CreateSession`，保存
+  消息不隐式创建会话；轮次序号通过 `NextTurnSequence` 分配。
+- 消息日志只追加。`Append` 原子写入一组消息，并返回补齐 ID 和序号后的消息；
+  后续处理使用返回值。压缩检查点单独保存，不删除或覆盖已有消息。
+- 工具属于代码、配置和运行时注册表，不建立工具数据表。
+
+持久化职责按以下边界维护，避免漏写或重复写入：
+
+| 记录 | 写入责任 |
+| --- | --- |
+| 会话、轮次序号、本轮新增输入、后续轮次输入 | `runtime/` 通过实体仓储处理。 |
+| 模型消息、工具结果、最终助手消息、下一步骤收件箱消息 | `agent/` 的 ReAct 循环处理。 |
+| 上下文压缩检查点 | `contextmgr/` 生成，由 `agent/` 写入压缩仓储。 |
+| 最终结果的会话内存缓存 | `runtime/` 更新缓存，不再次持久化助手消息。 |
+
+启用持久化时，Runtime 与 ReAct Agent 应注入同一组消息、压缩仓储。
+仅给 Runtime 传仓储不会自动补齐 Agent 的持久化依赖。
+
+## 事件、并发与子 Agent
+
+- `agent.EventStream` 是单消费者流。通过 Runtime 启动轮次时，由 Runtime
+  唯一消费并广播；外部观察者使用 `SubscribeSession`，等待结果使用
+  `TurnHandle.Wait`。直接调用 `Agent.Turn` 时，由调用方负责消费并关闭流。
+- 会话订阅只接收订阅后的事件，不回放历史。需要完整轮次事件时先订阅再启动。
+  订阅消费与轮次执行并行进行；结束时关闭订阅，读取 `Err()` 判断关闭原因。
+  单个轮次结束不代表会话订阅自动结束。
+- 没有订阅者也必须完成轮次。慢订阅者缓冲耗尽时，以
+  `ErrRuntimeSubscriberLagged` 关闭该订阅，不阻塞执行主循环。
+- 工具是否可以并发由 `IsConcurrencySafe(arguments)` 明确声明；判断本身
+  必须同步且无副作用。相邻的安全调用可组成有上限的并行批次，独占调用保持顺序，
+  返回给模型的结果保持原工具调用顺序。
+- 内置读取、搜索、列表工具允许并发，`bash`、`edit`、`write` 独占执行。
+  新增工具默认按独占设计，有依据并验证后再声明并发安全。
+- 中间件按注册顺序由外向内包装。`WrapTool` 可能并发执行，共享状态需要同步；
+  保持取消、错误和结果沿调用链传播。
+- 子 Agent 通过 Runtime 创建独立会话和轮次，以 `ParentTurnID` 关联，结果由
+  Runtime 回传。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
+  状态，等待后代使用 `WaitChildren`。
+
+## 上下文、模型和工具
+
+- 模型窗口与输出硬上限属于 `domain.ModelLimits`，由调用方按实际模型能力
+  提供；上下文配置只描述策略。新增模型时不能用裁剪比例代替模型能力信息。
+- 上下文裁剪操作请求副本，保持工具调用与结果成组完整。工具结果写入消息日志
+  时保留工具实际返回的内容，模型上下文使用裁剪后的副本；两者不混用。
+- 压缩摘要保存为 `ContextCompaction`。恢复模型可见历史时使用
+  `domain.BuildVisibleMessages`，应用最新摘要及历史遮蔽记录，不重复发送被
+  摘要替代的原始消息。摘要失败沿用既有错误报告和确定性裁剪路径。
+- 提供商请求及响应转换集中在 `llm/`，保持 `domain.LLM` 的 `Generate` 与
+  `Stream` 语义一致，保留工具调用、停止原因、用量和推理数据的正确映射。
+- 工具实现 `Definition`、`Execute`、`IsConcurrencySafe`。复用现有参数解析、
+  路径处理、错误结果和输出限制辅助函数。执行失败通过 `ToolResult.IsError`
+  明确表达。
+- 工具在轮次使用前完成注册，使用期间保持集合与定义顺序稳定，避免数据竞争
+  和无谓的提示缓存变化。
+- 配置统一由 `config.Load` 读取，进程环境变量优先于 `.env`。新增配置同步
+  更新 `config/item.go`、加载与校验逻辑、`.env.example` 及对应测试；
+  `domain` 和核心循环不自行读取环境变量。
+
+## Go 代码规范
+
+- 所有 Go 注释统一使用中文，不保留英文说明。
+- 所有包、类型、结构体字段、函数和方法都必须有中文注释，包含未导出声明和
+  测试辅助代码；接口方法也需要说明。包说明覆盖每个包，字段注释紧贴字段。
+- `//go:embed`、`//go:generate` 等 Go 工具指令必须保持原始写法，不受中文
+  注释规则影响。
+- 使用清晰、常规的 Go 写法，沿用所在包的命名和组织方式。使用 `gofmt`
+  格式化本次修改的 Go 文件。
+- 可跨包识别的错误统一放在 `pkg/errors/`，通过 `errors.Is` 匹配，使用
+  `%w` 包装底层错误并补充操作上下文，不依赖字符串比较错误。
+- 阻塞操作和外部调用传递 `context.Context`。新增 goroutine 要明确其退出条件
+  及资源关闭责任，沿用现有锁和通道的所有权边界。
+
+## 常见改动入口
+
+按任务读取对应文件和现有测试，再在上述职责范围内修改：
+
+| 任务 | 需要联动检查的位置 |
+| --- | --- |
+| 新增或修改普通工具 | `domain/tool.go`、`tools/registry.go`、同类工具文件；验证参数、失败结果、副作用与并发声明。 |
+| 新增模型提供商 | `domain/llm.go`、`llm/factory.go`、现有适配器、配置和环境模板；验证请求转换、流式与非流式响应。 |
+| 修改消息分段或来源 | `domain/part.go`、`domain/message.go`、仓储 JSON 编解码、两个 LLM 适配器，以及上下文处理。 |
+| 新增持久化字段或实体 | 领域类型、对应仓储文件、SQL 迁移、`database.Database` 装配；需要核心层访问时沿用实体接口。 |
+| 修改 ReAct 或中间件 | `agent/react.go`、`agent/middleware.go`、`agent/agent_test.go`、`agent/parallel_test.go`。 |
+| 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
+| 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
+| 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
+
+## 验证与交付
+
+- 先运行受影响包的测试。业务行为变更补充有意义的测试，覆盖正常行为和相关
+  失败路径；纯文档修改检查内容、引用路径和差异，不为文字编写形式化测试。
+- 模型调用测试优先使用现有假模型或本地 HTTP 测试服务；存储测试使用临时或
+  内存数据库。普通测试不依赖个人 API 密钥或实际开发数据库。
+- 并发、事件流、中间件或子 Agent 行为变化时，补跑受影响包的竞态检查，例如
+  `go test -race ./agent ./runtime ./tools`。竞态检测需要支持的工具链和 CGO，
+  不与 `CGO_ENABLED=0` 混用。
+- 持久化变化需验证迁移、读写、序号、无外键约束和重载；压缩变化需验证原始
+  消息仍保留，重载后的模型可见历史正确。
+- 最后执行 `git diff --check`，核对修改范围。交付说明实际修改、已运行的检查
+  及未验证的边界；包测试通过不等于真实提供商调用或完整应用运行已验收。
+
+当前所有非根目录包的验证命令：
+
+```sh
+CGO_ENABLED=0 go test ./agent/... ./config/... ./contextmgr/... ./domain/... \
+  ./llm/... ./pkg/... ./runtime/... ./storage/... ./tools/...
+go vet ./agent/... ./config/... ./contextmgr/... ./domain/... \
+  ./llm/... ./pkg/... ./runtime/... ./storage/... ./tools/...
+```
+
+## 当前实现边界
+
+以下是需要核对的现状，不是永久限制；相关能力完成后同步更新本节。
+
+- Go 版本、工具链及依赖以 `go.mod` 为准，沿用项目工具链，不为解决局部问题
+  修改系统 Go 环境或批量升级依赖。
+- `main.go` 当前为空，`go run .`、`go build ./...` 和 `go test ./...` 会因
+  `expected 'package', found 'EOF'` 失败。入口完成前使用上面的包级命令并
+  如实说明这一限制；入口完成后恢复全仓构建和测试。
+- ReAct 的系统指令来自 `ReActConfig.Instruction`；当前 Runtime 不会自动把
+  `Session.InitialInstruction` 注入其中，装配 Agent 时需要显式设置。
+- `runtime.ResumeTurn` 尚未实现；压缩检查点恢复历史不等于恢复中断的执行轮次。
+- 图片和文件已有领域引用及元数据存储，但 LLM 适配器尚无附件内容解析链路，
+  不能据此宣称支持完整的多模态请求。
+- `EGENT_WORKDIR` 是工具的默认工作目录，当前路径处理不构成文件系统沙箱；
+  `bash` 工具依赖宿主机可用的 `bash`。
+
+## 外部源码研究
+
+研究 DeepSeek Harness 时，只以官方 GitHub 仓库的源码、提交记录和发布 tag
+为准。不要解包或依赖本机 App 内的 `node_modules`；需要运行时先确认要核对的
+版本，再通过 GitHub 页面、raw 文件、API 或官方仓库的浅克隆读取对应源码，
+并注明仓库和 commit/tag。
