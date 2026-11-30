@@ -46,7 +46,7 @@ Runtime ── 会话历史、轮次序号、事件广播
    ▼
 ReAct 循环 ──► 模型（OpenAI / Anthropic，流式）
    │              │
-   │              ├── 文本与推理摘要 ──► 流式事件 ──► TUI
+   │              ├── 文本、推理与摘要 ──► 流式事件 ──► TUI
    │              └── 工具调用 ──► 并行或独占执行 ──┐
    │                                               │
    └───────────────── 结果回填 ◄───────────────────┘
@@ -116,8 +116,11 @@ cp .env.example .env
 ```text
 EGENT_LLM_PROVIDER=openai      # 或 anthropic
 EGENT_LLM_MODEL=gpt-5-codex    # 换成实际使用的模型名
-OPENAI_API_KEY=sk-...          # provider=anthropic 时改为 ANTHROPIC_API_KEY
+EGENT_LLM_API_KEY=sk-...       # OpenAI 和 Anthropic 协议共用
 ```
+
+`EGENT_LLM_BASE_URL` 可选；留空时使用所选协议的官方地址。OpenAI 兼容地址通常
+需要包含 `/v1`，Anthropic 兼容地址按其接口要求填写。
 
 然后启动：
 
@@ -147,19 +150,19 @@ go build -o egent .
 | `EGENT_TIMEZONE` | 系统时区 | IANA 时区名或 `local`，用于时间相关提示 |
 | `EGENT_LLM_PROVIDER` | `openai` | `openai` 或 `anthropic` |
 | `EGENT_LLM_MODEL` | 无（必填） | 模型名称 |
-| `EGENT_LLM_CONTEXT_WINDOW` | `128000` | 模型上下文窗口，必须大于 `EGENT_LLM_MAX_TOKENS` |
-| `EGENT_LLM_MAX_TOKENS` | `4096` | 单次输出硬上限 |
 | `EGENT_LLM_REASONING_SUMMARY` | `auto` | `off`、`auto`、`concise`、`detailed`；仅 OpenAI Responses 使用，非 reasoning 接口可设 `off` |
-| `OPENAI_API_KEY` | 无（`provider=openai` 时必填） | OpenAI API 凭据 |
-| `OPENAI_BASE_URL` | 官方地址 | 自定义 OpenAI 兼容端点，留空使用官方地址 |
-| `ANTHROPIC_API_KEY` | 无（`provider=anthropic` 时必填） | Anthropic API 凭据 |
-| `ANTHROPIC_BASE_URL` | 官方地址 | 自定义 Anthropic 兼容端点，留空使用官方地址 |
+| `EGENT_LLM_API_KEY` | 无（必填） | 当前协议共用的 API 凭据 |
+| `EGENT_LLM_BASE_URL` | 官方地址 | 当前协议兼容端点，留空使用官方地址 |
 | `EGENT_SQLITE_PATH` | `./egent.db` | SQLite 数据库路径 |
 | `EGENT_WORKDIR` | `.` | 文件与命令工具的默认工作目录 |
 | `EGENT_LOG_PATH` | `./log/egent.log` | 运行日志文件，自动创建父目录并以追加方式写入 |
 
-启动时会校验提供商类型、模型名、token 上限与上下文窗口的关系，以及各比例的
-取值范围；不合法时直接报错退出，不会带着错误配置运行。
+上下文窗口由内置模型表按模型名解析：主流国内外模型族使用校准值，其余模型
+使用随程序发布的 models.dev 精确快照；快照中同一模型在不同网关窗口不一致时
+取较小值，未知模型使用 `128000` 保守默认值。运行时不会请求模型目录接口，
+也不依赖外部配置文件。单次输出上限固定为 `8192`，不需要用户配置。启动时会
+校验提供商类型、模型名和各比例的取值范围；不合法时直接报错退出，不会带着
+错误配置运行。
 
 ### 上下文管理
 
@@ -203,9 +206,10 @@ go build -o egent .
 - **transcript**：欢迎字标作为首块保留在会话中，和用户输入、助手回复一起
   滚动；字标随终端宽度切换，助手正文以 Markdown 渲染，工具调用以折叠块
   展示，普通结果只保留固定行数预览，`edit`、`write` 完成后显示一次结构化
-  diff 预览。
+  diff 预览；新增和删除行使用整行绿色、红色底纹，不展示 `@@` hunk 头。
 - **运行状态行**：灰色状态文字（启动中 / 运行中 + 耗时）；运行中会把最新一段
-  推理摘要压成单行显示在这里。轮次结束后若有排队草稿，该行显示排队数量。
+  推理摘要压成单行显示在这里；没有摘要时改为展示原始思考的最新一行。
+  轮次结束后若有排队草稿，该行显示排队数量。
 - **底部输入组件**：无底色圆角输入框，最多显示 10 行；超出时首行显示
   `...`，底部保留最新内容。模型、session ID 和随状态变化的快捷键提示位于
   输入框下方第一行；工作目录位于下一行，并使用独立强调色。两行都与输入框
@@ -396,8 +400,9 @@ go test -race ./agent ./runtime ./tools
 
 - TUI 每次启动创建新会话，暂不支持从 SQLite 恢复既有 transcript。
 - `runtime.ResumeTurn`、中断轮次恢复和真实审批协议尚未实现，界面不提供审批视图。
-- 界面不展示原始 reasoning；推理摘要只在灰色运行状态行内单行显示，不进入
-  transcript。流式正文为纯文本，步骤完成后统一渲染 Markdown。
+- 界面只在灰色运行状态行展示思考：有推理摘要时显示摘要，没有摘要时显示
+  原始 reasoning 的最新一行；两者都不进入 transcript。流式正文为纯文本，
+  步骤完成后统一渲染 Markdown。
 - 工具输出和 diff 使用固定预览行数，不提供视图展开快捷键；完整工具结果仍写入
   消息日志。
 - 文件 diff 来自工具完成事件的结构化数据，暂不持久化，重启后无法从旧 transcript

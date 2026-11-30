@@ -9,20 +9,25 @@ egent 通过 OpenTelemetry OTLP/HTTP 把 Agent 轮次发送给 Langfuse。Langfu
 Langfuse Session = 根 egent Session
 └── Trace = 一次顶层 Turn
     └── agent: main
-        ├── chain: step
+        ├── chain: step 1
         │   ├── generation: llm
         │   └── tool: echo
-        └── chain: step
+        └── chain: step 2
             └── generation: llm
 ```
 
 - `agent` 记录一轮 Turn 的输入、最终输出、耗时和错误。
 - `chain` 记录一个 ReAct Step，并包住该步骤的模型调用和工具调用。
-- `generation` 记录实际发送给模型的 system、messages、tools、max_tokens、
-  模型响应、耗时、TTFT 和 token 用量。
+- `generation` 记录实际发送给模型的 messages、tools、max_tokens、模型响应、
+  耗时、TTFT 和 token 用量。
 - `tool` 记录工具参数、结果和错误状态。
 - 子 Agent 复用根 Langfuse Session；子 Agent 自己的 egent Session ID 和父
   Turn ID 写入 observation metadata。
+
+`generation.input` 使用 Langfuse Playground 可识别的 ChatML 兼容结构：系统
+指令作为首条 `system` 消息，正文写入 `content`，工具调用写入 `tool_calls`，
+工具结果使用独立的 `tool` 消息和 `tool_call_id`，工具定义使用 `parameters`。
+因此可以从具体 `generation` 通过 `Add to Playground` 导入完整请求。
 
 ## 启动 Langfuse
 
@@ -89,10 +94,10 @@ trace sent: session=smoke-session turn=smoke-turn
 
 ```text
 agent main
-├── chain step
+├── step 1
 │   ├── generation llm
 │   └── tool echo
-└── chain step
+└── step 2
     └── generation llm
 ```
 

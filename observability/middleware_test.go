@@ -33,8 +33,8 @@ func TestTracingMiddlewareBuildsLangfuseHierarchy(t *testing.T) {
 
 	spans := exporter.GetSpans()
 	agentSpan := requireSpan(t, spans, "agent main", "")
-	stepOne := requireSpan(t, spans, "chain step", "1")
-	stepTwo := requireSpan(t, spans, "chain step", "2")
+	stepOne := requireSpan(t, spans, "step 1", "1")
+	stepTwo := requireSpan(t, spans, "step 2", "2")
 	generationOne := requireSpan(t, spans, "generation llm", "1")
 	generationTwo := requireSpan(t, spans, "generation llm", "2")
 	toolSpan := requireSpan(t, spans, "tool echo", "")
@@ -156,7 +156,7 @@ func TestTracingMiddlewareRecordsModelError(t *testing.T) {
 
 	spans := exporter.GetSpans()
 	agentSpan := requireSpan(t, spans, "agent main", "")
-	stepSpan := requireSpan(t, spans, "chain step", "1")
+	stepSpan := requireSpan(t, spans, "step 1", "1")
 	generation := requireSpan(t, spans, "generation llm", "1")
 	for _, span := range []*tracetest.SpanStub{agentSpan, stepSpan, generation} {
 		if span.Status.Code != codes.Error {

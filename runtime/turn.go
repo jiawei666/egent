@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -182,6 +183,38 @@ func (h *TurnHandle) finish(result *domain.TurnResult, err error) {
 	h.outcome = outcome
 	onFinish := h.onFinish
 	h.mu.Unlock()
+
+	duration := finishedAt.Sub(h.startedAt)
+	switch outcome.Status {
+	case TurnCompleted:
+		slog.Info(
+			"turn completed",
+			"session_id", h.info.SessionID,
+			"turn_id", h.info.TurnID,
+			"turn_sequence", h.info.TurnSequence,
+			"agent", h.info.AgentName,
+			"duration", duration,
+		)
+	case TurnCanceled:
+		slog.Info(
+			"turn canceled",
+			"session_id", h.info.SessionID,
+			"turn_id", h.info.TurnID,
+			"turn_sequence", h.info.TurnSequence,
+			"agent", h.info.AgentName,
+			"duration", duration,
+		)
+	default:
+		slog.Error(
+			"turn failed",
+			"session_id", h.info.SessionID,
+			"turn_id", h.info.TurnID,
+			"turn_sequence", h.info.TurnSequence,
+			"agent", h.info.AgentName,
+			"duration", duration,
+			"error", err,
+		)
+	}
 
 	if onFinish != nil {
 		onFinish(h, outcome)

@@ -1,0 +1,654 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const (
+	// transcriptGutter 是 transcript 内容距离终端左侧的空格数。
+	transcriptGutter = 2
+	// composerIndent 是宽终端下输入卡片的左右缩进。
+	composerIndent = 1
+)
+
+// View 渲染完整的终端界面。
+func (m *model) View() string {
+	if !m.ready {
+		return m.theme.muted.Render(textStarting)
+	}
+	return m.applySelection(m.viewBase())
+}
+
+// viewBase 渲染不包含鼠标选择高亮的完整终端界面。
+func (m *model) viewBase() string {
+	visibleTranscript := m.viewport.View()
+	parts := []string{visibleTranscript}
+	if help := m.helpView(); help != "" {
+		parts = append(parts, help)
+	}
+	if status := m.statusView(); status != "" {
+		parts = append(parts, status)
+	}
+	parts = append(parts, m.composerDock())
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// transcriptView 渲染当前 transcript 的全部块。
+func (m *model) transcriptView() string {
+	width := m.contentWidth()
+	lines := make([]string, 0, len(m.blocks)+2)
+	lines = append(lines, m.welcomeView(width), "")
+	var previous blockKind
+	for index, current := range m.blocks {
+		if index > 0 && needsBlockGap(previous, current.kind) {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.renderBlock(current, width))
+		previous = current.kind
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+// welcomeView 渲染 transcript 顶部常驻的品牌和操作提示。
+func (m *model) welcomeView(width int) string {
+	logoWidth := max(1, width-2)
+	logo := prefixLines(m.welcomeLogo(logoWidth), "  ")
+	subtitle := prefixLines(centerWelcomeLines(
+		m.theme.muted.Render(truncateWelcomeText(
+			textWelcomeSubtitle,
+			width-2,
+		)),
+		logoWidth,
+	), "  ")
+	hint := prefixLines(centerWelcomeLines(
+		m.theme.faint.Render(truncateWelcomeText(
+			textWelcomeHint,
+			width-2,
+		)),
+		logoWidth,
+	), "  ")
+	return strings.Join([]string{
+		"",
+		logo,
+		subtitle,
+		"",
+		hint,
+	}, "\n")
+}
+
+// needsBlockGap 报告两类相邻 transcript 块之间是否需要空行。
+func needsBlockGap(previous blockKind, current blockKind) bool {
+	previousActivity := previous == blockTool
+	currentActivity := current == blockTool
+	return !(previousActivity && currentActivity)
+}
+
+// renderBlock 渲染单个 transcript 块并复用未变化的缓存。
+func (m *model) renderBlock(current *block, width int) string {
+	if current.cached != "" &&
+		current.cachedRevision == current.revision &&
+		current.cachedWidth == width {
+		return current.cached
+	}
+
+	var rendered string
+	switch current.kind {
+	case blockUser:
+		rendered = m.renderUserBlock(current, width)
+	case blockAssistant:
+		rendered = m.renderAssistantBlock(current, width)
+	case blockTool:
+		rendered = m.renderToolBlock(current, width)
+	case blockNotice:
+		rendered = m.renderNoticeBlock(current, width)
+	case blockError:
+		rendered = m.renderErrorBlock(current, width)
+	}
+
+	current.cached = rendered
+	current.cachedRevision = current.revision
+	current.cachedWidth = width
+	return rendered
+}
+
+// renderUserBlock 渲染直接用户输入。
+func (m *model) renderUserBlock(current *block, width int) string {
+	text := wrapPlain(ansi.Strip(current.text), max(1, width-2))
+	lines := strings.Split(text, "\n")
+	for index := range lines {
+		if index == 0 {
+			lines[index] = "  " + m.theme.prompt.Render("› ") +
+				m.theme.user.Render(lines[index])
+			continue
+		}
+		lines[index] = "    " + m.theme.user.Render(lines[index])
+	}
+	if current.meta != "" {
+		lines[0] += " " + m.theme.faint.Render("["+current.meta+"]")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderAssistantBlock 流式阶段使用纯文本，完成后使用 Markdown 渲染助手正文。
+func (m *model) renderAssistantBlock(current *block, width int) string {
+	plain := ansi.Strip(current.text)
+	if current.streaming {
+		rendered := wrapPlain(plain, max(1, width-2))
+		result := indentLines(rendered, "  ")
+		if current.text != "" {
+			result = appendCursor(result, m.theme.prompt.Render("▍"))
+		}
+		return result
+	}
+
+	rendered := m.markdown.render(plain)
+	if rendered == "" {
+		rendered = plain
+	}
+	return indentLines(rendered, "  ")
+}
+
+// renderNoticeBlock 渲染不会打断正文的系统提示。
+func (m *model) renderNoticeBlock(current *block, width int) string {
+	text := wrapPlain(ansi.Strip(current.text), max(1, width-4))
+	return "  " + m.theme.faint.Render("• ") +
+		m.theme.faint.Render(strings.ReplaceAll(text, "\n", "\n    "))
+}
+
+// renderErrorBlock 渲染轮次或订阅错误。
+func (m *model) renderErrorBlock(current *block, width int) string {
+	text := wrapPlain(ansi.Strip(current.text), max(1, width-4))
+	rendered := "  " + m.theme.error.Render("✗ ") +
+		m.theme.error.Render(strings.ReplaceAll(text, "\n", "\n    "))
+	debug := ""
+	if m.sessionID != "" {
+		debug = "session " + m.sessionID
+	}
+	if current.turnID != "" {
+		if debug != "" {
+			debug += " · "
+		}
+		debug += "turn " + current.turnID
+	}
+	if debug == "" {
+		return rendered
+	}
+	debug = wrapPlain(debug, max(1, width-4))
+	return rendered + "\n    " + m.theme.faint.Render(
+		strings.ReplaceAll(debug, "\n", "\n    "),
+	)
+}
+
+// helpView 渲染快捷键帮助面板。
+func (m *model) helpView() string {
+	if !m.helpVisible {
+		return ""
+	}
+	lines := []string{
+		m.theme.title.Render(textHelpTitle),
+		"",
+		keyHelpLine("session", m.sessionID),
+		keyHelpLine("turn", emptyFallback(m.debugTurnID(), "-")),
+		keyHelpLine("log", emptyFallback(m.logPath, "-")),
+		"",
+		keyHelpLine("enter", textHelpSend),
+		keyHelpLine("alt+enter", textHelpNewline),
+		keyHelpLine("esc", textHelpStop),
+		keyHelpLine("tab", textHelpQueue),
+		keyHelpLine("pgup / pgdown / wheel", textHelpScroll),
+		keyHelpLine("drag", textHelpCopy),
+		keyHelpLine("ctrl+c", textHelpQuit),
+	}
+	return m.theme.help.
+		Width(max(24, min(m.width-2, 72))).
+		Render(strings.Join(lines, "\n"))
+}
+
+// emptyFallback 在调试标识为空时返回占位文本。
+func emptyFallback(value string, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
+}
+
+// keyHelpLine 对齐帮助面板中的按键和说明。
+func keyHelpLine(key string, description string) string {
+	return fmt.Sprintf("  %-16s %s", key, description)
+}
+
+// statusView 渲染运行状态或排队提示。
+func (m *model) statusView() string {
+	if m.helpVisible {
+		return ""
+	}
+
+	switch {
+	case m.starting:
+		line := "  " + m.spinner.View() + " " +
+			m.theme.faint.Bold(true).Render(textStatusStarting) +
+			" " + m.theme.faint.Render("· "+textStopHint)
+		return ansi.Truncate(line, m.width, "…")
+	case m.running:
+		elapsed := formatElapsed(time.Since(m.startedAt))
+		line := "  " + m.spinner.View() + " " +
+			m.theme.faint.Bold(true).Render(textStatusWorking) +
+			" " + m.theme.faint.Render(fmt.Sprintf(textStatusElapsedFormat, elapsed))
+		preview := latestReasoningLine(m.reasoningSummary)
+		if preview == "" {
+			preview = latestReasoningLine(m.reasoningRaw)
+		}
+		if preview != "" {
+			separator := "  ·  "
+			available := m.width - ansi.StringWidth(line) -
+				ansi.StringWidth(separator)
+			if available > 0 {
+				line += separator + m.theme.faint.Render(
+					tailTruncate(preview, available),
+				)
+			}
+		}
+		return ansi.Truncate(line, m.width, "…")
+	case m.queuedCount > 0:
+		return "  " + m.theme.faint.Render(
+			fmt.Sprintf(textQueuedStatusFormat, m.queuedCount),
+		)
+	default:
+		return ""
+	}
+}
+
+// latestReasoningLine 提取推理摘要最后一个非空行，并压缩为单行文本。
+func latestReasoningLine(value string) string {
+	lines := strings.Split(value, "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		if current := oneLine(lines[index]); current != "" {
+			return current
+		}
+	}
+	return ""
+}
+
+// tailTruncate 保留文本末尾并加省略号，让最新推理内容始终可见。
+func tailTruncate(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	valueWidth := ansi.StringWidth(value)
+	if valueWidth <= width {
+		return value
+	}
+	if width == 1 {
+		return "…"
+	}
+	return "…" + ansi.Cut(value, valueWidth-width+1, valueWidth)
+}
+
+// composerDock 渲染输入卡片及其下方对齐的模型信息。
+func (m *model) composerDock() string {
+	width := max(1, m.width)
+	indent, cardWidth, contentWidth := composerLayout(width)
+	frame := m.composerFrame()
+	if cardWidth < 6 {
+		return frame + "\n" + m.footerViewAt(width)
+	}
+	footer := prefixLines(
+		m.footerViewAt(contentWidth),
+		strings.Repeat(" ", indent+2),
+	)
+	return frame + "\n" + footer
+}
+
+// composerFrame 渲染内缩的圆角输入卡片。
+func (m *model) composerFrame() string {
+	width := max(1, m.width)
+	indent, cardWidth, contentWidth := composerLayout(width)
+	if cardWidth < 6 {
+		return m.composerCompactFrame(width)
+	}
+
+	height := m.composerHeight()
+	inputLines := strings.Split(m.composer.View(), "\n")
+	cursorRow, _ := m.composerCursorPosition(composerVisualLines(
+		m.composer.Value(),
+		m.composer.Width(),
+	))
+	overflow := composerDisplayLineCount(
+		m.composer.Value(),
+		m.composer.Width(),
+	) > maxComposerLines
+	if overflow {
+		inputLines = m.composerOverflowLines(contentWidth)
+	}
+	lines := make([]string, 0, height)
+	for index := 0; index < height; index++ {
+		line := ""
+		if index < len(inputLines) {
+			line = inputLines[index]
+			// 光标行保留 textarea 生成的反色空格，否则末尾光标会被裁掉。
+			// 溢出行已经由 composerOverflowLines 处理，不再二次裁剪。
+			if !overflow && index != cursorRow {
+				line = trimStyledRight(line)
+			}
+		}
+		lines = append(lines, m.composerCardLine(line, contentWidth))
+	}
+
+	padding := strings.Repeat(" ", indent)
+	top := padding + m.theme.composerEdge.Render(
+		"╭"+strings.Repeat("─", cardWidth-2)+"╮",
+	)
+	bottom := padding + m.theme.composerEdge.Render(
+		"╰"+strings.Repeat("─", cardWidth-2)+"╯",
+	)
+	return "\n" + top + "\n" + padding + strings.Join(lines, "\n"+padding) +
+		"\n" + bottom
+}
+
+// composerLayout 返回输入卡片的缩进、外框宽度和正文可用宽度。
+func composerLayout(width int) (int, int, int) {
+	width = max(1, width)
+	indent := 0
+	if width >= 12 {
+		indent = min(composerIndent, max(0, (width-6)/2))
+	}
+	cardWidth := width - indent*2
+	if cardWidth < 6 {
+		return 0, width, width
+	}
+	return indent, cardWidth, max(1, cardWidth-4)
+}
+
+// composerCardLine 渲染卡片内的一行，并在内容两侧保留一格留白。
+func (m *model) composerCardLine(line string, contentWidth int) string {
+	line = ansi.Truncate(line, contentWidth, "")
+	used := ansi.StringWidth(line)
+	return m.theme.composerEdge.Render("│") +
+		" " + line +
+		strings.Repeat(" ", max(1, contentWidth-used+1)) +
+		m.theme.composerEdge.Render("│")
+}
+
+// composerCompactFrame 在极窄终端中降级为无边框输入行。
+func (m *model) composerCompactFrame(width int) string {
+	height := m.composerHeight()
+	inputLines := strings.Split(m.composer.View(), "\n")
+	cursorRow, _ := m.composerCursorPosition(composerVisualLines(
+		m.composer.Value(),
+		m.composer.Width(),
+	))
+	lines := make([]string, 0, height)
+	for index := 0; index < height; index++ {
+		line := ""
+		if index < len(inputLines) {
+			line = inputLines[index]
+			if index != cursorRow {
+				line = trimStyledRight(line)
+			}
+		}
+		line = ansi.Truncate(line, width, "")
+		used := ansi.StringWidth(line)
+		lines = append(lines, line+strings.Repeat(" ", max(0, width-used)))
+	}
+	return "\n" + strings.Join(lines, "\n")
+}
+
+// composerHeight 返回当前输入框固定占用的行数。
+func (m *model) composerHeight() int {
+	return min(max(1, composerDisplayLineCount(
+		m.composer.Value(),
+		m.composer.Width(),
+	)), maxComposerLines)
+}
+
+// composerOverflowLines 渲染超出可视高度后的省略行和最近内容。
+func (m *model) composerOverflowLines(contentWidth int) []string {
+	visualLines := composerVisualLines(m.composer.Value(), m.composer.Width())
+	total := 0
+	for _, wrapped := range visualLines {
+		total += len(wrapped)
+	}
+
+	visibleContentLines := max(1, maxComposerLines-1)
+	start := max(0, total-visibleContentLines)
+	cursorRow, cursorColumn := m.composerCursorPosition(visualLines)
+	lines := []string{m.theme.faint.Render("...")}
+
+	rowIndex := 0
+	for _, wrapped := range visualLines {
+		for _, line := range wrapped {
+			if rowIndex >= start {
+				if rowIndex == cursorRow &&
+					m.composer.Focused() &&
+					!m.composer.Cursor.Blink {
+					line = m.composerCursorLine(line, cursorColumn)
+				} else {
+					line = m.theme.text.Render(line)
+				}
+				lines = append(lines, line)
+			}
+			rowIndex++
+		}
+	}
+	return lines
+}
+
+// composerCursorPosition 返回光标在软换行后的显示行列。
+func (m *model) composerCursorPosition(visualLines [][]string) (int, int) {
+	cursorLine := m.composer.Line()
+	info := m.composer.LineInfo()
+	row := 0
+	for index, wrapped := range visualLines {
+		if index == cursorLine {
+			row += min(max(0, info.RowOffset), max(0, len(wrapped)-1))
+			return row, max(0, info.ColumnOffset)
+		}
+		row += len(wrapped)
+	}
+	return -1, 0
+}
+
+// composerCursorLine 在指定内容行插入反色光标。
+func (m *model) composerCursorLine(line string, column int) string {
+	runes := []rune(line)
+	column = min(max(0, column), len(runes))
+	before := string(runes[:column])
+	cursor := " "
+	after := ""
+	if column < len(runes) {
+		cursor = string(runes[column])
+		after = string(runes[column+1:])
+	}
+	return m.theme.text.Render(before) +
+		m.theme.text.Reverse(true).Render(cursor) +
+		m.theme.text.Render(after)
+}
+
+// composerVisualLines 按显示宽度拆分每个逻辑输入行。
+func composerVisualLines(value string, width int) [][]string {
+	width = max(1, width)
+	logicalLines := strings.Split(value, "\n")
+	result := make([][]string, 0, len(logicalLines))
+	for _, line := range logicalLines {
+		wrapped := ansi.Wordwrap(line, width, "")
+		wrapped = ansi.Hardwrap(wrapped, width, true)
+		result = append(result, strings.Split(wrapped, "\n"))
+	}
+	return result
+}
+
+// composerDisplayLineCount 统计包含自动换行在内的输入显示行数。
+func composerDisplayLineCount(value string, width int) int {
+	total := 0
+	for _, wrapped := range composerVisualLines(value, width) {
+		total += len(wrapped)
+	}
+	return max(1, total)
+}
+
+// footerView 渲染模型信息和其下方的工作目录。
+func (m *model) footerView() string {
+	return m.footerViewAt(m.width)
+}
+
+// footerViewAt 在指定宽度内渲染模型信息和工作目录。
+func (m *model) footerViewAt(width int) string {
+	mainLine := m.footerLine(width)
+	directoryLine := m.footerDirectoryLine(width)
+	if directoryLine == "" {
+		return mainLine
+	}
+	return mainLine + "\n" + directoryLine
+}
+
+// footerLine 在指定宽度内渲染模型、会话和快捷键信息。
+func (m *model) footerLine(width int) string {
+	width = max(1, width)
+	modelLabel := m.modelName
+	if modelLabel == "" {
+		modelLabel = "egent"
+	}
+	left := modelLabel
+	if m.sessionID != "" {
+		left += " · " + m.sessionID
+	}
+
+	right := textFooterIdle
+	if m.running {
+		right = textFooterRunning
+	}
+	left = ansi.Strip(left)
+	right = ansi.Strip(right)
+
+	compactLeft := modelLabel
+	if m.sessionID != "" {
+		compactLeft += " · " + m.sessionID
+	}
+
+	candidates := []string{left}
+	if compactLeft != left {
+		candidates = append(candidates, compactLeft)
+	}
+	for _, candidate := range candidates {
+		if rendered, ok := justifyStatus(candidate, right, width); ok {
+			return m.theme.faint.Render(rendered)
+		}
+	}
+
+	// session 是排查问题的稳定标识，空间不足时优先保留它，再考虑快捷键提示。
+	if compactLeft != "" && ansi.StringWidth(compactLeft) <= width {
+		return m.theme.faint.Render(compactLeft)
+	}
+	if m.sessionID != "" {
+		if rendered, ok := justifyStatus(m.sessionID, right, width); ok {
+			return m.theme.faint.Render(rendered)
+		}
+		if ansi.StringWidth(m.sessionID) <= width {
+			return m.theme.faint.Render(m.sessionID)
+		}
+	}
+	fallback := m.sessionID
+	if fallback == "" {
+		fallback = compactLeft
+	}
+	return m.theme.faint.Render(ansi.Truncate(fallback, width, "…"))
+}
+
+// footerDirectoryLine 在模型信息下方渲染工作目录。
+func (m *model) footerDirectoryLine(width int) string {
+	location := strings.TrimSpace(m.workingDirectory)
+	if location == "" {
+		return ""
+	}
+	width = max(1, width)
+	prefix := "└─ "
+	if ansi.StringWidth(prefix) >= width {
+		prefix = ""
+	}
+	available := max(1, width-ansi.StringWidth(prefix))
+	path := ansi.Truncate(location, available, "…")
+	return m.theme.directory.Render(prefix + path)
+}
+
+// justifyStatus 在左右状态文本之间填满空格，放不下时返回 false。
+func justifyStatus(left string, right string, width int) (string, bool) {
+	leftWidth := ansi.StringWidth(left)
+	rightWidth := ansi.StringWidth(right)
+	if leftWidth+rightWidth+2 > width {
+		return "", false
+	}
+	gap := width - leftWidth - rightWidth
+	return left + strings.Repeat(" ", gap) + right, true
+}
+
+// contentWidth 返回 transcript 块可用的内容宽度。
+func (m *model) contentWidth() int {
+	return max(1, m.width-transcriptGutter)
+}
+
+// formatElapsed 把运行时长格式化为紧凑的秒、分或小时文本。
+func formatElapsed(duration time.Duration) string {
+	if duration < 0 {
+		duration = 0
+	}
+	totalSeconds := int(duration / time.Second)
+	switch {
+	case totalSeconds < 60:
+		return fmt.Sprintf("%d秒", totalSeconds)
+	case totalSeconds < 60*60:
+		return fmt.Sprintf("%d分 %02d秒", totalSeconds/60, totalSeconds%60)
+	default:
+		hours := totalSeconds / 3600
+		minutes := totalSeconds % 3600 / 60
+		seconds := totalSeconds % 60
+		return fmt.Sprintf("%d小时 %02d分 %02d秒", hours, minutes, seconds)
+	}
+}
+
+// indentLines 给每行非空文本添加同一前缀。
+func indentLines(value string, prefix string) string {
+	lines := strings.Split(value, "\n")
+	for index, line := range lines {
+		if line == "" {
+			continue
+		}
+		lines[index] = prefix + line
+	}
+	return strings.Join(lines, "\n")
+}
+
+// wrapPlain 按终端显示宽度换行，并保留原有换行和 ANSI 样式。
+func wrapPlain(value string, width int) string {
+	if width < 1 {
+		width = 1
+	}
+	lines := strings.Split(value, "\n")
+	for index, line := range lines {
+		if line == "" {
+			continue
+		}
+		lines[index] = ansi.Hardwrap(line, width, true)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// appendCursor 在渲染结果的最后一个非空行末尾追加流式光标。
+func appendCursor(value string, cursor string) string {
+	if value == "" {
+		return cursor
+	}
+	lines := strings.Split(value, "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		if strings.TrimSpace(ansi.Strip(lines[index])) == "" {
+			continue
+		}
+		lines[index] = trimStyledRight(lines[index]) + cursor
+		break
+	}
+	return strings.Join(lines, "\n")
+}

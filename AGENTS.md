@@ -26,13 +26,16 @@
 | `contextmgr/` | 模型上下文预算、token 估算、工具结果裁剪、历史投影与摘要压缩。 |
 | `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
 | `tools/` | 文件、搜索、命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer 和运行状态；只依赖 Runtime/领域接口消费事件。 |
+| `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
 | `storage/sqlite/migration/` | Goose 迁移执行器；版本化 SQL 放在 `migrations/`，通过 `go:embed` 嵌入。 |
 | `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`、`asset.go`；存放表映射与读写实现。 |
 | `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
 | `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
+| `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
+| `log/` | 本地运行日志目录；默认追加写入 `log/egent.log`，不纳入版本控制。 |
 | `main.go` | 应用启动与依赖装配入口；实现状态见下文。 |
 | `cmd/trace-smoke/` | 使用假模型和假工具向真实 Langfuse 发送验收 trace 的独立命令。 |
 
@@ -40,9 +43,9 @@
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用
 `domain` 和 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools`、SQLite
-和 `observability` 提供具体实现，通过装配注入。核心执行层通过领域接口访问
-模型、工具和仓储，不直接引入提供商 SDK、OTel 或 GORM。依赖 Runtime 的子
-Agent 工具放在
+、`observability` 和 `ui/tui` 提供具体实现，通过装配注入。核心执行层通过
+领域接口访问模型、工具和仓储，不直接引入提供商 SDK、OTel、GORM 或终端 UI。
+依赖 Runtime 的子 Agent 工具放在
 `runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
 
 ## 领域模型与消息
@@ -113,6 +116,9 @@ Agent 工具放在
 - 中间件按注册顺序由外向内包装。`WrapStep` 每次 ReAct 步骤调用一次并包住
   该步骤的模型和工具调用；派生 context 必须向步骤内部传播。`WrapTool` 可能
   并发执行，共享状态需要同步；保持取消、错误和结果沿调用链传播。
+- Agent 发布模型增量前合并连续同类型 delta：首条立即发送，后续按约 40ms
+  或 256 字节的阈值发送，并在步骤或轮次终态前强制 flush。TUI 按批消费会话
+  事件，每个批次只重绘一次，避免慢渲染让订阅者积压。
 - 子 Agent 通过 Runtime 创建独立会话和轮次，以 `ParentTurnID` 关联，结果由
   Runtime 回传。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
   状态，等待后代使用 `WaitChildren`。
@@ -121,6 +127,12 @@ Agent 工具放在
 
 - 模型窗口与输出硬上限属于 `domain.ModelLimits`，由调用方按实际模型能力
   提供；上下文配置只描述策略。新增模型时不能用裁剪比例代替模型能力信息。
+- 上下文窗口由 `config` 的内置模型表按模型名解析。主流模型族在
+  `model_catalog.go` 中校准；其余模型使用 `model_catalog_generated.go` 的
+  models.dev 完整快照。查询时先匹配校准模型族和内部路由，再查精确 ID；
+  同一 ID 在多个提供商窗口不一致时取较小值。常见网关、厂商和 Bedrock
+  路由前缀会逐层去除。未知模型使用 `128000` 保守默认值；单次输出上限固定为
+  `8192`，运行时不请求模型目录接口获取窗口。
 - 上下文裁剪操作请求副本，保持工具调用与结果成组完整。工具结果写入消息日志
   时保留工具实际返回的内容，模型上下文使用裁剪后的副本；两者不混用。
 - 压缩摘要保存为 `ContextCompaction`。恢复模型可见历史时使用
@@ -163,9 +175,11 @@ Agent 工具放在
 | 新增持久化字段或实体 | 领域类型、对应仓储文件、SQL 迁移、`database.Database` 装配；需要核心层访问时沿用实体接口。 |
 | 修改 ReAct 或中间件 | `agent/react.go`、`agent/middleware.go`、`agent/agent_test.go`、`agent/parallel_test.go`。 |
 | 修改链路追踪 | `observability/`、`config/` 的 `Observability`、`.env.example`、`cmd/trace-smoke/`、`docs/observability.md`；验证 span 层级、内容开关、OTLP 认证头和关闭刷新。 |
+| 更新内置模型窗口 | `config/model_catalog.go`、`config/model_catalog_generated.go`、`config/llm_test.go`；生成数据时从 models.dev 快照运行 `go run config/internal/cataloggen/main.go`，并复核主流模型校准覆盖。 |
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
+| 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、工具长输出、文件 diff 和窄屏布局。 |
 
 ## 验证与交付
 
@@ -181,13 +195,12 @@ Agent 工具放在
 - 最后执行 `git diff --check`，核对修改范围。交付说明实际修改、已运行的检查
   及未验证的边界；包测试通过不等于真实提供商调用或完整应用运行已验收。
 
-当前所有非根目录包的验证命令：
+当前验证命令：
 
 ```sh
-CGO_ENABLED=0 go test ./agent/... ./config/... ./contextmgr/... ./domain/... \
-  ./llm/... ./observability/... ./pkg/... ./runtime/... ./storage/... ./tools/...
-go vet ./agent/... ./config/... ./contextmgr/... ./domain/... \
-  ./llm/... ./observability/... ./pkg/... ./runtime/... ./storage/... ./tools/...
+CGO_ENABLED=0 go test ./...
+go vet ./...
+go build ./...
 go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
 ```
 
@@ -197,13 +210,29 @@ go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
 
 - Go 版本、工具链及依赖以 `go.mod` 为准，沿用项目工具链，不为解决局部问题
   修改系统 Go 环境或批量升级依赖。
-- `main.go` 当前为空，`go run .`、`go build ./...` 和 `go test ./...` 会因
-  `expected 'package', found 'EOF'` 失败。入口完成前使用上面的包级命令并
-  如实说明这一限制；入口完成后恢复全仓构建和测试。
+- `main.go` 已装配配置、SQLite、模型、工具、上下文管理、Runtime、观测和
+  TUI；`go run .` 仍需要真实 `.env`/环境变量以及可用的模型接口，不能把包级
+  测试通过当成真实模型调用已验收。
+- TUI 每次启动创建新会话；会话订阅不回放历史，因此尚未实现从 SQLite 恢复
+  既有 transcript。`runtime.ResumeTurn`、中断轮次恢复和真实审批协议也尚未
+  实现，第一版不伪造审批界面。
+- TUI 只在输入框上方“运行中 + 耗时”的状态行展示思考：有 reasoning summary
+  时显示摘要，没有摘要时回退到原始 reasoning 的最新一行；两者都不进入
+  transcript。流式正文使用纯文本，模型步骤完成后统一渲染 Markdown；工具输出
+  和 diff 使用固定预览行数，不提供视图展开快捷键，完整工具结果仍写入消息日志。
+  OpenAI reasoning 模型通过 `EGENT_LLM_REASONING_SUMMARY` 请求摘要，默认
+  `auto`；非 reasoning 兼容接口可设为 `off`，此时状态行回退到原始 reasoning。
+- 底部输入组件使用无底色圆角输入卡片，最多显示 10 行；超出时首行显示 `...`，
+  底部保留最新内容。模型、session 和快捷键信息显示在卡片下方并与输入内容
+  同宽对齐，不放进输入框边框内部。
+- 文件 diff 来自工具完成事件中的结构化 `ToolResult.FileChanges`，在工具完成后
+  一次性显示，不解析流式工具参数；新增和删除行使用整行红绿底纹，不展示
+  `@@` hunk 头。该观察数据目前不随工具结果消息持久化，重启后不能从旧
+  transcript 还原 diff。
 - Langfuse 接入已经具备独立 `observability` 包、配置、Step 中间件和 smoke
   命令，并已在本机 Langfuse 4.88.0 验证真实 OTLP 入库、层级、完整 prompt、
-  工具输入输出、token 用量、耗时和 TTFT；尚未接入根 `main.go`，异步子 Agent
-  的实际 waterfall 展示仍需在完整 Runtime 装配后验收。
+  工具输入输出、token 用量、耗时和 TTFT；根 `main.go` 已按配置接入，异步
+  子 Agent 的实际 waterfall 展示仍需在完整 Runtime 场景下验收。
 - ReAct 的系统指令来自 `ReActConfig.Instruction`；当前 Runtime 不会自动把
   `Session.InitialInstruction` 注入其中，装配 Agent 时需要显式设置。
 - `runtime.ResumeTurn` 尚未实现；压缩检查点恢复历史不等于恢复中断的执行轮次。

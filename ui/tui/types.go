@@ -1,0 +1,127 @@
+package tui
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
+)
+
+const (
+	// compactToolOutputLines 是 compact 视图中普通工具结果的预览行数。
+	compactToolOutputLines = 5
+	// diffPreviewLines 是 compact 视图中 diff 的预览行数。
+	diffPreviewLines = 3
+	// maxComposerLines 是底部输入框自动增长的最大显示行数。
+	maxComposerLines = 10
+)
+
+// blockKind 标识 transcript 中一个块的类型。
+type blockKind int
+
+const (
+	// blockUser 表示直接用户输入。
+	blockUser blockKind = iota
+	// blockAssistant 表示助手正文。
+	blockAssistant
+	// blockTool 表示一次工具活动。
+	blockTool
+	// blockNotice 表示系统提示或上下文压缩事件。
+	blockNotice
+	// blockError 表示错误信息。
+	blockError
+)
+
+// block 是 transcript 中可增量更新的显示单元。
+type block struct {
+	// key 是块在会话 UI 内的稳定标识。
+	key string
+	// kind 是块类型。
+	kind blockKind
+	// text 是正文或摘要内容。
+	text string
+	// meta 是用户输入等块附带的短标签。
+	meta string
+	// turnID 是块所属轮次标识。
+	turnID string
+	// stepIndex 是块所属步骤序号。
+	stepIndex int
+	// streaming 表示该块仍可能继续增长。
+	streaming bool
+	// final 表示该助手块是轮次的最终回复。
+	final bool
+	// startedAt 是工具或轮次开始时间。
+	startedAt time.Time
+	// finishedAt 是工具或轮次结束时间。
+	finishedAt time.Time
+	// toolName 是工具名称。
+	toolName string
+	// toolArguments 是工具原始参数。
+	toolArguments json.RawMessage
+	// toolResult 是工具执行结果。
+	toolResult *domain.ToolResult
+	// running 表示工具仍在执行。
+	running bool
+	// revision 在内容变化时递增，用于渲染缓存。
+	revision int
+	// cached 是最近一次渲染结果。
+	cached string
+	// cachedRevision 是缓存对应的 revision。
+	cachedRevision int
+	// cachedWidth 是缓存对应的终端宽度。
+	cachedWidth int
+}
+
+// sessionEventMessage 是 Bubble Tea 收到的一批会话事件。
+type sessionEventMessage struct {
+	// events 是本次批量消费的会话事件，保持 Runtime 投递顺序。
+	events []runtime.SessionEvent
+}
+
+// sessionClosedMessage 表示会话事件订阅已经关闭。
+type sessionClosedMessage struct{}
+
+// turnStartedMessage 是异步启动轮次的结果。
+type turnStartedMessage struct {
+	// handle 是已启动的轮次句柄。
+	handle *runtime.TurnHandle
+	// err 是启动失败原因。
+	err error
+}
+
+// actionKind 标识一次异步 Runtime 动作。
+type actionKind int
+
+const (
+	// actionInterject 表示向当前轮次注入输入。
+	actionInterject actionKind = iota
+	// actionQueue 表示排队到后续轮次。
+	actionQueue
+	// actionCancel 表示取消当前轮次。
+	actionCancel
+)
+
+// String 返回动作在日志中的稳定名称。
+func (kind actionKind) String() string {
+	switch kind {
+	case actionInterject:
+		return "interject"
+	case actionQueue:
+		return "queue"
+	case actionCancel:
+		return "cancel"
+	default:
+		return "unknown"
+	}
+}
+
+// actionDoneMessage 是异步 Runtime 动作的结果。
+type actionDoneMessage struct {
+	// kind 是动作类型。
+	kind actionKind
+	// turnID 是动作目标轮次。
+	turnID string
+	// err 是动作失败原因。
+	err error
+}

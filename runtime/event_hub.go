@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -230,6 +231,64 @@ func (m *Manager) drainTurn(handle *TurnHandle) {
 
 		m.publishSessionEvent(handle.info, event)
 		switch event.Type {
+		case domain.EventToolStarted:
+			if event.ToolCall != nil {
+				slog.Info(
+					"tool started",
+					"session_id", handle.info.SessionID,
+					"turn_id", handle.info.TurnID,
+					"step", event.StepIndex,
+					"tool", event.ToolCall.Name,
+					"call_id", event.ToolCall.CallID,
+				)
+			}
+		case domain.EventToolCompleted:
+			if event.ToolCall != nil && event.ToolResult != nil {
+				if event.ToolResult.IsError {
+					slog.Warn(
+						"tool completed",
+						"session_id", handle.info.SessionID,
+						"turn_id", handle.info.TurnID,
+						"step", event.StepIndex,
+						"tool", event.ToolCall.Name,
+						"call_id", event.ToolCall.CallID,
+						"is_error", true,
+					)
+				} else {
+					slog.Info(
+						"tool completed",
+						"session_id", handle.info.SessionID,
+						"turn_id", handle.info.TurnID,
+						"step", event.StepIndex,
+						"tool", event.ToolCall.Name,
+						"call_id", event.ToolCall.CallID,
+						"is_error", false,
+					)
+				}
+			}
+		case domain.EventContextCompacted:
+			slog.Info(
+				"context compacted",
+				"session_id", handle.info.SessionID,
+				"turn_id", handle.info.TurnID,
+				"step", event.StepIndex,
+			)
+		case domain.EventContextCompactionFailed:
+			slog.Error(
+				"context compaction failed",
+				"session_id", handle.info.SessionID,
+				"turn_id", handle.info.TurnID,
+				"step", event.StepIndex,
+				"error", event.Err,
+			)
+		case domain.EventStepFailed:
+			slog.Error(
+				"step failed",
+				"session_id", handle.info.SessionID,
+				"turn_id", handle.info.TurnID,
+				"step", event.StepIndex,
+				"error", event.Err,
+			)
 		case domain.EventTurnCompleted:
 			if event.Result == nil {
 				handle.finish(nil, fmt.Errorf("agent: completed event has no result"))

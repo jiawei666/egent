@@ -29,8 +29,10 @@ type LLM interface {
 type LLMDelta struct {
 	// Text 是本次新增的正文文本。
 	Text string
-	// Reasoning 是本次新增的推理内容。
+	// Reasoning 是本次新增的原始推理内容。
 	Reasoning string
+	// ReasoningSummary 是本次新增的、可供界面展示的推理摘要。
+	ReasoningSummary string
 }
 
 // LLMStreamHandler 接收模型增量输出；返回错误会终止流并向上传播。

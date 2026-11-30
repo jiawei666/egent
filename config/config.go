@@ -34,10 +34,20 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("EGENT_LLM_MODEL is required")
 	}
 
-	maxTokensRaw := env("EGENT_LLM_MAX_TOKENS", "4096")
-	maxTokens, err := strconv.Atoi(maxTokensRaw)
-	if err != nil || maxTokens <= 0 {
-		return Config{}, fmt.Errorf("EGENT_LLM_MAX_TOKENS must be a positive integer")
+	apiKey := env("EGENT_LLM_API_KEY", "")
+	if apiKey == "" {
+		return Config{}, fmt.Errorf("EGENT_LLM_API_KEY is required")
+	}
+
+	contextWindow, _ := resolveContextWindow(model)
+
+	reasoningSummary := strings.ToLower(env("EGENT_LLM_REASONING_SUMMARY", "auto"))
+	switch reasoningSummary {
+	case "off", "auto", "concise", "detailed":
+	default:
+		return Config{}, fmt.Errorf(
+			"EGENT_LLM_REASONING_SUMMARY must be one of off, auto, concise, detailed",
+		)
 	}
 
 	timeZone, err := loadTimeZone()
@@ -58,21 +68,18 @@ func Load() (Config, error) {
 	cfg := Config{
 		TimeZone: timeZone,
 		LLM: LLM{
-			Provider:  provider,
-			Model:     model,
-			MaxTokens: maxTokens,
-			OpenAI: ProviderConfig{
-				APIKey:  env("OPENAI_API_KEY", ""),
-				BaseURL: env("OPENAI_BASE_URL", ""),
-			},
-			Anthropic: ProviderConfig{
-				APIKey:  env("ANTHROPIC_API_KEY", ""),
-				BaseURL: env("ANTHROPIC_BASE_URL", ""),
-			},
+			Provider:         provider,
+			Model:            model,
+			ContextWindow:    contextWindow,
+			MaxTokens:        DefaultMaxTokens,
+			ReasoningSummary: reasoningSummary,
+			APIKey:           apiKey,
+			BaseURL:          env("EGENT_LLM_BASE_URL", ""),
 		},
 		SQLite: SQLite{
 			Path: env("EGENT_SQLITE_PATH", "./egent.db"),
 		},
+		Logging: loadLoggingConfig(),
 		Tools: Tools{
 			WorkingDirectory: env("EGENT_WORKDIR", "."),
 		},
@@ -80,20 +87,16 @@ func Load() (Config, error) {
 		Observability: observabilityConfig,
 	}
 
-	switch provider {
-	case ProviderOpenAI:
-		if cfg.LLM.OpenAI.APIKey == "" {
-			return Config{}, fmt.Errorf("OPENAI_API_KEY is required when EGENT_LLM_PROVIDER=openai")
-		}
-	case ProviderAnthropic:
-		if cfg.LLM.Anthropic.APIKey == "" {
-			return Config{}, fmt.Errorf("ANTHROPIC_API_KEY is required when EGENT_LLM_PROVIDER=anthropic")
-		}
-	}
-
 	Default = cfg
 	time.Local = cfg.TimeZone.Location
 	return cfg, nil
+}
+
+// loadLoggingConfig 加载进程日志配置。
+func loadLoggingConfig() Logging {
+	return Logging{
+		Path: env("EGENT_LOG_PATH", "./log/egent.log"),
+	}
 }
 
 // loadObservabilityConfig 加载 Langfuse/OTLP 链路追踪配置。

@@ -146,5 +146,8 @@ func (t *editTool) Execute(
 
 	return domain.ToolResult{
 		Content: fmt.Sprintf("Successfully replaced %d block(s) in %s.", len(edits), input.Path),
+		FileChanges: []domain.FileChange{
+			newFileChange(input.Path, domain.FileChangeUpdated, original, updated),
+		},
 	}
 }

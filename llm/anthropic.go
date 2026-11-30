@@ -14,7 +14,7 @@ import (
 )
 
 // defaultAnthropicTokens 是请求未指定输出上限且配置也为空时的回退值。
-const defaultAnthropicTokens = 4096
+const defaultAnthropicTokens = config.DefaultMaxTokens
 
 // Anthropic 使用官方 SDK 实现 Anthropic Messages API。
 type Anthropic struct {
@@ -31,13 +31,13 @@ var _ domain.LLM = (*Anthropic)(nil)
 
 // NewAnthropic 使用全局配置创建 Anthropic 模型客户端。
 func NewAnthropic() (*Anthropic, error) {
-	providerConfig := config.Default.LLM.Anthropic
-	if strings.TrimSpace(providerConfig.APIKey) == "" {
+	apiKey := config.Default.LLM.APIKey
+	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("anthropic: API key is required")
 	}
 
-	options := []option.RequestOption{option.WithAPIKey(providerConfig.APIKey)}
-	if baseURL := strings.TrimSpace(providerConfig.BaseURL); baseURL != "" {
+	options := []option.RequestOption{option.WithAPIKey(apiKey)}
+	if baseURL := strings.TrimSpace(config.Default.LLM.BaseURL); baseURL != "" {
 		options = append(options, option.WithBaseURL(strings.TrimRight(baseURL, "/")))
 	}
 	client := anthropic.NewClient(options...)
@@ -160,7 +160,7 @@ func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNew
 
 // emitAnthropicDelta 忽略空增量并包装回调错误。
 func emitAnthropicDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) error {
-	if delta.Text == "" && delta.Reasoning == "" {
+	if delta.Text == "" && delta.Reasoning == "" && delta.ReasoningSummary == "" {
 		return nil
 	}
 	if err := onDelta(delta); err != nil {

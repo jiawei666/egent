@@ -22,6 +22,8 @@ type Config struct {
 	LLM LLM
 	// SQLite 是本地数据库配置。
 	SQLite SQLite
+	// Logging 是进程日志配置。
+	Logging Logging
 	// Tools 是工具执行配置。
 	Tools Tools
 	// Context 是上下文管理策略。
@@ -47,25 +49,27 @@ type LLM struct {
 	Provider Provider
 	// Model 是请求使用的模型标识。
 	Model string
-	// MaxTokens 是单次响应默认允许生成的最大 token 数。
+	// ContextWindow 是从内置模型表解析出的上下文窗口 token 上限。
+	ContextWindow int
+	// MaxTokens 是单次响应固定的最大 token 数。
 	MaxTokens int
-	// OpenAI 是 OpenAI 兼容接口配置。
-	OpenAI ProviderConfig
-	// Anthropic 是 Anthropic 接口配置。
-	Anthropic ProviderConfig
-}
-
-// ProviderConfig 保存单个提供商的认证和地址配置。
-type ProviderConfig struct {
-	// APIKey 是提供商访问密钥。
+	// ReasoningSummary 是向支持推理摘要的模型请求的摘要级别；off 表示不请求。
+	ReasoningSummary string
+	// APIKey 是当前模型提供商的访问密钥。
 	APIKey string
-	// BaseURL 是可选的自定义 API 地址。
+	// BaseURL 是可选的自定义 API 地址，留空时使用对应协议的官方地址。
 	BaseURL string
 }
 
 // SQLite 保存本地 SQLite 数据库配置。
 type SQLite struct {
 	// Path 是数据库文件路径。
+	Path string
+}
+
+// Logging 保存进程日志文件配置。
+type Logging struct {
+	// Path 是日志文件路径。
 	Path string
 }
 

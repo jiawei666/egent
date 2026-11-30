@@ -4,3 +4,7 @@ __pycache__/
 .env
 .venv
 .DS_Store
+egent.db
+egent.db-shm
+egent.db-wal
+/log/

@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -147,6 +148,14 @@ func (m *Manager) startTurn(
 		SessionID:    request.SessionID,
 		AgentName:    request.AgentName,
 	}
+	slog.Info(
+		"turn starting",
+		"session_id", request.SessionID,
+		"turn_id", turnID,
+		"turn_sequence", turnSequence,
+		"agent", request.AgentName,
+		"parent_turn_id", request.ParentTurnID,
+	)
 
 	// 公共调用方只传本轮新增输入；后续轮次复用入队时已经记录的消息。
 	input := request.Input
@@ -181,6 +190,14 @@ func (m *Manager) startTurn(
 	input.Inbox = inbox
 	stream, err := registration.Agent.Turn(ctx, input)
 	if err != nil {
+		slog.Error(
+			"turn start failed",
+			"session_id", request.SessionID,
+			"turn_id", turnID,
+			"turn_sequence", turnSequence,
+			"agent", request.AgentName,
+			"error", err,
+		)
 		return nil, fmt.Errorf("runtime: start turn: %w", err)
 	}
 
@@ -211,6 +228,14 @@ func (m *Manager) startTurn(
 		m.children[request.ParentTurnID][turnID] = struct{}{}
 	}
 	m.mu.Unlock()
+	slog.Info(
+		"turn started",
+		"session_id", request.SessionID,
+		"turn_id", turnID,
+		"turn_sequence", turnSequence,
+		"agent", request.AgentName,
+		"parent_turn_id", request.ParentTurnID,
+	)
 	go m.drainTurn(handle)
 	return handle, nil
 }
@@ -288,7 +313,23 @@ func (m *Manager) Interject(ctx context.Context, request InterjectRequest) error
 			messages[index].Source.Kind = domain.MessageSourceUser
 		}
 	}
-	return handle.enqueue(target, messages...)
+	if err := handle.enqueue(target, messages...); err != nil {
+		slog.Warn(
+			"turn input rejected",
+			"session_id", handle.info.SessionID,
+			"turn_id", request.TurnID,
+			"target", target,
+			"error", err,
+		)
+		return err
+	}
+	slog.Info(
+		"turn input queued",
+		"session_id", handle.info.SessionID,
+		"turn_id", request.TurnID,
+		"target", target,
+	)
+	return nil
 }
 
 // CancelTurn 取消一个尚未结束的轮次。

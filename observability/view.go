@@ -2,6 +2,7 @@ package observability
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/jiawei666/egent/domain"
 )
@@ -10,8 +11,6 @@ import (
 type requestTraceView struct {
 	// Model 是请求使用的模型标识。
 	Model string `json:"model"`
-	// System 是请求使用的系统指令。
-	System string `json:"system,omitempty"`
 	// Messages 是按顺序发送给模型的消息。
 	Messages []messageTraceView `json:"messages"`
 	// Tools 是本次请求提供给模型的工具定义。
@@ -24,38 +23,34 @@ type requestTraceView struct {
 type messageTraceView struct {
 	// Role 是消息在模型协议中的角色。
 	Role domain.Role `json:"role"`
-	// Parts 是消息内容分段。
-	Parts []partTraceView `json:"parts"`
+	// Content 是消息正文，使用 ChatML 兼容的字符串格式。
+	Content string `json:"content"`
+	// ToolCalls 是助手发起的工具调用。
+	ToolCalls []toolCallTraceView `json:"tool_calls,omitempty"`
+	// ToolCallID 是工具结果关联的调用标识。
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// Thinking 是模型返回的推理内容。
+	Thinking []thinkingTraceView `json:"thinking,omitempty"`
 }
 
-// partTraceView 是一个消息内容分段的 trace 视图。
-type partTraceView struct {
-	// Type 是内容分段类型。
-	Type string `json:"type"`
-	// Text 是文本内容。
-	Text string `json:"text,omitempty"`
-	// AssetID 是图片或文件附件标识。
-	AssetID string `json:"asset_id,omitempty"`
-	// AltText 是图片替代文本。
-	AltText string `json:"alt_text,omitempty"`
-	// FileName 是文件名。
-	FileName string `json:"file_name,omitempty"`
-	// MediaType 是文件 MIME 类型。
-	MediaType string `json:"media_type,omitempty"`
-	// CallID 是工具调用或工具结果关联标识。
-	CallID string `json:"call_id,omitempty"`
+// toolCallTraceView 是 ChatML 兼容的工具调用视图。
+type toolCallTraceView struct {
+	// ID 是工具调用标识。
+	ID string `json:"id"`
 	// Name 是工具名称。
-	Name string `json:"name,omitempty"`
-	// Arguments 是工具调用的 JSON 参数。
-	Arguments any `json:"arguments,omitempty"`
-	// Content 是推理或工具结果文本。
-	Content string `json:"content,omitempty"`
-	// IsError 表示工具结果是否为错误。
-	IsError bool `json:"is_error,omitempty"`
-	// Provider 是推理内容的提供商标识。
-	Provider string `json:"provider,omitempty"`
-	// ProviderData 是提供商特有的推理数据。
-	ProviderData any `json:"provider_data,omitempty"`
+	Name string `json:"name"`
+	// Arguments 是工具调用的 JSON 参数字符串。
+	Arguments string `json:"arguments"`
+	// Type 是调用类型。
+	Type string `json:"type,omitempty"`
+}
+
+// thinkingTraceView 是 ChatML 兼容的推理内容视图。
+type thinkingTraceView struct {
+	// Type 是推理分段类型。
+	Type string `json:"type"`
+	// Content 是推理正文。
+	Content string `json:"content"`
 }
 
 // toolDefinitionTraceView 是模型可见工具定义的 trace 视图。
@@ -64,8 +59,8 @@ type toolDefinitionTraceView struct {
 	Name string `json:"name"`
 	// Description 是工具用途说明。
 	Description string `json:"description"`
-	// InputSchema 是工具参数 JSON Schema。
-	InputSchema any `json:"input_schema"`
+	// Parameters 是工具参数 JSON Schema。
+	Parameters any `json:"parameters,omitempty"`
 }
 
 // responseTraceView 是写入 generation 输出的模型响应视图。
@@ -137,13 +132,22 @@ func newRequestTraceView(request domain.LLMRequest) requestTraceView {
 		tools = append(tools, toolDefinitionTraceView{
 			Name:        tool.Name,
 			Description: tool.Description,
-			InputSchema: rawJSONValue(tool.InputSchema),
+			Parameters:  rawJSONValue(tool.InputSchema),
 		})
+	}
+	messages := newMessagesTraceView(request.Messages)
+	if request.InitialInstruction != "" {
+		messages = append(
+			[]messageTraceView{{
+				Role:    domain.RoleSystem,
+				Content: request.InitialInstruction,
+			}},
+			messages...,
+		)
 	}
 	return requestTraceView{
 		Model:     request.Model,
-		System:    request.InitialInstruction,
-		Messages:  newMessagesTraceView(request.Messages),
+		Messages:  messages,
 		Tools:     tools,
 		MaxTokens: request.MaxTokens,
 	}
@@ -163,6 +167,13 @@ func newResponseTraceView(response domain.LLMResponse) responseTraceView {
 func newMessagesTraceView(messages []domain.Message) []messageTraceView {
 	views := make([]messageTraceView, 0, len(messages))
 	for _, message := range messages {
+		if message.Role == domain.RoleTool {
+			toolResults := newToolResultTraceViews(message)
+			if len(toolResults) > 0 {
+				views = append(views, toolResults...)
+				continue
+			}
+		}
 		views = append(views, newMessageTraceView(message))
 	}
 	return views
@@ -170,111 +181,96 @@ func newMessagesTraceView(messages []domain.Message) []messageTraceView {
 
 // newMessageTraceView 转换一条模型消息。
 func newMessageTraceView(message domain.Message) messageTraceView {
-	parts := make([]partTraceView, 0, len(message.Parts))
+	var content strings.Builder
+	toolCalls := make([]toolCallTraceView, 0)
+	thinking := make([]thinkingTraceView, 0)
+	toolCallID := ""
 	for _, part := range message.Parts {
-		parts = append(parts, newPartTraceView(part))
+		switch value := part.(type) {
+		case domain.TextPart:
+			content.WriteString(value.Text)
+		case *domain.TextPart:
+			if value != nil {
+				content.WriteString(value.Text)
+			}
+		case domain.ReasoningPart:
+			thinking = append(thinking, newThinkingTraceView(value))
+		case *domain.ReasoningPart:
+			if value != nil {
+				thinking = append(thinking, newThinkingTraceView(*value))
+			}
+		case domain.ToolCallPart:
+			toolCalls = append(toolCalls, newToolCallTraceView(value))
+		case *domain.ToolCallPart:
+			if value != nil {
+				toolCalls = append(toolCalls, newToolCallTraceView(*value))
+			}
+		case domain.ToolResultPart:
+			content.WriteString(value.Content)
+			if toolCallID == "" {
+				toolCallID = value.CallID
+			}
+		case *domain.ToolResultPart:
+			if value != nil {
+				content.WriteString(value.Content)
+				if toolCallID == "" {
+					toolCallID = value.CallID
+				}
+			}
+		}
 	}
 	return messageTraceView{
-		Role:  message.Role,
-		Parts: parts,
+		Role:       message.Role,
+		Content:    content.String(),
+		ToolCalls:  toolCalls,
+		ToolCallID: toolCallID,
+		Thinking:   thinking,
 	}
 }
 
-// newPartTraceView 转换一个消息内容分段。
-func newPartTraceView(part domain.ContentPart) partTraceView {
-	switch value := part.(type) {
-	case domain.TextPart:
-		return partTraceView{Type: string(value.PartType()), Text: value.Text}
-	case *domain.TextPart:
-		if value == nil {
-			return partTraceView{Type: "unknown"}
+// newToolResultTraceViews 把一条工具消息拆成 ChatML 可识别的一条或多条结果。
+func newToolResultTraceViews(message domain.Message) []messageTraceView {
+	views := make([]messageTraceView, 0, len(message.Parts))
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.ToolResultPart:
+			views = append(views, messageTraceView{
+				Role:       domain.RoleTool,
+				Content:    value.Content,
+				ToolCallID: value.CallID,
+			})
+		case *domain.ToolResultPart:
+			if value != nil {
+				views = append(views, messageTraceView{
+					Role:       domain.RoleTool,
+					Content:    value.Content,
+					ToolCallID: value.CallID,
+				})
+			}
 		}
-		return partTraceView{Type: string(value.PartType()), Text: value.Text}
-	case domain.ImagePart:
-		return partTraceView{
-			Type:    string(value.PartType()),
-			AssetID: value.AssetID,
-			AltText: value.AltText,
-		}
-	case *domain.ImagePart:
-		if value == nil {
-			return partTraceView{Type: "unknown"}
-		}
-		return partTraceView{
-			Type:    string(value.PartType()),
-			AssetID: value.AssetID,
-			AltText: value.AltText,
-		}
-	case domain.FilePart:
-		return partTraceView{
-			Type:      string(value.PartType()),
-			AssetID:   value.AssetID,
-			FileName:  value.FileName,
-			MediaType: value.MediaType,
-		}
-	case *domain.FilePart:
-		if value == nil {
-			return partTraceView{Type: "unknown"}
-		}
-		return partTraceView{
-			Type:      string(value.PartType()),
-			AssetID:   value.AssetID,
-			FileName:  value.FileName,
-			MediaType: value.MediaType,
-		}
-	case domain.ToolCallPart:
-		return partTraceView{
-			Type:      string(value.PartType()),
-			CallID:    value.CallID,
-			Name:      value.Name,
-			Arguments: rawJSONValue(value.Arguments),
-		}
-	case *domain.ToolCallPart:
-		if value == nil {
-			return partTraceView{Type: "unknown"}
-		}
-		return partTraceView{
-			Type:      string(value.PartType()),
-			CallID:    value.CallID,
-			Name:      value.Name,
-			Arguments: rawJSONValue(value.Arguments),
-		}
-	case domain.ToolResultPart:
-		return partTraceView{
-			Type:    string(value.PartType()),
-			CallID:  value.CallID,
-			Content: value.Content,
-			IsError: value.IsError,
-		}
-	case *domain.ToolResultPart:
-		if value == nil {
-			return partTraceView{Type: "unknown"}
-		}
-		return partTraceView{
-			Type:    string(value.PartType()),
-			CallID:  value.CallID,
-			Content: value.Content,
-			IsError: value.IsError,
-		}
-	case domain.ReasoningPart:
-		return partTraceView{
-			Type:         string(value.PartType()),
-			Content:      value.Content,
-			Provider:     value.Provider,
-			ProviderData: rawJSONValue(value.ProviderData),
-		}
-	case *domain.ReasoningPart:
-		if value == nil {
-			return partTraceView{Type: "unknown"}
-		}
-		return partTraceView{
-			Type:         string(value.PartType()),
-			Content:      value.Content,
-			Provider:     value.Provider,
-			ProviderData: rawJSONValue(value.ProviderData),
-		}
-	default:
-		return partTraceView{Type: "unknown"}
+	}
+	return views
+}
+
+// newToolCallTraceView 转换一次工具调用。
+func newToolCallTraceView(part domain.ToolCallPart) toolCallTraceView {
+	arguments := string(part.Arguments)
+	if strings.TrimSpace(arguments) == "" {
+		arguments = "{}"
+	}
+	return toolCallTraceView{
+		ID:        part.CallID,
+		Name:      part.Name,
+		Arguments: arguments,
+		Type:      "function",
+	}
+}
+
+// newThinkingTraceView 转换一段推理内容。
+func newThinkingTraceView(part domain.ReasoningPart) thinkingTraceView {
+	return thinkingTraceView{
+		Type:    "thinking",
+		Content: part.Content,
 	}
 }
 

@@ -211,7 +211,7 @@ func (m *tracingMiddleware) WrapStep(next agent.StepFunc) agent.StepFunc {
 		attributes := m.baseAttributes(state, observationTypeChain)
 		ctx, span := m.tracer.Start(
 			ctx,
-			"chain step",
+			"step "+strconv.Itoa(stepIndex),
 			trace.WithSpanKind(trace.SpanKindInternal),
 			trace.WithAttributes(attributes...),
 		)

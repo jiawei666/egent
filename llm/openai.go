@@ -21,6 +21,8 @@ type OpenAI struct {
 	client *openai.Client
 	// model 是请求未指定模型时使用的默认模型。
 	model string
+	// reasoningSummary 是请求模型返回的推理摘要级别；off 表示不请求。
+	reasoningSummary string
 	// location 是创建消息时间时使用的时区。
 	location *time.Location
 }
@@ -30,20 +32,21 @@ var _ domain.LLM = (*OpenAI)(nil)
 
 // NewOpenAI 使用全局配置创建 OpenAI 模型客户端。
 func NewOpenAI() (*OpenAI, error) {
-	providerConfig := config.Default.LLM.OpenAI
-	if strings.TrimSpace(providerConfig.APIKey) == "" {
+	apiKey := config.Default.LLM.APIKey
+	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("openai: API key is required")
 	}
 
-	options := []option.RequestOption{option.WithAPIKey(providerConfig.APIKey)}
-	if baseURL := strings.TrimSpace(providerConfig.BaseURL); baseURL != "" {
+	options := []option.RequestOption{option.WithAPIKey(apiKey)}
+	if baseURL := strings.TrimSpace(config.Default.LLM.BaseURL); baseURL != "" {
 		options = append(options, option.WithBaseURL(strings.TrimRight(baseURL, "/")))
 	}
 	client := openai.NewClient(options...)
 	return &OpenAI{
-		client:   &client,
-		model:    config.Default.LLM.Model,
-		location: config.Default.TimeZone.Location,
+		client:           &client,
+		model:            config.Default.LLM.Model,
+		reasoningSummary: config.Default.LLM.ReasoningSummary,
+		location:         config.Default.TimeZone.Location,
 	}, nil
 }
 
@@ -87,7 +90,10 @@ func (client *OpenAI) Stream(
 				return domain.LLMResponse{}, err
 			}
 		case responses.ResponseReasoningSummaryTextDeltaEvent:
-			if err := emitOpenAIDelta(onDelta, domain.LLMDelta{Reasoning: value.Delta}); err != nil {
+			if err := emitOpenAIDelta(
+				onDelta,
+				domain.LLMDelta{ReasoningSummary: value.Delta},
+			); err != nil {
 				return domain.LLMResponse{}, err
 			}
 		case responses.ResponseReasoningTextDeltaEvent:
@@ -159,6 +165,11 @@ func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewPa
 	if request.InitialInstruction != "" {
 		params.Instructions = openai.String(request.InitialInstruction)
 	}
+	if summary := client.reasoningSummary; summary != "" && summary != "off" {
+		params.Reasoning = shared.ReasoningParam{
+			Summary: shared.ReasoningSummary(summary),
+		}
+	}
 	maxTokens := request.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = config.Default.LLM.MaxTokens
@@ -171,7 +182,7 @@ func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewPa
 
 // emitOpenAIDelta 忽略空增量并包装回调错误。
 func emitOpenAIDelta(onDelta domain.LLMStreamHandler, delta domain.LLMDelta) error {
-	if delta.Text == "" && delta.Reasoning == "" {
+	if delta.Text == "" && delta.Reasoning == "" && delta.ReasoningSummary == "" {
 		return nil
 	}
 	if err := onDelta(delta); err != nil {

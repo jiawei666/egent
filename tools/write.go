@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -59,11 +60,26 @@ func (t *writeTool) Execute(
 	}
 
 	filename := t.path(input.Path)
+	original, err := os.ReadFile(filename)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errorResult(err)
+	}
+	kind := domain.FileChangeAdded
+	before := ""
+	if err == nil {
+		kind = domain.FileChangeUpdated
+		before = string(original)
+	}
 	if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
 		return errorResult(err)
 	}
 	if err := os.WriteFile(filename, []byte(input.Content), 0o644); err != nil {
 		return errorResult(err)
 	}
-	return domain.ToolResult{Content: "Successfully wrote to " + input.Path}
+	return domain.ToolResult{
+		Content: "Successfully wrote to " + input.Path,
+		FileChanges: []domain.FileChange{
+			newFileChange(input.Path, kind, before, input.Content),
+		},
+	}
 }

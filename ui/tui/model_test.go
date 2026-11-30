@@ -1,0 +1,1062 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
+	"github.com/muesli/termenv"
+)
+
+// testModel 创建不依赖真实终端和 Runtime 的界面模型。
+func testModel(t *testing.T) *model {
+	t.Helper()
+	current := newModel(
+		context.Background(),
+		nil,
+		domain.Session{ID: "session-test"},
+		nil,
+		Options{
+			AgentName:        "main",
+			ModelName:        "test-model",
+			WorkingDirectory: "/tmp/egent-test",
+		},
+	)
+	current.width = 96
+	current.height = 32
+	current.ready = true
+	current.writeClipboard = func(string) error { return nil }
+	current.composer.Focus()
+	current.relayout()
+	return current
+}
+
+// sessionEvent 构造一条指定轮次事件。
+func sessionEvent(
+	turnID string,
+	stepIndex int,
+	event domain.TurnEvent,
+) runtime.SessionEvent {
+	return runtime.SessionEvent{
+		SessionID: "session-test",
+		Info: runtime.TurnInfo{
+			SessionID: "session-test",
+			TurnID:    turnID,
+		},
+		Event: event,
+	}
+}
+
+// plainTranscript 返回去除 ANSI 样式后的 transcript。
+func plainTranscript(current *model) string {
+	return ansi.Strip(current.transcriptView())
+}
+
+// TestReasoningSummaryStaysOnRunningStatusLine 验证推理摘要不进入 transcript，
+// 而是与输入框上方的运行状态显示在同一行。
+func TestReasoningSummaryStaysOnRunningStatusLine(t *testing.T) {
+	current := testModel(t)
+	summary := strings.Join([]string{
+		"- Inspecting the repository",
+		"- Reading the renderer",
+		"- Updating the layout",
+		"- Running the tests",
+		"- Verifying the build",
+	}, "\n")
+	current.handleSessionEvent(sessionEvent(
+		"turn-1",
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnStarted,
+			OccurredAt: time.Now(),
+		},
+	))
+	current.handleSessionEvent(sessionEvent(
+		"turn-1",
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelDelta,
+			Delta: &domain.LLMDelta{
+				Reasoning:        "private raw reasoning",
+				ReasoningSummary: summary,
+			},
+		},
+	))
+
+	transcript := plainTranscript(current)
+	for _, hidden := range []string{
+		"private raw reasoning",
+		"Inspecting the repository",
+		"Verifying the build",
+		"思考中",
+		"思路",
+	} {
+		if strings.Contains(transcript, hidden) {
+			t.Fatalf("transcript contains hidden reasoning text %q", hidden)
+		}
+	}
+	status := ansi.Strip(current.statusView())
+	if !strings.Contains(status, textStatusWorking) {
+		t.Fatalf("status view = %q, want running status", status)
+	}
+	if !strings.Contains(status, "Verifying the build") {
+		t.Fatalf("status view = %q, want latest reasoning summary", status)
+	}
+	if strings.Contains(status, "private raw reasoning") {
+		t.Fatalf("status view contains raw reasoning: %q", status)
+	}
+	if strings.Contains(status, "\n") {
+		t.Fatalf("status view spans multiple lines: %q", status)
+	}
+}
+
+// TestReasoningFallsBackToStatusLineWithoutSummary 验证没有推理摘要时，状态行
+// 展示原始思考的最新一行，且思考内容不进入 transcript。
+func TestReasoningFallsBackToStatusLineWithoutSummary(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn-reasoning"
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnStarted,
+			OccurredAt: time.Now(),
+		},
+	))
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelDelta,
+			Delta: &domain.LLMDelta{
+				Reasoning: "Inspecting the layout\nUpdating the renderer",
+			},
+		},
+	))
+
+	transcript := plainTranscript(current)
+	if strings.Contains(transcript, "Inspecting the layout") ||
+		strings.Contains(transcript, "Updating the renderer") {
+		t.Fatalf("transcript = %q, want raw reasoning outside transcript", transcript)
+	}
+	status := ansi.Strip(current.statusView())
+	if !strings.Contains(status, "Updating the renderer") {
+		t.Fatalf("status view = %q, want latest raw reasoning line", status)
+	}
+	if strings.Contains(status, "Inspecting the layout") {
+		t.Fatalf("status view = %q, want only the latest reasoning line", status)
+	}
+}
+
+// TestReasoningSummaryTakesPriorityOverRawReasoning 验证同一一步骤收到摘要后，
+// 状态行切换到摘要，并停止展示原始思考。
+func TestReasoningSummaryTakesPriorityOverRawReasoning(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn-reasoning-summary"
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnStarted,
+			OccurredAt: time.Now(),
+		},
+	))
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelDelta,
+			Delta: &domain.LLMDelta{
+				Reasoning: "private raw reasoning",
+			},
+		},
+	))
+	status := ansi.Strip(current.statusView())
+	if !strings.Contains(status, "private raw reasoning") {
+		t.Fatalf("status view = %q, want initial raw reasoning", status)
+	}
+
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelDelta,
+			Delta: &domain.LLMDelta{
+				ReasoningSummary: "Concise summary",
+			},
+		},
+	))
+
+	transcript := plainTranscript(current)
+	if strings.Contains(transcript, "private raw reasoning") ||
+		strings.Contains(transcript, "Concise summary") {
+		t.Fatalf("transcript = %q, want reasoning outside transcript", transcript)
+	}
+	status = ansi.Strip(current.statusView())
+	if !strings.Contains(status, "Concise summary") {
+		t.Fatalf("status view = %q, want reasoning summary", status)
+	}
+	if strings.Contains(status, "private raw reasoning") {
+		t.Fatalf("status view = %q, want summary instead of raw reasoning", status)
+	}
+}
+
+// TestAssistantStreamsPlainTextThenRendersCompletedMarkdown 验证流式阶段显示
+// 纯文本，完成后校准并统一渲染 Markdown。
+func TestAssistantStreamsPlainTextThenRendersCompletedMarkdown(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn-markdown"
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelDelta,
+			Delta: &domain.LLMDelta{
+				Text: "# Heading\n\nStreaming **body**",
+			},
+		},
+	))
+	streaming := plainTranscript(current)
+	if !strings.Contains(streaming, "Streaming **body**") {
+		t.Fatalf("streaming transcript = %q, want plain Markdown source", streaming)
+	}
+	if !strings.Contains(streaming, "▍") {
+		t.Fatal("streaming assistant block does not contain a visible cursor")
+	}
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelCompleted,
+			Message: &domain.Message{
+				Role:    domain.RoleAssistant,
+				StepSeq: 1,
+				Parts: []domain.ContentPart{
+					domain.TextPart{Text: "# Heading\n\nFinal **body**"},
+				},
+			},
+		},
+	))
+
+	rendered := plainTranscript(current)
+	if !strings.Contains(rendered, "Heading") {
+		t.Fatal("rendered transcript does not contain Markdown heading")
+	}
+	if !strings.Contains(rendered, "Final body") {
+		t.Fatal("rendered transcript was not calibrated to complete message")
+	}
+	if strings.Contains(rendered, "Streaming body") {
+		t.Fatal("rendered transcript still contains the partial message")
+	}
+	if strings.Contains(rendered, "**") {
+		t.Fatal("rendered transcript exposes raw Markdown emphasis markers")
+	}
+	if strings.Contains(rendered, "▍") {
+		t.Fatal("completed transcript still contains a streaming cursor")
+	}
+
+	assistantBlocks := 0
+	for _, currentBlock := range current.blocks {
+		if currentBlock.kind == blockAssistant {
+			assistantBlocks++
+		}
+	}
+	if assistantBlocks != 1 {
+		t.Fatalf("assistant block count = %d, want 1", assistantBlocks)
+	}
+}
+
+// TestStreamingCursorFollowsLastVisibleCharacter 验证流式纯文本光标紧贴正文，
+// 而不是被行尾空白推到终端右侧。
+func TestStreamingCursorFollowsLastVisibleCharacter(t *testing.T) {
+	current := testModel(t)
+	current.handleSessionEvent(sessionEvent(
+		"turn-cursor",
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelDelta,
+			Delta: &domain.LLMDelta{
+				Text: "- Changed the value from old to",
+			},
+		},
+	))
+
+	var cursorLine string
+	for _, line := range strings.Split(plainTranscript(current), "\n") {
+		if strings.Contains(line, "▍") {
+			cursorLine = line
+			break
+		}
+	}
+	if cursorLine == "" {
+		t.Fatal("streaming transcript does not contain a cursor")
+	}
+	beforeCursor := strings.TrimSuffix(cursorLine, "▍")
+	if trimmed := strings.TrimRight(beforeCursor, " \t"); trimmed != beforeCursor {
+		for _, line := range strings.Split(current.transcriptView(), "\n") {
+			if strings.Contains(line, "▍") {
+				t.Logf("raw cursor line = %q", line)
+				break
+			}
+		}
+		t.Fatalf(
+			"cursor is separated from text by trailing spaces: %q",
+			cursorLine,
+		)
+	}
+}
+
+// TestQueueDuringTurnStartKeepsDraft 验证轮次仍在启动时不会向空轮次投递排队输入。
+func TestQueueDuringTurnStartKeepsDraft(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.starting = true
+	current.composer.SetValue("queued while starting")
+
+	command := current.queueMessage()
+	if command != nil {
+		t.Fatal("queueMessage() returned a command before the turn id is known")
+	}
+	if got := current.composer.Value(); got != "queued while starting" {
+		t.Fatalf("composer value = %q, want draft preserved", got)
+	}
+	if current.queuedCount != 0 {
+		t.Fatalf("queuedCount = %d, want 0", current.queuedCount)
+	}
+}
+
+// TestAltEnterKeepsMultilineDraftVisible 验证 Alt+Enter 换行后两行草稿都保留。
+func TestAltEnterKeepsMultilineDraftVisible(t *testing.T) {
+	current := testModel(t)
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("line one")},
+		{Type: tea.KeyEnter, Alt: true},
+		{Type: tea.KeyRunes, Runes: []rune("line two")},
+	} {
+		updated, _ := current.Update(key)
+		current = updated.(*model)
+	}
+
+	if got := current.composer.Value(); got != "line one\nline two" {
+		t.Fatalf("composer value = %q, want two lines", got)
+	}
+	view := ansi.Strip(current.View())
+	if !strings.Contains(view, "line one") || !strings.Contains(view, "line two") {
+		t.Fatalf("multiline composer does not show both lines:\n%s", view)
+	}
+}
+
+// TestToolFileChangeRendersCompactAndDetailedDiff 验证文件改动跟随工具完成事件展示。
+func TestToolFileChangeRendersCompactAndDetailedDiff(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn-diff"
+	startedAt := time.Now()
+	call := domain.ToolCallPart{
+		CallID:    "call-diff",
+		Name:      "edit",
+		Arguments: []byte(`{"path":"main.go"}`),
+	}
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type:       domain.EventToolStarted,
+			OccurredAt: startedAt,
+			ToolCall:   &call,
+		},
+	))
+	result := domain.ToolResult{
+		Content: "Successfully replaced 2 blocks in main.go.",
+		FileChanges: []domain.FileChange{
+			{
+				Path: "main.go",
+				Kind: domain.FileChangeUpdated,
+				UnifiedDiff: strings.Join([]string{
+					"--- a/main.go",
+					"+++ b/main.go",
+					"@@ -1,4 +1,4 @@",
+					" package main",
+					`-import "old"`,
+					`+import "new"`,
+					" ",
+					" func main() {",
+					"-    old()",
+					"+    new()",
+					" }",
+				}, "\n"),
+				AddedLines:   2,
+				RemovedLines: 2,
+			},
+		},
+	}
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type:       domain.EventToolCompleted,
+			OccurredAt: startedAt.Add(450 * time.Millisecond),
+			ToolCall:   &call,
+			ToolResult: &result,
+		},
+	))
+
+	compact := plainTranscript(current)
+	if !strings.Contains(compact, "改动 main.go") {
+		t.Fatal("compact transcript does not contain edited file title")
+	}
+	if !strings.Contains(compact, "+2 -2") {
+		t.Fatal("compact transcript does not contain file line statistics")
+	}
+	if !strings.Contains(compact, `+ import "new"`) {
+		t.Fatal("compact transcript does not contain the beginning of the diff")
+	}
+	if strings.Contains(compact, "+     new()") {
+		t.Fatal("compact transcript contains the full diff")
+	}
+	if strings.Contains(compact, "@@") {
+		t.Fatal("compact transcript contains a hunk header")
+	}
+	if !strings.Contains(compact, "more diff lines") {
+		t.Fatal("compact transcript does not report hidden diff lines")
+	}
+	if strings.Contains(compact, "ctrl+t") {
+		t.Fatal("compact transcript contains the removed ctrl+t shortcut")
+	}
+	if strings.Contains(compact, "Successfully replaced") {
+		t.Fatal("compact transcript shows redundant write success text")
+	}
+}
+
+// TestLongToolOutputIsCollapsed 验证普通工具输出在 compact 视图中限制行数。
+func TestLongToolOutputIsCollapsed(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn-output"
+	call := domain.ToolCallPart{
+		CallID:    "call-output",
+		Name:      "read",
+		Arguments: []byte(`{"path":"long.txt"}`),
+	}
+	lines := []string{"line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7"}
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type:     domain.EventToolCompleted,
+			ToolCall: &call,
+			ToolResult: &domain.ToolResult{
+				Content: strings.Join(lines, "\n"),
+			},
+		},
+	))
+
+	compact := plainTranscript(current)
+	if !strings.Contains(compact, "读取 long.txt") {
+		t.Fatal("compact transcript does not contain the tool title")
+	}
+	if !strings.Contains(compact, "line 5") {
+		t.Fatal("compact transcript does not contain the preview limit")
+	}
+	if strings.Contains(compact, "line 6") {
+		t.Fatal("compact transcript contains output beyond the preview limit")
+	}
+	if !strings.Contains(compact, "… 2 more lines") {
+		t.Fatal("compact transcript does not report hidden output lines")
+	}
+	if strings.Contains(compact, "ctrl+t") {
+		t.Fatal("compact transcript contains the removed ctrl+t shortcut")
+	}
+}
+
+// TestTurnStartedActivatesQueuedUserBlocks 验证排队输入在后续轮次开始时转为普通状态。
+func TestTurnStartedActivatesQueuedUserBlocks(t *testing.T) {
+	current := testModel(t)
+	current.addUserBlock("queued task", "queued")
+	current.queuedCount = 1
+	current.handleSessionEvent(sessionEvent(
+		"turn-followup",
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnStarted,
+			OccurredAt: time.Now(),
+		},
+	))
+
+	if current.queuedCount != 0 {
+		t.Fatalf("queuedCount = %d, want 0", current.queuedCount)
+	}
+	for _, currentBlock := range current.blocks {
+		if currentBlock.kind == blockUser && currentBlock.meta != "" {
+			t.Fatalf("user block meta = %q, want empty", currentBlock.meta)
+		}
+	}
+}
+
+// TestViewAndHelpStayWithinTerminalHeight 验证帮助面板计入固定布局高度。
+func TestViewAndHelpStayWithinTerminalHeight(t *testing.T) {
+	current := testModel(t)
+	current.addNotice("Context compacted", "notice:compact")
+	current.helpVisible = true
+	current.relayout()
+
+	view := current.View()
+	if strings.TrimSpace(ansi.Strip(view)) == "" {
+		t.Fatal("View() returned an empty interface")
+	}
+	if height := strings.Count(view, "\n") + 1; height > current.height {
+		t.Fatalf("View() height = %d, terminal height = %d", height, current.height)
+	}
+	if current.viewport.Height < 1 {
+		t.Fatalf("viewport height = %d, want positive", current.viewport.Height)
+	}
+	help := ansi.Strip(current.helpView())
+	if !strings.Contains(help, "Keyboard") {
+		t.Fatalf("help panel = %q, want English interface copy", help)
+	}
+}
+
+// TestHelpShowsDebugIdentifiersAfterTurnEnds 验证帮助面板在轮次结束后仍保留调试标识。
+func TestHelpShowsDebugIdentifiersAfterTurnEnds(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn_debug"
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnStarted,
+			OccurredAt: time.Now(),
+		},
+	))
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		0,
+		domain.TurnEvent{Type: domain.EventTurnCompleted},
+	))
+	current.helpVisible = true
+	current.relayout()
+
+	help := ansi.Strip(current.helpView())
+	if !strings.Contains(help, current.sessionID) {
+		t.Fatalf("help panel = %q, want session id", help)
+	}
+	if !strings.Contains(help, turnID) {
+		t.Fatalf("help panel = %q, want last turn id", help)
+	}
+	if strings.Contains(help, "ctrl+t") {
+		t.Fatalf("help panel = %q, want removed ctrl+t shortcut omitted", help)
+	}
+}
+
+// forceTrueColor 让当前测试使用稳定的 24 位终端颜色。
+func forceTrueColor(t *testing.T) {
+	t.Helper()
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() {
+		lipgloss.SetColorProfile(profile)
+	})
+}
+
+// TestRunningStatusUsesFaintTone 验证输入框上方的运行状态使用灰色调，
+// 不再使用高亮的正文色。
+func TestRunningStatusUsesFaintTone(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.running = true
+	current.startedAt = time.Now()
+	status := current.statusView()
+	statusStyle := lastSGRBefore(status, textStatusWorking)
+	expected := lastSGRBefore(
+		current.theme.faint.Bold(true).Render(textStatusWorking),
+		textStatusWorking,
+	)
+	if statusStyle != expected {
+		t.Fatalf("running status style = %q, want faint style %q", statusStyle, expected)
+	}
+	if strings.Contains(statusStyle, "48;") {
+		t.Fatalf("running status uses a background panel: %q", statusStyle)
+	}
+}
+
+// TestMouseWheelScrollsTranscriptAndKeepsHistory 验证鼠标滚轮可以查看历史，
+// 且停留在历史位置时不会被后续输出抢回底部。
+func TestMouseWheelScrollsTranscriptAndKeepsHistory(t *testing.T) {
+	current := testModel(t)
+	current.addBlock(&block{
+		key:  "long-transcript",
+		kind: blockAssistant,
+		text: strings.Repeat("line\n", 80),
+	})
+	current.relayout()
+	current.viewport.GotoBottom()
+	before := current.viewport.YOffset
+	if before == 0 {
+		t.Fatal("test transcript does not exceed the viewport")
+	}
+
+	updated, _ := current.Update(tea.MouseMsg{
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonWheelUp,
+	})
+	current = updated.(*model)
+	scrolled := current.viewport.YOffset
+	if scrolled >= before {
+		t.Fatalf("wheel up did not move viewport: before=%d after=%d", before, scrolled)
+	}
+	if current.viewport.AtBottom() {
+		t.Fatal("viewport returned to the bottom after wheel up")
+	}
+
+	current.addBlock(&block{
+		key:  "new-output",
+		kind: blockNotice,
+		text: "new output",
+	})
+	current.relayout()
+	if current.viewport.YOffset != scrolled {
+		t.Fatalf(
+			"new output moved history position: before=%d after=%d",
+			scrolled,
+			current.viewport.YOffset,
+		)
+	}
+}
+
+// TestSessionClosedClearsRunningState 验证会话订阅断开后不再显示运行状态，
+// 并停止仍处于流式状态的正文光标。
+func TestSessionClosedClearsRunningState(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.activeTurnID = "turn-lagged"
+	current.lastTurnID = current.activeTurnID
+	current.startedAt = time.Now().Add(-7 * time.Minute)
+	current.addBlock(&block{
+		key:       "assistant:turn-lagged:1",
+		kind:      blockAssistant,
+		text:      "partial response",
+		streaming: true,
+		revision:  1,
+	})
+	current.relayout()
+
+	updated, _ := current.Update(sessionClosedMessage{})
+	next, ok := updated.(*model)
+	if !ok {
+		t.Fatalf("updated model type = %T, want *model", updated)
+	}
+	if next.running || next.starting {
+		t.Fatalf(
+			"closed session state running=%t starting=%t, want both false",
+			next.running,
+			next.starting,
+		)
+	}
+	if next.activeTurnID != "" {
+		t.Fatalf("active turn = %q after session close, want empty", next.activeTurnID)
+	}
+	if status := ansi.Strip(next.statusView()); strings.Contains(status, textStatusWorking) {
+		t.Fatalf("status view = %q after session close, want no running state", status)
+	}
+	for _, currentBlock := range next.blocks {
+		if currentBlock.streaming {
+			t.Fatalf("block %q is still streaming after session close", currentBlock.key)
+		}
+	}
+}
+
+// TestSessionEventsAreConsumedInBatch 验证界面一次可以按顺序处理多条已排队
+// 事件，避免长回复期间逐 token 重渲染导致订阅落后。
+func TestSessionEventsAreConsumedInBatch(t *testing.T) {
+	events := make(chan runtime.SessionEvent, 3)
+	events <- sessionEvent("turn-batch", 1, domain.TurnEvent{
+		Type:  domain.EventModelDelta,
+		Delta: &domain.LLMDelta{Text: "first "},
+	})
+	events <- sessionEvent("turn-batch", 1, domain.TurnEvent{
+		Type:  domain.EventModelDelta,
+		Delta: &domain.LLMDelta{Text: "second"},
+	})
+	events <- sessionEvent("turn-batch", 1, domain.TurnEvent{
+		Type:   domain.EventTurnCompleted,
+		Result: &domain.TurnResult{},
+	})
+	close(events)
+
+	message := waitForSessionEvents(events)()
+	batch, ok := message.(sessionEventMessage)
+	if !ok {
+		t.Fatalf("message type = %T, want sessionEventMessage", message)
+	}
+	if len(batch.events) != 3 {
+		t.Fatalf("batch size = %d, want 3", len(batch.events))
+	}
+
+	current := testModel(t)
+	updated, _ := current.Update(batch)
+	next, ok := updated.(*model)
+	if !ok {
+		t.Fatalf("updated model type = %T, want *model", updated)
+	}
+	transcript := plainTranscript(next)
+	if !strings.Contains(transcript, "first second") {
+		t.Fatalf("transcript = %q, want both streamed deltas", transcript)
+	}
+}
+
+// TestErrorBlockShowsDebugIdentifiers 验证错误块附带会话和轮次标识。
+func TestErrorBlockShowsDebugIdentifiers(t *testing.T) {
+	current := testModel(t)
+	turnID := "turn_error"
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		1,
+		domain.TurnEvent{
+			Type: domain.EventStepFailed,
+			Err:  errors.New("model request failed"),
+		},
+	))
+	current.relayout()
+
+	transcript := plainTranscript(current)
+	if !strings.Contains(transcript, current.sessionID) {
+		t.Fatalf("transcript = %q, want session id", transcript)
+	}
+	if !strings.Contains(transcript, turnID) {
+		t.Fatalf("transcript = %q, want failed turn id", transcript)
+	}
+}
+
+// TestFooterKeepsShortcutsAtEightyColumns 验证八十列时同时保留快捷键、
+// session 和下方的目录信息。
+func TestFooterKeepsShortcutsAtEightyColumns(t *testing.T) {
+	current := testModel(t)
+	current.width = 80
+	current.workingDirectory = "/a/very/long/working/directory/that/does/not/fit"
+	current.relayout()
+
+	footer := ansi.Strip(current.footerView())
+	lines := strings.Split(footer, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("footer lines = %d, want model and directory rows", len(lines))
+	}
+	if !strings.Contains(lines[0], "Enter 发送") {
+		t.Fatalf("footer model line = %q, want send shortcut", lines[0])
+	}
+	if strings.Contains(lines[0], "Ctrl+T") {
+		t.Fatalf("footer model line = %q, want removed Ctrl+T omitted", lines[0])
+	}
+	if !strings.Contains(lines[0], "test-model · "+current.sessionID) {
+		t.Fatalf("footer model line = %q, want session next to model", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "└─ "+current.workingDirectory) {
+		t.Fatalf("footer directory line = %q, want directory below model", lines[1])
+	}
+	for _, line := range lines {
+		if width := ansi.StringWidth(line); width > current.width {
+			t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
+		}
+	}
+}
+
+// TestComposerGroupsInputAndFooter 验证输入框与模型信息紧邻对齐，
+// 但模型信息仍位于输入框外。
+func TestComposerGroupsInputAndFooter(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.composer.SetValue("draft value")
+	current.relayout()
+
+	dock := current.composerDock()
+	frame := current.composerFrame()
+	indent, cardWidth, _ := composerLayout(current.width)
+	frameWidth := indent + cardWidth
+	if width := lipgloss.Width(dock); width != frameWidth {
+		t.Fatalf("composer dock width = %d, want %d", width, frameWidth)
+	}
+	if !strings.Contains(frame, "╭") || !strings.Contains(frame, "╰") {
+		t.Fatalf("composer frame = %q, want rounded card border", frame)
+	}
+	if strings.Contains(frame, "\x1b[48;") {
+		t.Fatalf("composer frame = %q, want no panel background", frame)
+	}
+	if strings.Contains(ansi.Strip(frame), "❯ ") ||
+		strings.Contains(ansi.Strip(frame), "› ") {
+		t.Fatalf("composer frame = %q, want no input prompt", frame)
+	}
+
+	for _, line := range strings.Split(frame, "\n")[1:] {
+		if lineWidth := ansi.StringWidth(line); lineWidth != frameWidth {
+			t.Fatalf(
+				"composer line width = %d, want %d: %q",
+				lineWidth,
+				frameWidth,
+				line,
+			)
+		}
+	}
+
+	lines := strings.Split(dock, "\n")
+	body := ansi.Strip(lines[2])
+	footer := ansi.Strip(lines[4])
+	directory := ansi.Strip(lines[5])
+	bodyPrefix := strings.Repeat(" ", indent) + "│ "
+	if !strings.HasPrefix(body, bodyPrefix) {
+		t.Fatalf("composer body = %q, want tight padding prefix %q", body, bodyPrefix)
+	}
+	footerPrefix := strings.Repeat(" ", indent+2)
+	if !strings.HasPrefix(footer, footerPrefix) {
+		t.Fatalf("composer footer = %q, want aligned caption prefix %q", footer, footerPrefix)
+	}
+	if !strings.HasPrefix(directory, footerPrefix+"└─ ") {
+		t.Fatalf(
+			"composer directory = %q, want aligned path below model",
+			directory,
+		)
+	}
+	if strings.HasPrefix(footer, bodyPrefix) {
+		t.Fatalf("composer footer = %q, want caption outside the input border", footer)
+	}
+	if !strings.Contains(footer, current.modelName) ||
+		!strings.Contains(footer, current.sessionID) {
+		t.Fatalf("composer footer = %q, want model and session info", footer)
+	}
+	if strings.Contains(footer, current.workingDirectory) {
+		t.Fatalf("composer footer = %q, want directory on its own row", footer)
+	}
+	if !strings.Contains(directory, current.workingDirectory) {
+		t.Fatalf("composer directory = %q, want working directory", directory)
+	}
+	directoryLine := strings.Repeat(" ", indent+2) +
+		current.theme.directory.Render("└─ "+current.workingDirectory)
+	if lines[5] != directoryLine {
+		t.Fatalf(
+			"composer directory = %q, want %q",
+			lines[5],
+			directoryLine,
+		)
+	}
+	if len(lines) != 6 {
+		t.Fatalf("composer dock height = %d lines, want card plus footer caption", len(lines))
+	}
+	if indent != 1 {
+		t.Fatalf("composer indent = %d, want 1", indent)
+	}
+}
+
+// TestComposerShowsOverflowMarkerAndLatestLines 验证输入超过十行时，
+// 顶部使用省略提示，底部仍显示最新内容。
+func TestComposerShowsOverflowMarkerAndLatestLines(t *testing.T) {
+	current := testModel(t)
+	values := make([]string, 0, maxComposerLines+2)
+	for index := 1; index <= maxComposerLines+2; index++ {
+		values = append(values, fmt.Sprintf("line-%02d", index))
+	}
+	current.composer.SetValue(strings.Join(values, "\n"))
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("!"),
+	})
+	current = updated.(*model)
+	rendered := ansi.Strip(current.composerFrame())
+
+	if got := current.composerHeight(); got != maxComposerLines {
+		t.Fatalf("composer height = %d, want %d", got, maxComposerLines)
+	}
+	if !strings.Contains(rendered, "...") {
+		t.Fatalf("composer frame = %q, want overflow marker", rendered)
+	}
+	if !strings.Contains(rendered, "line-12!") {
+		t.Fatalf("composer frame = %q, want latest input line", rendered)
+	}
+	if strings.Contains(rendered, "line-01") {
+		t.Fatalf("composer frame = %q, want oldest lines scrolled out", rendered)
+	}
+}
+
+// TestComposerCursorBlinksAtEndOfText 验证光标位于文末时仍使用反色空格闪烁。
+func TestComposerCursorBlinksAtEndOfText(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.composer.SetValue("hello")
+	current.composer.CursorEnd()
+	current.relayout()
+
+	current.composer.Cursor.Blink = false
+	visible := current.composerFrame()
+	if !strings.Contains(visible, "\x1b[7") {
+		t.Fatalf("composer frame = %q, want reverse cursor at text end", visible)
+	}
+	if plain := ansi.Strip(visible); !strings.Contains(plain, "hello ") {
+		t.Fatalf("composer frame = %q, want cursor after text", plain)
+	}
+
+	current.composer.Cursor.Blink = true
+	hidden := current.composerFrame()
+	if strings.Contains(hidden, "\x1b[7") {
+		t.Fatalf("composer frame = %q, want cursor hidden during blink", hidden)
+	}
+}
+
+// TestComposerOverflowCursorBlinksAtEndOfText 验证输入超过十行后，
+// 可见末行仍保留闪烁光标。
+func TestComposerOverflowCursorBlinksAtEndOfText(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	values := make([]string, 0, maxComposerLines+2)
+	for index := 1; index <= maxComposerLines+2; index++ {
+		values = append(values, fmt.Sprintf("line-%02d", index))
+	}
+	current.composer.SetValue(strings.Join(values, "\n"))
+	current.composer.CursorEnd()
+	current.relayout()
+
+	current.composer.Cursor.Blink = false
+	visible := current.composerFrame()
+	if !strings.Contains(visible, "\x1b[7") {
+		t.Fatalf("composer frame = %q, want overflow cursor", visible)
+	}
+
+	current.composer.Cursor.Blink = true
+	hidden := current.composerFrame()
+	if strings.Contains(hidden, "\x1b[7") {
+		t.Fatalf("composer frame = %q, want overflow cursor hidden", hidden)
+	}
+}
+
+// TestComposerShowsTenLinesWithoutOverflowMarker 验证十行以内完整显示，
+// 不会提前出现省略提示。
+func TestComposerShowsTenLinesWithoutOverflowMarker(t *testing.T) {
+	current := testModel(t)
+	values := make([]string, 0, maxComposerLines)
+	for index := 1; index <= maxComposerLines; index++ {
+		values = append(values, fmt.Sprintf("line-%02d", index))
+	}
+	current.composer.SetValue(strings.Join(values, "\n"))
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("!"),
+	})
+	current = updated.(*model)
+	rendered := ansi.Strip(current.composerFrame())
+
+	if strings.Contains(rendered, "...") {
+		t.Fatalf("composer frame = %q, want no overflow marker at ten lines", rendered)
+	}
+	if !strings.Contains(rendered, "line-01") ||
+		!strings.Contains(rendered, "line-10!") {
+		t.Fatalf("composer frame = %q, want all ten input lines", rendered)
+	}
+}
+
+// TestComposerHeightCountsSoftWrappedLines 验证长行按显示宽度换行后也会增加
+// 输入框高度，而不是只统计显式换行。
+func TestComposerHeightCountsSoftWrappedLines(t *testing.T) {
+	current := testModel(t)
+	width := current.composer.Width()
+	current.composer.SetValue(strings.Repeat("a", width*2+1))
+	current.relayout()
+
+	if got := current.composerHeight(); got != 3 {
+		t.Fatalf("composer height = %d, want 3 wrapped lines", got)
+	}
+}
+
+// TestFooterPrioritizesSessionIDOnNarrowTerminal 验证底部栏空间不足时不会只保留
+// 快捷键而把 session 标识整段丢掉。
+func TestFooterPrioritizesSessionIDOnNarrowTerminal(t *testing.T) {
+	current := testModel(t)
+	current.width = 70
+	current.height = 24
+	current.modelName = "very-long-model-name"
+	current.sessionID = "session_1234567890abcdef12345678"
+	current.workingDirectory = "/a/very/long/working/directory/that/does/not/fit"
+	current.relayout()
+
+	footer := ansi.Strip(current.footerView())
+	if !strings.Contains(footer, current.sessionID) {
+		t.Fatalf("footer = %q, want session id", footer)
+	}
+	if strings.Contains(footer, "Enter 发送") {
+		t.Fatalf("footer = %q, want shortcuts dropped before session id", footer)
+	}
+	for _, line := range strings.Split(footer, "\n") {
+		if width := ansi.StringWidth(line); width > current.width {
+			t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
+		}
+	}
+}
+
+// TestCtrlTIsDisabled 验证移除视图切换后 ctrl+t 不会修改输入框内容。
+func TestCtrlTIsDisabled(t *testing.T) {
+	current := testModel(t)
+	current.composer.SetValue("ab")
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	next, ok := updated.(*model)
+	if !ok {
+		t.Fatalf("updated model type = %T, want *model", updated)
+	}
+	if next.composer.Value() != "ab" {
+		t.Fatalf("composer value = %q after ctrl+t, want unchanged", next.composer.Value())
+	}
+}
+
+// TestCtrlJIsDisabled 验证移除换行绑定后 ctrl+j 不会修改输入框内容。
+func TestCtrlJIsDisabled(t *testing.T) {
+	current := testModel(t)
+	current.composer.SetValue("first")
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+	next, ok := updated.(*model)
+	if !ok {
+		t.Fatalf("updated model type = %T, want *model", updated)
+	}
+	if value := next.composer.Value(); value != "first" {
+		t.Fatalf("composer value = %q after ctrl+j, want unchanged", value)
+	}
+}
+
+// TestAltEnterInsertsNewline 验证 alt+enter 只换行，不触发发送。
+func TestAltEnterInsertsNewline(t *testing.T) {
+	current := testModel(t)
+	current.composer.SetValue("first")
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	next, ok := updated.(*model)
+	if !ok {
+		t.Fatalf("updated model type = %T, want *model", updated)
+	}
+	if value := next.composer.Value(); value != "first\n" {
+		t.Fatalf("composer value = %q after alt+enter, want newline", value)
+	}
+}
+
+// TestWelcomeAndComposerStayEnglish 验证非选中区域保留英文界面骨架。
+func TestWelcomeAndComposerStayEnglish(t *testing.T) {
+	current := testModel(t)
+
+	welcome := ansi.Strip(current.welcomeView(80))
+	if !strings.Contains(welcome, "A coding agent in your terminal") {
+		t.Fatalf("welcome = %q, want English subtitle", welcome)
+	}
+	if !strings.Contains(current.composer.Placeholder, "Ask egent to do something") {
+		t.Fatalf(
+			"composer placeholder = %q, want English prompt",
+			current.composer.Placeholder,
+		)
+	}
+}

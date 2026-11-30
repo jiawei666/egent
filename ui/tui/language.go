@@ -1,0 +1,150 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+// 欢迎页、输入区和系统通知文案，保持英文界面骨架。
+const (
+	textStarting            = "Starting egent…"
+	textWelcomeSubtitle     = "A coding agent in your terminal"
+	textWelcomeHint         = "Describe a task, then press Enter."
+	textComposerPlaceholder = "Ask egent to do something…"
+	textNewSession          = "New session"
+	textContextCompacted    = "Context compacted"
+	textCompactionFailed    = "Context compaction failed: "
+	textTurnStarting        = "turn is still starting"
+	textInterrupted         = "Interrupted"
+)
+
+// A4 运行状态文案。
+const (
+	textStatusStarting = "启动中"
+	textStatusWorking  = "运行中"
+	textStopHint       = "Esc 停止"
+)
+
+// 动态状态和折叠提示格式。
+const (
+	textStatusElapsedFormat = "（%s · Esc 停止）"
+	textQueuedStatusFormat  = "%d 条排队 · 等待下一轮"
+	textToolMoreLinesFormat = "… %d more lines"
+	textDiffMoreLinesFormat = "… %d more diff lines"
+)
+
+// A3 快捷键帮助文案，保持英文界面骨架。
+const (
+	textHelpTitle   = "Keyboard"
+	textHelpSend    = "send message"
+	textHelpNewline = "insert a newline"
+	textHelpStop    = "interrupt the running turn"
+	textHelpQueue   = "queue the draft for after the current turn"
+	textHelpScroll  = "scroll the transcript"
+	textHelpCopy    = "select interface text and copy on release"
+	textHelpQuit    = "quit"
+)
+
+// A6 底部操作提示。
+const (
+	textFooterIdle    = "Enter 发送 · ? 帮助"
+	textFooterRunning = "Enter 补充 · Tab 排队 · Esc 停止 · ? 帮助"
+)
+
+// B4 工具活动文案。
+const (
+	textToolRead            = "读取"
+	textToolReadFile        = "读取文件"
+	textToolCommand         = "执行命令"
+	textToolEdit            = "改动"
+	textToolEditFile        = "改动文件"
+	textToolWrite           = "写入"
+	textToolWriteFile       = "写入文件"
+	textToolSearch          = "搜索"
+	textToolSearchIn        = "在 %s 搜索 %s"
+	textToolSearchFile      = "搜索文件"
+	textToolFind            = "查找"
+	textToolFindFile        = "查找文件"
+	textToolList            = "列出"
+	textToolListDirectory   = "列出目录"
+	textToolSubagent        = "启动子代理"
+	textToolMessageSubagent = "通知子代理"
+	textToolFallback        = "工具"
+)
+
+// toolActivityTitle 把工具名和参数转换为中文活动标题及副标题。
+func toolActivityTitle(name string, arguments toolViewArguments) (string, string) {
+	path := strings.TrimSpace(arguments.Path)
+	switch name {
+	case "read":
+		if path == "" {
+			return textToolReadFile, ""
+		}
+		return textToolRead + " " + path, ""
+	case "bash":
+		command := oneLine(arguments.Command)
+		if command == "" {
+			return textToolCommand, ""
+		}
+		return textToolCommand, "$ " + command
+	case "edit":
+		if path == "" {
+			return textToolEditFile, ""
+		}
+		return textToolEdit + " " + path, ""
+	case "write":
+		if path == "" {
+			return textToolWriteFile, ""
+		}
+		return textToolWrite + " " + path, ""
+	case "grep":
+		pattern := quoteSummary(arguments.Pattern)
+		if pattern == "" {
+			if path != "" {
+				return textToolSearch + " " + path, ""
+			}
+			return textToolSearchFile, ""
+		}
+		if path != "" {
+			return fmt.Sprintf(textToolSearchIn, path, pattern), ""
+		}
+		return textToolSearch + " " + pattern, ""
+	case "find":
+		pattern := quoteSummary(arguments.Pattern)
+		if pattern == "" {
+			return textToolFindFile, ""
+		}
+		return textToolFind + " " + pattern, ""
+	case "ls":
+		if path == "" {
+			return textToolListDirectory, ""
+		}
+		return textToolList + " " + path, ""
+	case "subagent":
+		return textToolSubagent, ""
+	case "send_message":
+		return textToolMessageSubagent, arguments.ChildTurnID
+	default:
+		if strings.TrimSpace(name) == "" {
+			return textToolFallback, ""
+		}
+		return name, ""
+	}
+}
+
+// quoteSummary 把搜索模式压缩成适合单行展示的中文引号文本。
+func quoteSummary(value string) string {
+	value = oneLine(value)
+	if value == "" {
+		return ""
+	}
+	return "“" + value + "”"
+}
+
+// oneLine 把文本压缩成不包含换行的单行摘要。
+func oneLine(value string) string {
+	value = strings.TrimSpace(ansi.Strip(value))
+	return strings.Join(strings.Fields(value), " ")
+}

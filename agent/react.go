@@ -271,27 +271,24 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				})
 			}
 
-			response, err := modelCall(
-				ctx,
-				prepared.Request,
-				func(delta domain.LLMDelta) error {
-					if delta.Text == "" && delta.Reasoning == "" {
-						return nil
-					}
-					ok := writer.emit(domain.TurnEvent{
-						Type:      domain.EventModelDelta,
-						StepIndex: step,
-						Delta:     &delta,
-					})
-					if ok {
-						return nil
-					}
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					return context.Canceled
-				},
-			)
+			deltas := newDeltaCoalescer(func(delta domain.LLMDelta) error {
+				ok := writer.emit(domain.TurnEvent{
+					Type:      domain.EventModelDelta,
+					StepIndex: step,
+					Delta:     &delta,
+				})
+				if ok {
+					return nil
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return context.Canceled
+			})
+			response, err := modelCall(ctx, prepared.Request, deltas.add)
+			if flushErr := deltas.flush(); err == nil && flushErr != nil {
+				err = flushErr
+			}
 			if err != nil {
 				callErr := fmt.Errorf("agent: model call: %w", err)
 				writer.emit(domain.TurnEvent{

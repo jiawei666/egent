@@ -1,0 +1,853 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
+)
+
+// model 是 Bubble Tea 的终端界面状态。
+type model struct {
+	// ctx 是 TUI 和 Runtime 动作共用的生命周期上下文。
+	ctx context.Context
+	// client 是 Runtime 的最小操作集合。
+	client Client
+	// sessionID 是当前展示的会话标识。
+	sessionID string
+	// agentName 是当前会话使用的 Agent 名称。
+	agentName string
+	// sessionTitle 是会话标题。
+	sessionTitle string
+	// modelName 是状态栏展示的模型名称。
+	modelName string
+	// workingDirectory 是状态栏展示的工作目录。
+	workingDirectory string
+	// logPath 是帮助面板展示的进程日志路径。
+	logPath string
+
+	// width 是终端宽度。
+	width int
+	// height 是终端高度。
+	height int
+	// ready 表示已经收到有效的终端尺寸。
+	ready bool
+	// viewport 是 transcript 的滚动视口。
+	viewport viewport.Model
+	// transcript 是当前带 ANSI 样式的完整 transcript，用于视口渲染。
+	transcript string
+	// selection 是当前鼠标文本选择。
+	selection textSelection
+	// composer 是底部多行输入框。
+	composer textarea.Model
+	// spinner 是运行状态动画。
+	spinner spinner.Model
+	// writeClipboard 把选择文本写入系统剪贴板，测试中可以替换。
+	writeClipboard func(string) error
+
+	// theme 是界面样式集合。
+	theme theme
+	// markdown 是当前宽度的 Markdown 渲染器。
+	markdown *markdownRenderer
+	// markdownWidth 是 Markdown 渲染器对应的内容宽度。
+	markdownWidth int
+
+	// blocks 是按显示顺序保存的 transcript 块。
+	blocks []*block
+	// blockIndex 提供按 key 查找 transcript 块。
+	blockIndex map[string]*block
+	// nextBlockID 分配用户提示等块的序号。
+	nextBlockID int
+
+	// events 是会话订阅事件通道。
+	events <-chan runtime.SessionEvent
+	// subscription 是当前会话订阅。
+	subscription *runtime.SessionSubscription
+
+	// running 表示当前有轮次或工具正在执行。
+	running bool
+	// starting 表示已经提交轮次但尚未收到启动结果。
+	starting bool
+	// activeTurnID 是当前可取消或注入的轮次标识。
+	activeTurnID string
+	// lastTurnID 是界面最近看到的轮次标识，轮次结束后继续保留用于调试。
+	lastTurnID string
+	// startedAt 是当前轮次开始时间。
+	startedAt time.Time
+	// reasoningSummary 是当前步骤可供展示的推理摘要。
+	reasoningSummary string
+	// reasoningRaw 是当前步骤的原始思考，用于没有摘要时兜底展示。
+	reasoningRaw string
+
+	// helpVisible 表示是否显示快捷键帮助。
+	helpVisible bool
+	// queuedCount 是已排队但尚未开始的用户输入数量。
+	queuedCount int
+	// sessionClosed 表示会话事件订阅已经关闭。
+	sessionClosed bool
+}
+
+// newModel 创建 TUI 初始状态。
+func newModel(
+	ctx context.Context,
+	client Client,
+	session domain.Session,
+	subscription *runtime.SessionSubscription,
+	options Options,
+) *model {
+	uiTheme := newTheme()
+	input := textarea.New()
+	input.Prompt = ""
+	input.Placeholder = textComposerPlaceholder
+	input.ShowLineNumbers = false
+	input.CharLimit = 0
+	// MaxHeight 同时限制可输入行数；内容应允许超过可见高度，
+	// 因此这里保持无上限，由 relayout 控制最多十行可见区域。
+	input.MaxHeight = 0
+	input.KeyMap.InsertNewline = key.NewBinding(
+		key.WithKeys("alt+enter"),
+	)
+	// textarea 默认把 ctrl+t 绑定为交换字符；移除视图切换后一并禁用该动作。
+	input.KeyMap.TransposeCharacterBackward = key.NewBinding()
+	input.FocusedStyle.Base = uiTheme.text
+	input.FocusedStyle.Text = uiTheme.text
+	input.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	input.FocusedStyle.Placeholder = uiTheme.faint
+	input.BlurredStyle = input.FocusedStyle
+	input.SetWidth(80)
+	input.SetHeight(1)
+
+	title := options.SessionTitle
+	if title == "" {
+		title = textNewSession
+	}
+	uiModel := &model{
+		ctx:              ctx,
+		client:           client,
+		sessionID:        session.ID,
+		agentName:        options.AgentName,
+		sessionTitle:     title,
+		modelName:        options.ModelName,
+		workingDirectory: options.WorkingDirectory,
+		logPath:          options.LogPath,
+		viewport:         viewport.New(80, 20),
+		composer:         input,
+		spinner:          spinner.New(spinner.WithSpinner(spinner.Dot)),
+		theme:            uiTheme,
+		blockIndex:       make(map[string]*block),
+		events:           subscription.Events(),
+		subscription:     subscription,
+		writeClipboard:   clipboard.WriteAll,
+	}
+	uiModel.spinner.Style = uiTheme.faint
+	uiModel.markdown = newMarkdownRenderer(78, uiTheme)
+	uiModel.markdownWidth = 78
+	return uiModel
+}
+
+// Init 启动输入框、spinner 和会话事件监听。
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(
+		m.composer.Focus(),
+		waitForSessionEvents(m.events),
+	)
+}
+
+// Update 处理终端输入、窗口变化和 Runtime 事件。
+func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	switch message := message.(type) {
+	case tea.WindowSizeMsg:
+		m.width = message.Width
+		m.height = message.Height
+		m.ready = true
+		m.relayout()
+		return m, nil
+
+	case tea.KeyMsg:
+		if command, handled := m.handleKey(message); handled {
+			m.relayout()
+			return m, command
+		}
+
+	case tea.MouseMsg:
+		return m, m.handleMouse(message)
+
+	case sessionEventMessage:
+		for _, event := range message.events {
+			m.handleSessionEvent(event)
+		}
+		m.relayout()
+		return m, waitForSessionEvents(m.events)
+
+	case sessionClosedMessage:
+		m.handleSessionClosed()
+		m.relayout()
+		return m, nil
+
+	case turnStartedMessage:
+		m.handleTurnStarted(message)
+		m.relayout()
+		if m.running {
+			return m, m.spinner.Tick
+		}
+		return m, nil
+
+	case actionDoneMessage:
+		m.handleActionDone(message)
+		m.relayout()
+		return m, nil
+
+	case spinner.TickMsg:
+		var command tea.Cmd
+		m.spinner, command = m.spinner.Update(message)
+		m.relayout()
+		if m.running {
+			return m, command
+		}
+		return m, nil
+	}
+
+	var command tea.Cmd
+	// textarea 在 Update 内按当前视口高度滚动光标。先把内部视口扩到最大，
+	// 等内容变化后再按实际行数收缩，避免新增第二行时把第一行滚出视口。
+	m.composer.SetHeight(maxComposerLines)
+	m.composer, command = m.composer.Update(message)
+	m.relayout()
+	return m, command
+}
+
+// handleKey 处理 TUI 级快捷键；未处理的按键交给 composer。
+func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
+	switch message.String() {
+	case "ctrl+c":
+		return tea.Quit, true
+
+	case "?":
+		if strings.TrimSpace(m.composer.Value()) == "" {
+			m.helpVisible = !m.helpVisible
+			return nil, true
+		}
+
+	case "esc":
+		if m.helpVisible {
+			m.helpVisible = false
+			return nil, true
+		}
+		if m.running {
+			return m.cancelTurnCommand(), true
+		}
+		return nil, true
+
+	case "enter":
+		if m.helpVisible {
+			m.helpVisible = false
+			return nil, true
+		}
+		return m.submit(), true
+
+	case "tab":
+		if m.running && strings.TrimSpace(m.composer.Value()) != "" {
+			return m.queueMessage(), true
+		}
+		return nil, true
+
+	case "pgup":
+		m.viewport.PageUp()
+		return nil, true
+	case "pgdown":
+		m.viewport.PageDown()
+		return nil, true
+	case "ctrl+u":
+		if strings.TrimSpace(m.composer.Value()) == "" {
+			m.viewport.HalfPageUp()
+			return nil, true
+		}
+	case "ctrl+d":
+		if strings.TrimSpace(m.composer.Value()) == "" {
+			m.viewport.HalfPageDown()
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+// submit 发送新轮次或向运行中的轮次注入输入。
+func (m *model) submit() tea.Cmd {
+	text := strings.TrimRight(m.composer.Value(), "\r\n")
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	if m.starting {
+		m.addNotice(textTurnStarting, "turn-starting")
+		return nil
+	}
+
+	m.composer.Reset()
+	if m.running {
+		m.addUserBlock(text, "steer")
+		return m.interjectCommand(text, domain.InboxNextStep, actionInterject)
+	}
+
+	m.running = true
+	m.starting = true
+	m.startedAt = time.Now()
+	m.resetReasoning()
+	m.addUserBlock(text, "")
+	m.viewport.GotoBottom()
+	return tea.Batch(
+		m.startTurnCommand(text),
+		m.spinner.Tick,
+	)
+}
+
+// queueMessage 把当前草稿排到运行中轮次之后。
+func (m *model) queueMessage() tea.Cmd {
+	text := strings.TrimRight(m.composer.Value(), "\r\n")
+	if strings.TrimSpace(text) == "" || !m.running {
+		return nil
+	}
+	if m.starting {
+		m.addNotice(textTurnStarting, "turn-starting")
+		return nil
+	}
+	m.composer.Reset()
+	m.queuedCount++
+	m.addUserBlock(text, "queued")
+	m.viewport.GotoBottom()
+	return m.interjectCommand(text, domain.InboxNextTurn, actionQueue)
+}
+
+// cancelTurnCommand 异步取消当前轮次。
+func (m *model) cancelTurnCommand() tea.Cmd {
+	if m.activeTurnID == "" {
+		m.addNotice(textTurnStarting, "turn-starting")
+		return nil
+	}
+	turnID := m.activeTurnID
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		return actionDoneMessage{
+			kind:   actionCancel,
+			turnID: turnID,
+			err:    client.CancelTurn(ctx, turnID),
+		}
+	}
+}
+
+// handleSessionEvent 将 Runtime 轮次事件应用到 transcript。
+func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
+	event := sessionEvent.Event
+	turnID := sessionEvent.Info.TurnID
+	if event.TurnID != "" {
+		turnID = event.TurnID
+	}
+	if turnID != "" {
+		m.lastTurnID = turnID
+	}
+	stepIndex := event.StepIndex
+
+	switch event.Type {
+	case domain.EventTurnStarted:
+		m.running = true
+		m.starting = false
+		m.activeTurnID = turnID
+		m.startedAt = event.OccurredAt
+		m.resetReasoning()
+		if m.startedAt.IsZero() {
+			m.startedAt = time.Now()
+		}
+		m.activateQueuedBlocks()
+
+	case domain.EventStepStarted:
+		if !m.running {
+			m.running = true
+			m.starting = false
+		}
+		m.resetReasoning()
+
+	case domain.EventModelDelta:
+		if event.Delta == nil {
+			return
+		}
+		if event.Delta.ReasoningSummary != "" {
+			m.reasoningSummary += event.Delta.ReasoningSummary
+		}
+		if event.Delta.Reasoning != "" {
+			m.reasoningRaw += event.Delta.Reasoning
+		}
+		if event.Delta.Text != "" {
+			m.appendTextBlock(
+				fmt.Sprintf("assistant:%s:%d", turnID, stepIndex),
+				blockAssistant,
+				turnID,
+				stepIndex,
+				event.Delta.Text,
+			)
+		}
+
+	case domain.EventModelCompleted:
+		if event.Message == nil {
+			return
+		}
+		m.completeAssistantMessage(turnID, *event.Message, false)
+
+	case domain.EventToolStarted:
+		if event.ToolCall == nil {
+			return
+		}
+		call := *event.ToolCall
+		toolBlock := m.ensureToolBlock(turnID, call)
+		toolBlock.running = true
+		toolBlock.startedAt = event.OccurredAt
+		if toolBlock.startedAt.IsZero() {
+			toolBlock.startedAt = time.Now()
+		}
+		toolBlock.revision++
+
+	case domain.EventToolCompleted:
+		if event.ToolCall == nil || event.ToolResult == nil {
+			return
+		}
+		call := *event.ToolCall
+		result := *event.ToolResult
+		result.FileChanges = append([]domain.FileChange(nil), result.FileChanges...)
+		toolBlock := m.ensureToolBlock(turnID, call)
+		toolBlock.running = false
+		toolBlock.finishedAt = event.OccurredAt
+		if toolBlock.finishedAt.IsZero() {
+			toolBlock.finishedAt = time.Now()
+		}
+		toolBlock.toolResult = &result
+		toolBlock.revision++
+
+	case domain.EventContextCompacted:
+		m.addNotice(textContextCompacted, fmt.Sprintf(
+			"compaction:%s:%d",
+			turnID,
+			event.Sequence,
+		))
+
+	case domain.EventContextCompactionFailed:
+		if event.Err != nil {
+			m.addNotice(textCompactionFailed+event.Err.Error(), fmt.Sprintf(
+				"compaction-failed:%s:%d",
+				turnID,
+				event.Sequence,
+			))
+		}
+
+	case domain.EventStepCompleted:
+		m.finishStepBlocks(turnID, stepIndex)
+
+	case domain.EventStepFailed:
+		if event.Err != nil {
+			m.addError(event.Err, "error:turn:"+turnID, turnID)
+		}
+
+	case domain.EventTurnCompleted:
+		m.finishTurn(turnID)
+		if event.Result != nil {
+			m.completeAssistantMessage(turnID, event.Result.Message, true)
+		}
+
+	case domain.EventTurnFailed:
+		m.finishTurn(turnID)
+		m.abandonQueuedBlocks("not sent")
+		if event.Err != nil {
+			m.addError(event.Err, "error:turn:"+turnID, turnID)
+		} else {
+			m.addError(
+				fmt.Errorf("turn %s failed", turnID),
+				"error:turn:"+turnID,
+				turnID,
+			)
+		}
+	}
+}
+
+// resetReasoning 清空当前步骤的推理摘要和原始思考。
+func (m *model) resetReasoning() {
+	m.reasoningSummary = ""
+	m.reasoningRaw = ""
+}
+
+// completeAssistantMessage 用完整模型消息校准已流式展示的正文。
+func (m *model) completeAssistantMessage(
+	turnID string,
+	message domain.Message,
+	final bool,
+) {
+	text := messageText(message)
+	if text == "" {
+		return
+	}
+	key := fmt.Sprintf("assistant:%s:%d", turnID, message.StepSeq)
+	if existing := m.findBlock(key); existing != nil {
+		existing.text = text
+		existing.streaming = false
+		existing.final = existing.final || final
+		existing.revision++
+		return
+	}
+	for index := len(m.blocks) - 1; index >= 0; index-- {
+		existing := m.blocks[index]
+		if existing.kind == blockAssistant && existing.turnID == turnID {
+			existing.text = text
+			existing.streaming = false
+			existing.final = existing.final || final
+			existing.revision++
+			return
+		}
+	}
+	m.addBlock(&block{
+		key:       key,
+		kind:      blockAssistant,
+		text:      text,
+		turnID:    turnID,
+		stepIndex: message.StepSeq,
+		final:     final,
+		revision:  1,
+	})
+}
+
+// finishStepBlocks 结束某一步骤仍在流式的块。
+func (m *model) finishStepBlocks(turnID string, stepIndex int) {
+	for _, current := range m.blocks {
+		if current.turnID == turnID && current.stepIndex == stepIndex && current.streaming {
+			current.streaming = false
+			current.revision++
+		}
+	}
+}
+
+// finishTurn 清理轮次级的运行状态。
+func (m *model) finishTurn(turnID string) {
+	for _, current := range m.blocks {
+		if current.turnID == turnID && current.streaming {
+			current.streaming = false
+			current.revision++
+		}
+	}
+	if m.activeTurnID == turnID || m.activeTurnID == "" {
+		m.running = false
+		m.starting = false
+		m.activeTurnID = ""
+		m.resetReasoning()
+	}
+}
+
+// handleSessionClosed 记录订阅关闭原因。
+func (m *model) handleSessionClosed() {
+	m.sessionClosed = true
+	m.events = nil
+	if m.subscription != nil && m.subscription.Err() != nil {
+		slog.Error(
+			"tui session subscription closed",
+			"session_id", m.sessionID,
+			"error", m.subscription.Err(),
+		)
+		m.addError(m.subscription.Err(), "error:subscription", "")
+	}
+	for _, current := range m.blocks {
+		if current.streaming {
+			current.streaming = false
+			current.revision++
+		}
+	}
+	m.running = false
+	m.starting = false
+	m.activeTurnID = ""
+	m.resetReasoning()
+	m.startedAt = time.Time{}
+	m.abandonQueuedBlocks("not sent")
+}
+
+// handleTurnStarted 处理异步启动轮次的结果。
+func (m *model) handleTurnStarted(message turnStartedMessage) {
+	if message.err != nil {
+		slog.Error(
+			"tui start turn failed",
+			"session_id", m.sessionID,
+			"agent", m.agentName,
+			"error", message.err,
+		)
+		m.starting = false
+		m.running = false
+		m.resetReasoning()
+		m.addError(message.err, "error:start-turn", m.debugTurnID())
+		return
+	}
+	m.starting = false
+	m.running = true
+	if message.handle != nil {
+		m.activeTurnID = message.handle.Info().TurnID
+		m.lastTurnID = message.handle.Info().TurnID
+	}
+}
+
+// handleActionDone 处理注入、排队或取消动作的结果。
+func (m *model) handleActionDone(message actionDoneMessage) {
+	if message.err != nil {
+		slog.Error(
+			"tui turn action failed",
+			"session_id", m.sessionID,
+			"turn_id", message.turnID,
+			"action", message.kind,
+			"error", message.err,
+		)
+		if message.kind == actionQueue && m.queuedCount > 0 {
+			m.queuedCount--
+			m.markLastQueuedBlock("queue failed")
+		}
+		m.addError(message.err, fmt.Sprintf(
+			"error:action:%s:%d",
+			message.turnID,
+			time.Now().UnixNano(),
+		), message.turnID)
+		return
+	}
+	if message.kind == actionCancel {
+		m.running = false
+		m.starting = false
+		m.activeTurnID = ""
+		m.resetReasoning()
+		m.abandonQueuedBlocks("not sent")
+		m.addNotice(textInterrupted, "notice:cancel:"+message.turnID)
+	}
+}
+
+// activateQueuedBlocks 把已经进入新轮次的排队消息改回普通输入状态。
+func (m *model) activateQueuedBlocks() {
+	for index := len(m.blocks) - 1; index >= 0; index-- {
+		current := m.blocks[index]
+		if current.kind == blockUser && current.meta == "queued" {
+			current.meta = ""
+			current.revision++
+		}
+	}
+	m.queuedCount = 0
+}
+
+// abandonQueuedBlocks 标记未有机会执行的排队输入并清理计数。
+func (m *model) abandonQueuedBlocks(reason string) {
+	for index := len(m.blocks) - 1; index >= 0; index-- {
+		current := m.blocks[index]
+		if current.kind == blockUser && current.meta == "queued" {
+			current.meta = reason
+			current.revision++
+		}
+	}
+	m.queuedCount = 0
+}
+
+// markLastQueuedBlock 标记最近一条排队输入的动作结果。
+func (m *model) markLastQueuedBlock(reason string) {
+	for index := len(m.blocks) - 1; index >= 0; index-- {
+		current := m.blocks[index]
+		if current.kind == blockUser && current.meta == "queued" {
+			current.meta = reason
+			current.revision++
+			return
+		}
+	}
+}
+
+// addUserBlock 添加用户输入块。
+func (m *model) addUserBlock(text string, meta string) {
+	m.nextBlockID++
+	m.addBlock(&block{
+		key:      fmt.Sprintf("user:%d", m.nextBlockID),
+		kind:     blockUser,
+		text:     text,
+		meta:     meta,
+		revision: 1,
+	})
+}
+
+// addNotice 添加不会打断正文的系统提示。
+func (m *model) addNotice(text string, key string) {
+	if existing := m.findBlock(key); existing != nil {
+		existing.text = text
+		existing.revision++
+		return
+	}
+	m.addBlock(&block{
+		key:      key,
+		kind:     blockNotice,
+		text:     text,
+		revision: 1,
+	})
+}
+
+// addError 添加错误块，并记录错误所属轮次。
+func (m *model) addError(err error, key string, turnID string) {
+	if err == nil {
+		return
+	}
+	text := err.Error()
+	if existing := m.findBlock(key); existing != nil {
+		existing.text = text
+		if turnID != "" {
+			existing.turnID = turnID
+		}
+		existing.revision++
+		return
+	}
+	m.addBlock(&block{
+		key:      key,
+		kind:     blockError,
+		text:     text,
+		turnID:   turnID,
+		revision: 1,
+	})
+}
+
+// debugTurnID 返回帮助面板和启动失败错误展示的最近轮次标识。
+func (m *model) debugTurnID() string {
+	if m.activeTurnID != "" {
+		return m.activeTurnID
+	}
+	return m.lastTurnID
+}
+
+// appendTextBlock 查找或创建流式文本块并追加内容。
+func (m *model) appendTextBlock(
+	key string,
+	kind blockKind,
+	turnID string,
+	stepIndex int,
+	value string,
+) *block {
+	current := m.findBlock(key)
+	if current == nil {
+		current = &block{
+			key:       key,
+			kind:      kind,
+			turnID:    turnID,
+			stepIndex: stepIndex,
+		}
+		m.addBlock(current)
+	}
+	current.text += value
+	current.streaming = true
+	current.revision++
+	return current
+}
+
+// ensureToolBlock 查找或创建一次工具活动块。
+func (m *model) ensureToolBlock(
+	turnID string,
+	call domain.ToolCallPart,
+) *block {
+	key := fmt.Sprintf("tool:%s:%s", turnID, call.CallID)
+	current := m.findBlock(key)
+	if current == nil {
+		current = &block{
+			key:           key,
+			kind:          blockTool,
+			turnID:        turnID,
+			toolName:      call.Name,
+			toolArguments: append(json.RawMessage(nil), call.Arguments...),
+			running:       true,
+		}
+		m.addBlock(current)
+	} else {
+		current.toolName = call.Name
+		current.toolArguments = append(json.RawMessage(nil), call.Arguments...)
+	}
+	return current
+}
+
+// findBlock 按 key 查找 transcript 块。
+func (m *model) findBlock(key string) *block {
+	if m.blockIndex == nil {
+		return nil
+	}
+	return m.blockIndex[key]
+}
+
+// addBlock 追加 transcript 块并建立索引。
+func (m *model) addBlock(value *block) {
+	m.blocks = append(m.blocks, value)
+	if m.blockIndex == nil {
+		m.blockIndex = make(map[string]*block)
+	}
+	m.blockIndex[value.key] = value
+}
+
+// invalidateBlocks 清空所有 transcript 渲染缓存。
+func (m *model) invalidateBlocks() {
+	for _, current := range m.blocks {
+		current.cached = ""
+		current.cachedRevision = 0
+		current.cachedWidth = 0
+	}
+}
+
+// relayout 根据终端尺寸更新视口和 composer。
+func (m *model) relayout() {
+	if m.width <= 0 || m.height <= 0 {
+		return
+	}
+	_, _, composerWidth := composerLayout(m.width)
+	m.composer.SetWidth(composerWidth)
+	m.composer.SetHeight(m.composerHeight())
+
+	contentWidth := max(20, m.width-2)
+	markdownWidth := max(20, contentWidth-2)
+	if m.markdownWidth != markdownWidth {
+		m.markdown = newMarkdownRenderer(markdownWidth, m.theme)
+		m.markdownWidth = markdownWidth
+		m.invalidateBlocks()
+	}
+
+	chromeHeight := lipgloss.Height(m.composerDock())
+	if status := m.statusView(); status != "" {
+		chromeHeight += lipgloss.Height(status)
+	}
+	if help := m.helpView(); help != "" {
+		chromeHeight += lipgloss.Height(help)
+	}
+	m.viewport.Width = m.width
+	m.viewport.Height = max(1, m.height-chromeHeight)
+	m.refreshViewport()
+}
+
+// refreshViewport 更新 transcript，并在原本位于底部时继续跟随。
+func (m *model) refreshViewport() {
+	atBottom := m.viewport.AtBottom()
+	m.transcript = m.transcriptView()
+	m.viewport.SetContent(m.transcript)
+	if atBottom || m.viewport.TotalLineCount() == 0 {
+		m.viewport.GotoBottom()
+	}
+}
+
+// messageText 拼接一条消息中的文本分段。
+func messageText(message domain.Message) string {
+	var builder strings.Builder
+	for _, part := range message.Parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			builder.WriteString(value.Text)
+		case *domain.TextPart:
+			if value != nil {
+				builder.WriteString(value.Text)
+			}
+		}
+	}
+	return builder.String()
+}

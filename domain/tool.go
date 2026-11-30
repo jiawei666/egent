@@ -37,6 +37,34 @@ type ToolResult struct {
 	Content string `json:"content"`
 	// IsError 表示工具执行是否失败。
 	IsError bool `json:"is_error,omitempty"`
+	// FileChanges 是本次工具执行产生的文件改动，仅用于观察和渲染。
+	FileChanges []FileChange `json:"file_changes,omitempty"`
+}
+
+// FileChangeKind 标识文件改动的种类。
+type FileChangeKind string
+
+const (
+	// FileChangeAdded 表示新建文件。
+	FileChangeAdded FileChangeKind = "added"
+	// FileChangeUpdated 表示修改已有文件。
+	FileChangeUpdated FileChangeKind = "updated"
+	// FileChangeDeleted 表示删除文件。
+	FileChangeDeleted FileChangeKind = "deleted"
+)
+
+// FileChange 描述一次工具调用对单个文件产生的结构化改动。
+type FileChange struct {
+	// Path 是面向调用方的文件路径。
+	Path string `json:"path"`
+	// Kind 是文件改动种类。
+	Kind FileChangeKind `json:"kind"`
+	// UnifiedDiff 是供观察层展示的统一 diff；无内容变化时为空。
+	UnifiedDiff string `json:"unified_diff,omitempty"`
+	// AddedLines 是新增行数。
+	AddedLines int `json:"added_lines,omitempty"`
+	// RemovedLines 是删除行数。
+	RemovedLines int `json:"removed_lines,omitempty"`
 }
 
 // Tool 由具体工具适配器实现。
