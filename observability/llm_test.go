@@ -16,6 +16,7 @@ import (
 // TestWrapLLMTracesAuxiliaryGeneration 验证摘要器等旁路模型调用能生成
 // generation span，并继承当前 Step 的父子关系。
 func TestWrapLLMTracesAuxiliaryGeneration(t *testing.T) {
+	const spanName = "generation compaction"
 	exporter := tracetest.NewInMemoryExporter()
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithSyncer(exporter),
@@ -49,7 +50,7 @@ func TestWrapLLMTracesAuxiliaryGeneration(t *testing.T) {
 		stepIndex: 1,
 	})
 
-	model := provider.WrapLLM(auxiliaryLLM{})
+	model := provider.WrapLLM(auxiliaryLLM{}, spanName)
 	response, err := model.Generate(ctx, domain.LLMRequest{
 		Model:              "summary-model",
 		InitialInstruction: "summarize history",
@@ -70,14 +71,14 @@ func TestWrapLLMTracesAuxiliaryGeneration(t *testing.T) {
 	parentSpan.End()
 
 	spans := exporter.GetSpans()
-	generation := requireSpan(t, spans, "generation llm", "1")
+	generation := requireSpan(t, spans, spanName, "1")
 	requireParent(t, &tracetest.SpanStub{
 		Name:        "context preparation",
 		SpanContext: parentSpan.SpanContext(),
 	}, generation)
 	generationCount := 0
 	for _, span := range spans {
-		if span.Name == "generation llm" {
+		if span.Name == spanName {
 			generationCount++
 		}
 	}

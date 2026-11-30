@@ -12,7 +12,6 @@ func TestLoadLLMBuiltinContextWindow(t *testing.T) {
 	t.Setenv("EGENT_LLM_CONTEXT_WINDOW", "64000")
 	t.Setenv("EGENT_LLM_MAX_TOKENS", "4096")
 	t.Setenv("EGENT_LLM_API_KEY", "test-key")
-	t.Setenv("EGENT_LLM_REASONING_SUMMARY", "")
 
 	loaded, err := Load()
 	if err != nil {
@@ -50,7 +49,6 @@ func TestLoadLLMUnifiedConnection(t *testing.T) {
 			t.Setenv("EGENT_LLM_MODEL", "test-model")
 			t.Setenv("EGENT_LLM_API_KEY", "unified-key")
 			t.Setenv("EGENT_LLM_BASE_URL", "https://llm.example.com/v1")
-			t.Setenv("EGENT_LLM_REASONING_SUMMARY", "")
 
 			loaded, err := Load()
 			if err != nil {
@@ -78,7 +76,6 @@ func TestLoadLLMRequiresUnifiedAPIKey(t *testing.T) {
 	t.Setenv("EGENT_LLM_MODEL", "test-model")
 	t.Setenv("EGENT_LLM_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "legacy-key")
-	t.Setenv("EGENT_LLM_REASONING_SUMMARY", "")
 
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() error = nil, want missing EGENT_LLM_API_KEY error")
@@ -268,45 +265,26 @@ func TestResolveContextWindow(t *testing.T) {
 	}
 }
 
-// TestLoadLLMReasoningSummary 验证推理摘要默认开启并支持显式关闭。
-func TestLoadLLMReasoningSummary(t *testing.T) {
+// TestLoadLLMFixedReasoningSummary 验证推理摘要固定为 auto，仅由配置层提供，
+// 不再读取 EGENT_LLM_REASONING_SUMMARY 环境变量。
+func TestLoadLLMFixedReasoningSummary(t *testing.T) {
 	clearContextEnvironment(t)
 	clearObservabilityEnvironment(t)
 	t.Setenv("EGENT_TIMEZONE", "UTC")
 	t.Setenv("EGENT_LLM_PROVIDER", "openai")
 	t.Setenv("EGENT_LLM_MODEL", "test-model")
 	t.Setenv("EGENT_LLM_API_KEY", "test-key")
-	t.Setenv("EGENT_LLM_REASONING_SUMMARY", "")
+	t.Setenv("EGENT_LLM_REASONING_SUMMARY", "off")
 
 	loaded, err := Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if loaded.LLM.ReasoningSummary != "auto" {
-		t.Fatalf("ReasoningSummary = %q, want auto", loaded.LLM.ReasoningSummary)
-	}
-
-	t.Setenv("EGENT_LLM_REASONING_SUMMARY", "off")
-	loaded, err = Load()
-	if err != nil {
-		t.Fatalf("Load() off error = %v", err)
-	}
-	if loaded.LLM.ReasoningSummary != "off" {
-		t.Fatalf("ReasoningSummary = %q, want off", loaded.LLM.ReasoningSummary)
-	}
-}
-
-// TestLoadLLMReasoningSummaryRejectsUnknownValue 验证未知摘要级别会被拒绝。
-func TestLoadLLMReasoningSummaryRejectsUnknownValue(t *testing.T) {
-	clearContextEnvironment(t)
-	clearObservabilityEnvironment(t)
-	t.Setenv("EGENT_TIMEZONE", "UTC")
-	t.Setenv("EGENT_LLM_PROVIDER", "openai")
-	t.Setenv("EGENT_LLM_MODEL", "test-model")
-	t.Setenv("EGENT_LLM_API_KEY", "test-key")
-	t.Setenv("EGENT_LLM_REASONING_SUMMARY", "raw")
-
-	if _, err := Load(); err == nil {
-		t.Fatal("Load() error = nil, want invalid reasoning summary error")
+	if loaded.LLM.ReasoningSummary != DefaultReasoningSummary {
+		t.Fatalf(
+			"ReasoningSummary = %q, want %q",
+			loaded.LLM.ReasoningSummary,
+			DefaultReasoningSummary,
+		)
 	}
 }

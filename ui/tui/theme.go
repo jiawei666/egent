@@ -30,6 +30,39 @@ const (
 	colorMustard = "#F5EF34"
 )
 
+const (
+	// Markdown 语法色采用 Dracula 官方深色色板与 Alucard 官方浅色色板，
+	// 色值来源：https://draculatheme.com/spec。
+	// draculaPink 是 Dracula 深色色板的粉色。
+	draculaPink = "#FF79C6"
+	// draculaPurple 是 Dracula 深色色板的紫色。
+	draculaPurple = "#BD93F9"
+	// draculaCyan 是 Dracula 深色色板的青色。
+	draculaCyan = "#8BE9FD"
+	// draculaGreen 是 Dracula 深色色板的绿色。
+	draculaGreen = "#50FA7B"
+	// draculaOrange 是 Dracula 深色色板的橙色。
+	draculaOrange = "#FFB86C"
+	// draculaYellow 是 Dracula 深色色板的黄色。
+	draculaYellow = "#F1FA8C"
+	// draculaBackground 是 Dracula 深色主题的背景色。
+	draculaBackground = "#282A36"
+	// alucardPink 是 Alucard 浅色色板的粉色。
+	alucardPink = "#A3144D"
+	// alucardPurple 是 Alucard 浅色色板的紫色。
+	alucardPurple = "#644AC9"
+	// alucardCyan 是 Alucard 浅色色板的青色。
+	alucardCyan = "#036A96"
+	// alucardGreen 是 Alucard 浅色色板的绿色。
+	alucardGreen = "#14710A"
+	// alucardOrange 是 Alucard 浅色色板的橙色。
+	alucardOrange = "#A34D14"
+	// alucardYellow 是 Alucard 浅色色板的黄色。
+	alucardYellow = "#846E15"
+	// alucardBackground 是 Alucard 浅色主题的背景色。
+	alucardBackground = "#FFFBEB"
+)
+
 // palette 保存当前背景模式下的语义颜色。
 type palette struct {
 	// primary 是品牌主色。
@@ -62,19 +95,19 @@ type palette struct {
 	diffContextSurface string
 	// codeSurface 是行内代码和代码块的背景色。
 	codeSurface string
-	// markdownHeading1 是 Markdown 一级标题的低饱和色。
+	// markdownHeading1 是 Markdown 一级标题颜色。
 	markdownHeading1 string
-	// markdownHeading2 是 Markdown 二级标题的低饱和色。
+	// markdownHeading2 是 Markdown 二级标题颜色。
 	markdownHeading2 string
-	// markdownHeading3 是 Markdown 三级标题的低饱和色。
+	// markdownHeading3 是 Markdown 三级标题颜色。
 	markdownHeading3 string
-	// markdownStrong 是 Markdown 粗体的低饱和色。
+	// markdownStrong 是 Markdown 粗体颜色。
 	markdownStrong string
-	// markdownCode 是 Markdown 行内代码的低饱和色。
+	// markdownCode 是 Markdown 行内代码颜色。
 	markdownCode string
-	// markdownLink 是 Markdown 链接文字的低饱和色。
+	// markdownLink 是 Markdown 链接文字颜色。
 	markdownLink string
-	// markdownQuote 是 Markdown 引用的低饱和色。
+	// markdownQuote 是 Markdown 引用颜色。
 	markdownQuote string
 }
 
@@ -93,17 +126,17 @@ func currentPalette() palette {
 			warning:            colorMustard,
 			border:             "#3A3943",
 			composerBorder:     "#4A4658",
-			diffAddSurface:     "#173B2C",
-			diffRemoveSurface:  "#3C2025",
-			diffContextSurface: "#25262D",
-			codeSurface:        "#17161D",
-			markdownHeading1:   "#B7C4D6",
-			markdownHeading2:   "#A9BCCB",
-			markdownHeading3:   "#B8C1B6",
-			markdownStrong:     "#D2C4A8",
-			markdownCode:       "#A7C8BE",
-			markdownLink:       "#A5BCD3",
-			markdownQuote:      "#A9C0AE",
+			diffAddSurface:     "#2A6041",
+			diffRemoveSurface:  "#6E2D3B",
+			diffContextSurface: "#2C2B31",
+			codeSurface:        draculaBackground,
+			markdownHeading1:   draculaPink,
+			markdownHeading2:   draculaPurple,
+			markdownHeading3:   draculaCyan,
+			markdownStrong:     draculaOrange,
+			markdownCode:       draculaGreen,
+			markdownLink:       draculaCyan,
+			markdownQuote:      draculaYellow,
 		}
 	}
 	return palette{
@@ -118,17 +151,17 @@ func currentPalette() palette {
 		warning:            "#8A6500",
 		border:             "#D5D2DC",
 		composerBorder:     "#D6D1DF",
-		diffAddSurface:     "#E9F7EF",
-		diffRemoveSurface:  "#FCEAEC",
-		diffContextSurface: "#F5F4F7",
-		codeSurface:        "#F1EFF6",
-		markdownHeading1:   "#52627A",
-		markdownHeading2:   "#596B70",
-		markdownHeading3:   "#5E6653",
-		markdownStrong:     "#6B5A3E",
-		markdownCode:       "#34645A",
-		markdownLink:       "#44627B",
-		markdownQuote:      "#41634E",
+		diffAddSurface:     "#CDEEDB",
+		diffRemoveSurface:  "#F7D1D7",
+		diffContextSurface: "#F2F1F4",
+		codeSurface:        alucardBackground,
+		markdownHeading1:   alucardPink,
+		markdownHeading2:   alucardPurple,
+		markdownHeading3:   alucardCyan,
+		markdownStrong:     alucardOrange,
+		markdownCode:       alucardGreen,
+		markdownLink:       alucardCyan,
+		markdownQuote:      alucardYellow,
 	}
 }
 
@@ -233,8 +266,9 @@ func newTheme() theme {
 
 // markdownStyle 生成与当前色板一致的 Glamour Markdown 样式。
 func (t theme) markdownStyle() ansi.StyleConfig {
+	dark := lipgloss.HasDarkBackground()
 	config := styles.DarkStyleConfig
-	if !lipgloss.HasDarkBackground() {
+	if !dark {
 		config = styles.LightStyleConfig
 	}
 	config.Document.Color = colorPointer(t.colors.text)
@@ -284,7 +318,11 @@ func (t theme) markdownStyle() ansi.StyleConfig {
 	config.Emph.Italic = boolPointer(true)
 	config.Strikethrough.Color = colorPointer(t.colors.faint)
 	config.Strikethrough.CrossedOut = boolPointer(true)
-	config.CodeBlock.Theme = "charm"
+	// 深色代码块沿用 Dracula 语法高亮，浅色代码块使用高对比度的 GitHub 配置。
+	config.CodeBlock.Theme = "github"
+	if dark {
+		config.CodeBlock.Theme = "dracula"
+	}
 	config.CodeBlock.BackgroundColor = colorPointer(t.colors.codeSurface)
 	config.Table.RowSeparator = stringPointer("─")
 	config.Table.ColumnSeparator = stringPointer("│")

@@ -15,6 +15,8 @@ const (
 	diffPreviewLines = 3
 	// maxComposerLines 是底部输入框自动增长的最大显示行数。
 	maxComposerLines = 10
+	// maxInputHistory 是输入框保留的历史输入条数。
+	maxInputHistory = 100
 )
 
 // blockKind 标识 transcript 中一个块的类型。

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,46 @@ func TestParseUnifiedDiffSkipsHunkHeaders(t *testing.T) {
 		rows[2].newLine != 2 {
 		t.Fatalf("context row = %#v, want old and new line 2", rows[2])
 	}
+}
+
+// TestDiffPaletteUsesVisibleRedAndGreen 验证增删行使用明显的红绿底色，
+// 而不是接近黑色的中性背景。
+func TestDiffPaletteUsesVisibleRedAndGreen(t *testing.T) {
+	colors := currentPalette()
+	addedRed, addedGreen, addedBlue := diffRGB(t, colors.diffAddSurface)
+	removedRed, removedGreen, removedBlue := diffRGB(t, colors.diffRemoveSurface)
+
+	if addedGreen <= addedRed || addedGreen <= addedBlue {
+		t.Fatalf(
+			"added background = %s, want a green-dominant color",
+			colors.diffAddSurface,
+		)
+	}
+	if removedRed <= removedGreen || removedRed <= removedBlue {
+		t.Fatalf(
+			"removed background = %s, want a red-dominant color",
+			colors.diffRemoveSurface,
+		)
+	}
+	if max(addedRed, addedGreen, addedBlue) < 0x50 {
+		t.Fatalf("added background = %s, want a visibly bright color", colors.diffAddSurface)
+	}
+	if max(removedRed, removedGreen, removedBlue) < 0x50 {
+		t.Fatalf(
+			"removed background = %s, want a visibly bright color",
+			colors.diffRemoveSurface,
+		)
+	}
+}
+
+// diffRGB 把十六进制颜色解析为 RGB 三个通道。
+func diffRGB(t *testing.T, value string) (int, int, int) {
+	t.Helper()
+	encoded, err := strconv.ParseUint(strings.TrimPrefix(value, "#"), 16, 24)
+	if err != nil {
+		t.Fatalf("parse color %q: %v", value, err)
+	}
+	return int(encoded >> 16), int(encoded>>8) & 0xff, int(encoded) & 0xff
 }
 
 // TestRenderDiffRowUsesFullWidthBackground 验证新增和删除行铺满红色或绿色

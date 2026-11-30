@@ -7,6 +7,8 @@ const (
 	DefaultContextWindow = 1_000_000
 	// DefaultMaxTokens 是单次响应的固定输出上限。
 	DefaultMaxTokens = 8192
+	// DefaultReasoningSummary 是 OpenAI 请求固定的推理摘要级别。
+	DefaultReasoningSummary = "auto"
 )
 
 // builtinModelContext 描述一个内置模型上下文窗口条目。
@@ -23,7 +25,7 @@ type builtinModelContext struct {
 // 匹配时选择最长前缀，避免宽泛模型族覆盖更具体的模型。
 var builtinModelContexts = []builtinModelContext{
 	// egent 内部路由。
-	{prefix: "workbuddy/deepseek-v4.1-flash", contextWindow: 1_000_000},
+	{prefix: "workbuddy/deepseek-v4.1-flash", contextWindow: 1_000_00},
 	{prefix: "auto/deepseek-v4.1-flash", contextWindow: 1_000_000},
 	{prefix: "codex/gpt-6.2-astra", contextWindow: 272_000},
 	{prefix: "codex/gpt-6-astra", contextWindow: 272_000},

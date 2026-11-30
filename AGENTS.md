@@ -218,13 +218,16 @@ go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
   实现，第一版不伪造审批界面。
 - TUI 只在输入框上方“运行中 + 耗时”的状态行展示思考：有 reasoning summary
   时显示摘要，没有摘要时回退到原始 reasoning 的最新一行；两者都不进入
-  transcript。流式正文使用纯文本，模型步骤完成后统一渲染 Markdown；工具输出
-  和 diff 使用固定预览行数，不提供视图展开快捷键，完整工具结果仍写入消息日志。
-  OpenAI reasoning 模型通过 `EGENT_LLM_REASONING_SUMMARY` 请求摘要，默认
-  `auto`；非 reasoning 兼容接口可设为 `off`，此时状态行回退到原始 reasoning。
+  transcript。流式正文按会话事件批次直接渲染 Markdown；工具输出和 diff 使用
+  固定预览行数，不提供视图展开快捷键，完整工具结果仍写入消息日志。
+  OpenAI 请求固定携带 `auto` 级推理摘要，不提供配置开关；Anthropic 使用原生
+  thinking 内容。
 - 底部输入组件使用无底色圆角输入卡片，最多显示 10 行；超出时首行显示 `...`，
   底部保留最新内容。模型、session 和快捷键信息显示在卡片下方并与输入内容
-  同宽对齐，不放进输入框边框内部。
+  同宽对齐，不放进输入框边框内部。输入框固定在界面底部，普通输入不会改变
+  transcript 的滚动位置；历史回填、发送和排队会回到底部。`Home` / `End`
+  跳到 transcript 顶部 / 底部，`PgUp` / `PgDn` 和滚轮用于逐步滚动。运行状态行
+  紧贴 transcript 末行与输入卡片，不再额外插入空行。
 - 文件 diff 来自工具完成事件中的结构化 `ToolResult.FileChanges`，在工具完成后
   一次性显示，不解析流式工具参数；新增和删除行使用整行红绿底纹，不展示
   `@@` hunk 头。该观察数据目前不随工具结果消息持久化，重启后不能从旧

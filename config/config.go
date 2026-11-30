@@ -41,15 +41,6 @@ func Load() (Config, error) {
 
 	contextWindow, _ := resolveContextWindow(model)
 
-	reasoningSummary := strings.ToLower(env("EGENT_LLM_REASONING_SUMMARY", "auto"))
-	switch reasoningSummary {
-	case "off", "auto", "concise", "detailed":
-	default:
-		return Config{}, fmt.Errorf(
-			"EGENT_LLM_REASONING_SUMMARY must be one of off, auto, concise, detailed",
-		)
-	}
-
 	timeZone, err := loadTimeZone()
 	if err != nil {
 		return Config{}, err
@@ -72,7 +63,7 @@ func Load() (Config, error) {
 			Model:            model,
 			ContextWindow:    contextWindow,
 			MaxTokens:        DefaultMaxTokens,
-			ReasoningSummary: reasoningSummary,
+			ReasoningSummary: DefaultReasoningSummary,
 			APIKey:           apiKey,
 			BaseURL:          env("EGENT_LLM_BASE_URL", ""),
 		},

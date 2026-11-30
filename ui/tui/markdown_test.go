@@ -26,7 +26,7 @@ func lastSGRBefore(value string, token string) string {
 }
 
 // TestMarkdownHighlightRendersCommonFormats 验证常见 Markdown 元素具有
-// 独立于正文的终端样式，尤其确认行内代码只有低饱和前景色而没有底色块。
+// 独立于正文的终端样式，尤其确认行内代码只有前景色而没有底色块。
 func TestMarkdownHighlightRendersCommonFormats(t *testing.T) {
 	source := strings.Join([]string{
 		"# 一级标题",

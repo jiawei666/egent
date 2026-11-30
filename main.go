@@ -135,7 +135,7 @@ func run(ctx context.Context) (runErr error) {
 			return fmt.Errorf("create trace provider: %w", traceErr)
 		}
 		middlewares = append(middlewares, traceProvider.Middleware())
-		summarizerModel = traceProvider.WrapLLM(model)
+		summarizerModel = traceProvider.WrapLLM(model, "generation compaction")
 		defer func() {
 			shutdownContext, cancel := context.WithTimeout(
 				context.Background(),

@@ -209,9 +209,9 @@ func TestReasoningSummaryTakesPriorityOverRawReasoning(t *testing.T) {
 	}
 }
 
-// TestAssistantStreamsPlainTextThenRendersCompletedMarkdown 验证流式阶段显示
-// 纯文本，完成后校准并统一渲染 Markdown。
-func TestAssistantStreamsPlainTextThenRendersCompletedMarkdown(t *testing.T) {
+// TestAssistantRendersStreamingMarkdownAndCalibratesFinalMessage 验证流式批次
+// 直接渲染 Markdown，并在模型步骤完成后校准为最终消息。
+func TestAssistantRendersStreamingMarkdownAndCalibratesFinalMessage(t *testing.T) {
 	current := testModel(t)
 	turnID := "turn-markdown"
 	current.handleSessionEvent(sessionEvent(
@@ -225,8 +225,12 @@ func TestAssistantStreamsPlainTextThenRendersCompletedMarkdown(t *testing.T) {
 		},
 	))
 	streaming := plainTranscript(current)
-	if !strings.Contains(streaming, "Streaming **body**") {
-		t.Fatalf("streaming transcript = %q, want plain Markdown source", streaming)
+	if !strings.Contains(streaming, "Heading") ||
+		!strings.Contains(streaming, "Streaming body") {
+		t.Fatalf("streaming transcript = %q, want rendered Markdown", streaming)
+	}
+	if strings.Contains(streaming, "**body**") || strings.Contains(streaming, "# Heading") {
+		t.Fatalf("streaming transcript exposes raw Markdown: %q", streaming)
 	}
 	if !strings.Contains(streaming, "▍") {
 		t.Fatal("streaming assistant block does not contain a visible cursor")
@@ -274,7 +278,7 @@ func TestAssistantStreamsPlainTextThenRendersCompletedMarkdown(t *testing.T) {
 	}
 }
 
-// TestStreamingCursorFollowsLastVisibleCharacter 验证流式纯文本光标紧贴正文，
+// TestStreamingCursorFollowsLastVisibleCharacter 验证流式 Markdown 光标紧贴正文，
 // 而不是被行尾空白推到终端右侧。
 func TestStreamingCursorFollowsLastVisibleCharacter(t *testing.T) {
 	current := testModel(t)
@@ -310,6 +314,171 @@ func TestStreamingCursorFollowsLastVisibleCharacter(t *testing.T) {
 		t.Fatalf(
 			"cursor is separated from text by trailing spaces: %q",
 			cursorLine,
+		)
+	}
+}
+
+// scrolledHistoryModel 创建已经向上滚动到 transcript 历史位置的模型。
+func scrolledHistoryModel(t *testing.T) *model {
+	t.Helper()
+	current := testModel(t)
+	current.addBlock(&block{
+		key:  "long-history",
+		kind: blockAssistant,
+		text: strings.Repeat("history line\n", 80),
+	})
+	current.relayout()
+	current.viewport.GotoBottom()
+	if current.viewport.YOffset == 0 {
+		t.Fatal("test transcript does not exceed the viewport")
+	}
+	current.viewport.ScrollUp(5)
+	if current.viewport.AtBottom() {
+		t.Fatal("test transcript did not scroll away from the bottom")
+	}
+	return current
+}
+
+// TestTypingKeepsTranscriptPosition 验证普通打字不会改变 transcript 的滚动位置，
+// 因为输入框已经固定在底部。
+func TestTypingKeepsTranscriptPosition(t *testing.T) {
+	current := scrolledHistoryModel(t)
+	before := current.viewport.YOffset
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("draft"),
+	})
+	next, ok := updated.(*model)
+	if !ok {
+		t.Fatalf("updated model type = %T, want *model", updated)
+	}
+	if next.viewport.AtBottom() || next.viewport.YOffset != before {
+		t.Fatalf(
+			"typing moved transcript position: before=%d after=%d",
+			before,
+			next.viewport.YOffset,
+		)
+	}
+	if next.composer.Value() != "draft" {
+		t.Fatalf("composer value = %q, want draft", next.composer.Value())
+	}
+}
+
+// TestHistoryNavigationScrollsTranscriptToBottom 验证上下键回填历史输入时
+// 立即回到底部，同时能在回到最新一条后恢复原草稿。
+func TestHistoryNavigationScrollsTranscriptToBottom(t *testing.T) {
+	current := scrolledHistoryModel(t)
+	current.inputHistory = []string{"older request", "latest request"}
+	current.composer.SetValue("current draft")
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyUp})
+	current = updated.(*model)
+	if current.composer.Value() != "latest request" {
+		t.Fatalf("composer after first up = %q, want latest history", current.composer.Value())
+	}
+	if !current.viewport.AtBottom() {
+		t.Fatal("history recall did not return the transcript to the bottom")
+	}
+
+	current.viewport.ScrollUp(5)
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyUp})
+	current = updated.(*model)
+	if current.composer.Value() != "older request" {
+		t.Fatalf("composer after second up = %q, want older history", current.composer.Value())
+	}
+	if !current.viewport.AtBottom() {
+		t.Fatal("second history recall did not return the transcript to the bottom")
+	}
+
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
+	current = updated.(*model)
+	if current.composer.Value() != "latest request" {
+		t.Fatalf("composer after first down = %q, want latest history", current.composer.Value())
+	}
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
+	current = updated.(*model)
+	if current.composer.Value() != "current draft" {
+		t.Fatalf("composer after final down = %q, want original draft", current.composer.Value())
+	}
+}
+
+// TestHomeAndEndJumpToTranscriptBoundaries 验证 Home 和 End 可以直接跳到
+// transcript 顶部和底部。
+func TestHomeAndEndJumpToTranscriptBoundaries(t *testing.T) {
+	current := scrolledHistoryModel(t)
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyHome})
+	current = updated.(*model)
+	if current.viewport.YOffset != 0 {
+		t.Fatalf(
+			"home offset = %d, want transcript top",
+			current.viewport.YOffset,
+		)
+	}
+
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	current = updated.(*model)
+	if !current.viewport.AtBottom() {
+		t.Fatal("end did not move the transcript to the bottom")
+	}
+}
+
+// TestSubmitScrollsTranscriptToBottom 验证发送消息后 transcript 一定回到底部。
+func TestSubmitScrollsTranscriptToBottom(t *testing.T) {
+	current := scrolledHistoryModel(t)
+	current.composer.SetValue("send\nthis\nmultiline draft")
+	current.composer.CursorEnd()
+	current.relayout()
+	current.viewport.ScrollUp(5)
+	_ = current.submit()
+	current.relayout()
+	if !current.viewport.AtBottom() {
+		t.Fatal("submit did not return the transcript to the bottom")
+	}
+	if len(current.inputHistory) != 1 ||
+		current.inputHistory[0] != "send\nthis\nmultiline draft" {
+		t.Fatalf("input history = %#v, want submitted draft", current.inputHistory)
+	}
+}
+
+// TestStatusSitsFlushBetweenTranscriptAndComposer 验证运行状态直接贴在
+// transcript 末尾和输入卡片上方，不再保留额外的空白行。
+func TestStatusSitsFlushBetweenTranscriptAndComposer(t *testing.T) {
+	current := testModel(t)
+	current.addBlock(&block{
+		key:  "layout-history",
+		kind: blockAssistant,
+		text: "short layout line",
+	})
+	current.running = true
+	current.startedAt = time.Now()
+	current.relayout()
+
+	lines := strings.Split(ansi.Strip(current.View()), "\n")
+	statusIndex := -1
+	for index, line := range lines {
+		if strings.Contains(line, textStatusWorking) {
+			statusIndex = index
+			break
+		}
+	}
+	if statusIndex <= 0 || statusIndex+1 >= len(lines) {
+		t.Fatalf("status line index = %d, lines = %d", statusIndex, len(lines))
+	}
+	if strings.TrimSpace(lines[statusIndex-1]) == "" {
+		t.Fatalf("transcript has a blank gap before status: %q", lines[statusIndex-1])
+	}
+	if !strings.Contains(lines[statusIndex-1], "short layout line") {
+		t.Fatalf(
+			"last transcript line before status = %q, want short content",
+			lines[statusIndex-1],
+		)
+	}
+	if !strings.HasPrefix(lines[statusIndex+1], " ╭") {
+		t.Fatalf(
+			"status is not flush with composer: %q",
+			lines[statusIndex+1],
 		)
 	}
 }
@@ -803,9 +972,9 @@ func TestComposerGroupsInputAndFooter(t *testing.T) {
 	}
 
 	lines := strings.Split(dock, "\n")
-	body := ansi.Strip(lines[2])
-	footer := ansi.Strip(lines[4])
-	directory := ansi.Strip(lines[5])
+	body := ansi.Strip(lines[1])
+	footer := ansi.Strip(lines[3])
+	directory := ansi.Strip(lines[4])
 	bodyPrefix := strings.Repeat(" ", indent) + "│ "
 	if !strings.HasPrefix(body, bodyPrefix) {
 		t.Fatalf("composer body = %q, want tight padding prefix %q", body, bodyPrefix)
@@ -835,14 +1004,14 @@ func TestComposerGroupsInputAndFooter(t *testing.T) {
 	}
 	directoryLine := strings.Repeat(" ", indent+2) +
 		current.theme.directory.Render("└─ "+current.workingDirectory)
-	if lines[5] != directoryLine {
+	if lines[4] != directoryLine {
 		t.Fatalf(
 			"composer directory = %q, want %q",
-			lines[5],
+			lines[4],
 			directoryLine,
 		)
 	}
-	if len(lines) != 6 {
+	if len(lines) != 5 {
 		t.Fatalf("composer dock height = %d lines, want card plus footer caption", len(lines))
 	}
 	if indent != 1 {

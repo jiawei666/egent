@@ -150,7 +150,6 @@ go build -o egent .
 | `EGENT_TIMEZONE` | 系统时区 | IANA 时区名或 `local`，用于时间相关提示 |
 | `EGENT_LLM_PROVIDER` | `openai` | `openai` 或 `anthropic` |
 | `EGENT_LLM_MODEL` | 无（必填） | 模型名称 |
-| `EGENT_LLM_REASONING_SUMMARY` | `auto` | `off`、`auto`、`concise`、`detailed`；仅 OpenAI Responses 使用，非 reasoning 接口可设 `off` |
 | `EGENT_LLM_API_KEY` | 无（必填） | 当前协议共用的 API 凭据 |
 | `EGENT_LLM_BASE_URL` | 官方地址 | 当前协议兼容端点，留空使用官方地址 |
 | `EGENT_SQLITE_PATH` | `./egent.db` | SQLite 数据库路径 |
@@ -195,6 +194,7 @@ go build -o egent .
 | `Alt+Enter` | 输入换行 |
 | `Esc` | 中断当前轮次（帮助面板打开时先关闭面板） |
 | `Tab` | 运行中把草稿排入队列，等当前轮次结束后发送 |
+| `Home` / `End` | 跳到 transcript 顶部 / 底部 |
 | `PgUp` / `PgDn` / 滚轮 | 滚动 transcript |
 | `Ctrl+U` / `Ctrl+D` | 输入框为空时上下翻半页 |
 | 鼠标拖拽 | 选中整个界面中的文本（含输入框和底部栏），松开即复制 |
@@ -401,8 +401,9 @@ go test -race ./agent ./runtime ./tools
 - TUI 每次启动创建新会话，暂不支持从 SQLite 恢复既有 transcript。
 - `runtime.ResumeTurn`、中断轮次恢复和真实审批协议尚未实现，界面不提供审批视图。
 - 界面只在灰色运行状态行展示思考：有推理摘要时显示摘要，没有摘要时显示
-  原始 reasoning 的最新一行；两者都不进入 transcript。流式正文为纯文本，
-  步骤完成后统一渲染 Markdown。
+  原始 reasoning 的最新一行；两者都不进入 transcript。流式正文按事件批次
+  直接渲染 Markdown。OpenAI 请求固定携带 `auto` 级推理摘要，Anthropic
+  使用原生 thinking 内容。
 - 工具输出和 diff 使用固定预览行数，不提供视图展开快捷键；完整工具结果仍写入
   消息日志。
 - 文件 diff 来自工具完成事件的结构化数据，暂不持久化，重启后无法从旧 transcript

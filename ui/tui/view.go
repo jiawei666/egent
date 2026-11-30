@@ -134,23 +134,18 @@ func (m *model) renderUserBlock(current *block, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// renderAssistantBlock 流式阶段使用纯文本，完成后使用 Markdown 渲染助手正文。
+// renderAssistantBlock 按当前内容渲染 Markdown，并在流式阶段追加光标。
 func (m *model) renderAssistantBlock(current *block, width int) string {
 	plain := ansi.Strip(current.text)
-	if current.streaming {
-		rendered := wrapPlain(plain, max(1, width-2))
-		result := indentLines(rendered, "  ")
-		if current.text != "" {
-			result = appendCursor(result, m.theme.prompt.Render("▍"))
-		}
-		return result
-	}
-
 	rendered := m.markdown.render(plain)
 	if rendered == "" {
 		rendered = plain
 	}
-	return indentLines(rendered, "  ")
+	result := indentLines(rendered, "  ")
+	if current.streaming && current.text != "" {
+		result = appendCursor(result, m.theme.prompt.Render("▍"))
+	}
+	return result
 }
 
 // renderNoticeBlock 渲染不会打断正文的系统提示。
@@ -200,6 +195,7 @@ func (m *model) helpView() string {
 		keyHelpLine("alt+enter", textHelpNewline),
 		keyHelpLine("esc", textHelpStop),
 		keyHelpLine("tab", textHelpQueue),
+		keyHelpLine("home / end", textHelpJump),
 		keyHelpLine("pgup / pgdown / wheel", textHelpScroll),
 		keyHelpLine("drag", textHelpCopy),
 		keyHelpLine("ctrl+c", textHelpQuit),
@@ -346,7 +342,7 @@ func (m *model) composerFrame() string {
 	bottom := padding + m.theme.composerEdge.Render(
 		"╰"+strings.Repeat("─", cardWidth-2)+"╯",
 	)
-	return "\n" + top + "\n" + padding + strings.Join(lines, "\n"+padding) +
+	return top + "\n" + padding + strings.Join(lines, "\n"+padding) +
 		"\n" + bottom
 }
 
@@ -395,7 +391,7 @@ func (m *model) composerCompactFrame(width int) string {
 		used := ansi.StringWidth(line)
 		lines = append(lines, line+strings.Repeat(" ", max(0, width-used)))
 	}
-	return "\n" + strings.Join(lines, "\n")
+	return strings.Join(lines, "\n")
 }
 
 // composerHeight 返回当前输入框固定占用的行数。

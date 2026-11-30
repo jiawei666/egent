@@ -76,6 +76,8 @@ const (
 	genAIOperationChat = "chat"
 	// genAIOperationExecuteTool 是工具执行操作名称。
 	genAIOperationExecuteTool = "execute_tool"
+	// defaultGenerationSpanName 是未指定名称时的模型调用 span 名称。
+	defaultGenerationSpanName = "generation llm"
 )
 
 // rootTraceContextKey 是根 trace 元数据在 context 中的键类型。
@@ -234,6 +236,15 @@ func (m *tracingMiddleware) WrapStep(next agent.StepFunc) agent.StepFunc {
 
 // WrapModel 创建一次模型调用的 generation observation。
 func (m *tracingMiddleware) WrapModel(next agent.ModelFunc) agent.ModelFunc {
+	return m.wrapModel(next, defaultGenerationSpanName)
+}
+
+// wrapModel 使用指定 span 名称创建一次模型调用的 generation observation。
+func (m *tracingMiddleware) wrapModel(
+	next agent.ModelFunc,
+	spanName string,
+) agent.ModelFunc {
+	spanName = nonEmpty(spanName, defaultGenerationSpanName)
 	return func(
 		ctx context.Context,
 		request domain.LLMRequest,
@@ -263,7 +274,7 @@ func (m *tracingMiddleware) WrapModel(next agent.ModelFunc) agent.ModelFunc {
 
 		ctx, span := m.tracer.Start(
 			ctx,
-			"generation llm",
+			spanName,
 			trace.WithSpanKind(trace.SpanKindClient),
 			trace.WithAttributes(attributes...),
 		)

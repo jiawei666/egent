@@ -48,10 +48,18 @@ type model struct {
 	viewport viewport.Model
 	// transcript 是当前带 ANSI 样式的完整 transcript，用于视口渲染。
 	transcript string
+	// scrollToBottom 表示下一次视口刷新必须强制回到底部。
+	scrollToBottom bool
 	// selection 是当前鼠标文本选择。
 	selection textSelection
 	// composer 是底部多行输入框。
 	composer textarea.Model
+	// inputHistory 保存成功发送过的用户输入，最新输入位于末尾。
+	inputHistory []string
+	// historyIndex 是当前回放的历史位置，-1 表示当前草稿。
+	historyIndex int
+	// historyDraft 是开始回放历史前保留的当前草稿。
+	historyDraft string
 	// spinner 是运行状态动画。
 	spinner spinner.Model
 	// writeClipboard 把选择文本写入系统剪贴板，测试中可以替换。
@@ -144,6 +152,7 @@ func newModel(
 		logPath:          options.LogPath,
 		viewport:         viewport.New(80, 20),
 		composer:         input,
+		historyIndex:     -1,
 		spinner:          spinner.New(spinner.WithSpinner(spinner.Dot)),
 		theme:            uiTheme,
 		blockIndex:       make(map[string]*block),
@@ -222,8 +231,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var command tea.Cmd
 	// textarea 在 Update 内按当前视口高度滚动光标。先把内部视口扩到最大，
 	// 等内容变化后再按实际行数收缩，避免新增第二行时把第一行滚出视口。
+	before := m.composer.Value()
 	m.composer.SetHeight(maxComposerLines)
 	m.composer, command = m.composer.Update(message)
+	after := m.composer.Value()
+	if after != before {
+		if m.historyIndex >= 0 {
+			m.resetInputHistoryNavigation()
+		}
+	}
 	m.relayout()
 	return m, command
 }
@@ -263,6 +279,20 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return nil, true
 
+	case "up":
+		if m.recallPreviousInput() {
+			return nil, true
+		}
+	case "down":
+		if m.recallNextInput() {
+			return nil, true
+		}
+	case "home":
+		m.viewport.GotoTop()
+		return nil, true
+	case "end":
+		m.viewport.GotoBottom()
+		return nil, true
 	case "pgup":
 		m.viewport.PageUp()
 		return nil, true
@@ -294,9 +324,11 @@ func (m *model) submit() tea.Cmd {
 		return nil
 	}
 
+	m.rememberInput(text)
 	m.composer.Reset()
 	if m.running {
 		m.addUserBlock(text, "steer")
+		m.scrollTranscriptToBottom()
 		return m.interjectCommand(text, domain.InboxNextStep, actionInterject)
 	}
 
@@ -305,7 +337,7 @@ func (m *model) submit() tea.Cmd {
 	m.startedAt = time.Now()
 	m.resetReasoning()
 	m.addUserBlock(text, "")
-	m.viewport.GotoBottom()
+	m.scrollTranscriptToBottom()
 	return tea.Batch(
 		m.startTurnCommand(text),
 		m.spinner.Tick,
@@ -322,11 +354,85 @@ func (m *model) queueMessage() tea.Cmd {
 		m.addNotice(textTurnStarting, "turn-starting")
 		return nil
 	}
+	m.rememberInput(text)
 	m.composer.Reset()
 	m.queuedCount++
 	m.addUserBlock(text, "queued")
-	m.viewport.GotoBottom()
+	m.scrollTranscriptToBottom()
 	return m.interjectCommand(text, domain.InboxNextTurn, actionQueue)
+}
+
+// rememberInput 记录成功发送的输入并重置历史回放状态。
+func (m *model) rememberInput(text string) {
+	if strings.TrimSpace(text) == "" {
+		m.resetInputHistoryNavigation()
+		return
+	}
+	if len(m.inputHistory) == 0 ||
+		m.inputHistory[len(m.inputHistory)-1] != text {
+		m.inputHistory = append(m.inputHistory, text)
+		if len(m.inputHistory) > maxInputHistory {
+			m.inputHistory = append(
+				[]string(nil),
+				m.inputHistory[len(m.inputHistory)-maxInputHistory:]...,
+			)
+		}
+	}
+	m.resetInputHistoryNavigation()
+}
+
+// recallPreviousInput 把输入框切换到更早的历史输入。
+func (m *model) recallPreviousInput() bool {
+	if len(m.inputHistory) == 0 {
+		return false
+	}
+	if m.historyIndex < 0 && m.composer.LineCount() > 1 {
+		return false
+	}
+	switch {
+	case m.historyIndex < 0:
+		m.historyDraft = m.composer.Value()
+		m.historyIndex = len(m.inputHistory) - 1
+	case m.historyIndex > 0:
+		m.historyIndex--
+	}
+	m.setComposerFromHistory(m.inputHistory[m.historyIndex])
+	return true
+}
+
+// recallNextInput 把输入框切换到更新的一条历史输入或原草稿。
+func (m *model) recallNextInput() bool {
+	if m.historyIndex < 0 {
+		return false
+	}
+	if m.historyIndex < len(m.inputHistory)-1 {
+		m.historyIndex++
+		m.setComposerFromHistory(m.inputHistory[m.historyIndex])
+		return true
+	}
+	draft := m.historyDraft
+	m.resetInputHistoryNavigation()
+	m.setComposerFromHistory(draft)
+	return true
+}
+
+// setComposerFromHistory 回填历史输入并把视口带回底部。
+func (m *model) setComposerFromHistory(value string) {
+	m.composer.SetValue(value)
+	m.composer.CursorEnd()
+	m.scrollTranscriptToBottom()
+}
+
+// scrollTranscriptToBottom 请求当前和后续重排都把视口固定在底部。
+func (m *model) scrollTranscriptToBottom() {
+	m.scrollToBottom = true
+	m.viewport.GotoBottom()
+}
+
+// resetInputHistoryNavigation 退出历史回放并清除暂存草稿。
+func (m *model) resetInputHistoryNavigation() {
+	m.historyIndex = -1
+	m.historyDraft = ""
 }
 
 // cancelTurnCommand 异步取消当前轮次。
@@ -828,12 +934,32 @@ func (m *model) relayout() {
 
 // refreshViewport 更新 transcript，并在原本位于底部时继续跟随。
 func (m *model) refreshViewport() {
+	forceBottom := m.scrollToBottom
 	atBottom := m.viewport.AtBottom()
 	m.transcript = m.transcriptView()
+	if len(m.blocks) > 0 {
+		m.transcript = alignTranscriptBottom(
+			m.transcript,
+			m.viewport.Height,
+		)
+	}
 	m.viewport.SetContent(m.transcript)
-	if atBottom || m.viewport.TotalLineCount() == 0 {
+	if atBottom || forceBottom || m.viewport.TotalLineCount() == 0 {
 		m.viewport.GotoBottom()
 	}
+	m.scrollToBottom = false
+}
+
+// alignTranscriptBottom 在内容不足一屏时用顶部空白把内容贴近底部。
+func alignTranscriptBottom(content string, height int) string {
+	if content == "" || height <= 0 {
+		return content
+	}
+	lineCount := strings.Count(content, "\n") + 1
+	if lineCount >= height {
+		return content
+	}
+	return strings.Repeat("\n", height-lineCount) + content
 }
 
 // messageText 拼接一条消息中的文本分段。

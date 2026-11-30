@@ -43,6 +43,7 @@ const (
 	textHelpStop    = "interrupt the running turn"
 	textHelpQueue   = "queue the draft for after the current turn"
 	textHelpScroll  = "scroll the transcript"
+	textHelpJump    = "jump to the transcript start or end"
 	textHelpCopy    = "select interface text and copy on release"
 	textHelpQuit    = "quit"
 )

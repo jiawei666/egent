@@ -7,7 +7,7 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// TestOpenAIParamsRequestsReasoningSummary 验证推理摘要配置会进入请求参数。
+// TestOpenAIParamsRequestsReasoningSummary 验证推理摘要级别会进入请求参数。
 func TestOpenAIParamsRequestsReasoningSummary(t *testing.T) {
 	client := &OpenAI{
 		model:            "test-model",

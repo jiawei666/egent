@@ -126,28 +126,32 @@ func (p *Provider) Middleware() agent.Middleware {
 
 // WrapLLM 为不经过 ReAct 模型中间件的旁路调用增加 generation span。
 //
-// 上下文压缩摘要器应使用该方法包装其模型。主模型已经由 Middleware 记录，
-// 不应再额外包装，否则会产生重复 generation。
-func (p *Provider) WrapLLM(model domain.LLM) domain.LLM {
+// spanName 是外部指定的 span 名称；为空时使用默认模型调用名称。上下文压缩
+// 摘要器应使用该方法包装其模型。主模型已经由 Middleware 记录，不应再额外
+// 包装，否则会产生重复 generation。
+func (p *Provider) WrapLLM(model domain.LLM, spanName string) domain.LLM {
 	if p == nil || model == nil || p.tracer == nil {
 		return model
 	}
-	tracing := newMiddleware(p.tracer, p.captureContent)
+	tracing := &tracingMiddleware{
+		tracer:         p.tracer,
+		captureContent: p.captureContent,
+	}
 	return &tracedLLM{
-		generate: tracing.WrapModel(func(
+		generate: tracing.wrapModel(func(
 			ctx context.Context,
 			request domain.LLMRequest,
 			_ domain.LLMStreamHandler,
 		) (domain.LLMResponse, error) {
 			return model.Generate(ctx, request)
-		}),
-		stream: tracing.WrapModel(func(
+		}, spanName),
+		stream: tracing.wrapModel(func(
 			ctx context.Context,
 			request domain.LLMRequest,
 			onDelta domain.LLMStreamHandler,
 		) (domain.LLMResponse, error) {
 			return model.Stream(ctx, request, onDelta)
-		}),
+		}, spanName),
 	}
 }
 

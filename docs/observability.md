@@ -136,11 +136,11 @@ middlewares := []agent.Middleware{provider.Middleware()}
 ```
 
 上下文压缩摘要器不经过 ReAct 的主模型中间件。需要显式包装它的模型，再传给
-Agent：
+Agent，并为摘要调用指定可区分的 span 名称：
 
 ```go
 summarizer := contextmgr.NewLLMSummarizer(
-    provider.WrapLLM(baseModel),
+    provider.WrapLLM(baseModel, "generation compaction"),
     cfg.LLM.Model,
 )
 
@@ -154,7 +154,8 @@ config := agent.ReActConfig{
 
 `baseModel` 是主模型，只能由 `provider.Middleware()` 记录；不要再次传给
 `WrapLLM`，否则同一次模型请求会出现重复 generation。`WrapLLM` 只用于摘要器
-这类不经过 ReAct 模型中间件的旁路调用。
+这类不经过 ReAct 模型中间件的旁路调用。`WrapLLM` 的第二个参数是外部指定的
+span 名称；为空时使用默认名称 `generation llm`。
 
 上报使用异步批处理；Langfuse 不可用不会阻断 Agent 轮次。进程退出前必须调用
 `Shutdown`，否则短生命周期进程可能丢失最后一批 span。

@@ -53,7 +53,8 @@ type LLM struct {
 	ContextWindow int
 	// MaxTokens 是单次响应固定的最大 token 数。
 	MaxTokens int
-	// ReasoningSummary 是向支持推理摘要的模型请求的摘要级别；off 表示不请求。
+	// ReasoningSummary 是向模型请求的推理摘要级别；由配置层固定为
+	// DefaultReasoningSummary，适配器不在请求构造处内联该协议值。
 	ReasoningSummary string
 	// APIKey 是当前模型提供商的访问密钥。
 	APIKey string
