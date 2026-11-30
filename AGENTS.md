@@ -26,7 +26,7 @@
 | `contextmgr/` | 模型上下文预算、token 估算、工具结果裁剪、历史投影与摘要压缩。 |
 | `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
 | `prompts/` | 稳定系统提示词模板、运行时上下文构建和 `AGENTS.md` 加载；只依赖标准库。 |
-| `tools/` | 文件、搜索、命令和计划更新等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
+| `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
 | `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令和会话恢复；只依赖 Runtime/领域接口消费事件。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
@@ -114,8 +114,7 @@
 - 工具是否可以并发由 `IsConcurrencySafe(arguments)` 明确声明；判断本身
   必须同步且无副作用。相邻的安全调用可组成有上限的并行批次，独占调用保持顺序，
   返回给模型的结果保持原工具调用顺序。
-- 内置读取、搜索、列表工具允许并发，`bash`、`edit`、`write` 和
-  `update_plan` 独占执行。
+- 内置读取、搜索、列表工具允许并发，`bash`、`edit`、`write` 独占执行。
   新增工具默认按独占设计，有依据并验证后再声明并发安全。
 - 中间件按注册顺序由外向内包装。`WrapStep` 每次 ReAct 步骤调用一次并包住
   该步骤的模型和工具调用；派生 context 必须向步骤内部传播。`WrapTool` 可能
@@ -198,7 +197,6 @@
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`main.go`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
-| 修改计划工具或 TUI 计划展示 | `domain/plan.go`、`tools/update_plan.go`、`ui/tui/model.go`、`ui/tui/plan.go`；计划更新仍使用普通工具事件，不新增事件类型。 |
 
 ## 验证与交付
 

@@ -326,7 +326,7 @@ func TestSessionPickerArrowSelection(t *testing.T) {
 }
 
 // TestSessionResumeRebuildsHistoryInFixedViewport 验证恢复会话会替换当前
-// transcript、关联工具结果和计划，同时保持视口高度固定。
+// transcript、关联工具结果，同时保持视口高度固定。
 func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 	current := testModel(t)
 	current.width = 80
@@ -335,9 +335,6 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 	fixedHeight := current.viewport.Height
 
 	createdAt := time.Now().Add(-time.Hour)
-	planArguments := json.RawMessage(
-		`{"plan":[{"step":"check history","status":"completed"}]}`,
-	)
 	messages := []domain.Message{
 		{
 			ID:        "history-user-1",
@@ -375,11 +372,6 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 			Parts: []domain.ContentPart{
 				domain.TextPart{Text: "checking"},
 				domain.ToolCallPart{
-					CallID:    "call-plan",
-					Name:      domain.PlanToolName,
-					Arguments: planArguments,
-				},
-				domain.ToolCallPart{
 					CallID:    "call-read",
 					Name:      "read",
 					Arguments: json.RawMessage(`{"path":"main.go"}`),
@@ -394,10 +386,6 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 			Sequence: 5,
 			Role:     domain.RoleTool,
 			Parts: []domain.ContentPart{
-				domain.ToolResultPart{
-					CallID:  "call-plan",
-					Content: "Plan updated",
-				},
 				domain.ToolResultPart{
 					CallID:  "call-read",
 					Content: "package main",
@@ -483,23 +471,14 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 	}
 
 	var readBlock *block
-	var planBlock *block
 	for _, candidate := range current.blocks {
-		switch {
-		case candidate.kind == blockTool && candidate.toolName == "read":
+		if candidate.kind == blockTool && candidate.toolName == "read" {
 			readBlock = candidate
-		case candidate.kind == blockPlan:
-			planBlock = candidate
 		}
 	}
 	if readBlock == nil || readBlock.toolResult == nil ||
 		readBlock.toolResult.Content != "package main" {
 		t.Fatalf("read block = %#v, want restored tool result", readBlock)
-	}
-	if planBlock == nil || planBlock.plan == nil ||
-		len(planBlock.plan.Plan) != 1 ||
-		planBlock.plan.Plan[0].Step != "check history" {
-		t.Fatalf("plan block = %#v, want restored plan", planBlock)
 	}
 }
 

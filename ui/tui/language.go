@@ -93,16 +93,6 @@ const (
 	textToolFallback        = "工具"
 )
 
-// B5 计划块文案。
-const (
-	textPlanTitle          = "计划"
-	textPlanProgressFormat = "%d/%d 完成"
-	textPlanExplanation    = "说明："
-	textPlanEmpty          = "暂无步骤"
-	textPlanUpdateFailed   = "计划更新失败："
-	textPlanInvalid        = "计划参数无效："
-)
-
 // toolActivityTitle 把工具名和参数转换为中文活动标题及副标题。
 func toolActivityTitle(name string, arguments toolViewArguments) (string, string) {
 	path := strings.TrimSpace(arguments.Path)

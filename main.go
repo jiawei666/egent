@@ -117,9 +117,7 @@ func run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("create tools: %w", err)
 	}
-	systemPrompt, err := prompts.BuildSystemPrompt(prompts.SystemOptions{
-		UpdatePlan: registry.Has(domain.PlanToolName),
-	})
+	systemPrompt, err := prompts.BuildSystemPrompt()
 	if err != nil {
 		return err
 	}

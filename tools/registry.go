@@ -10,7 +10,7 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
-// New 在配置的工作目录中创建八个内置编码工具。
+// New 在配置的工作目录中创建七个内置编码工具。
 func New() (*domain.ToolRegistry, error) {
 	workingDirectory := config.Default.Tools.WorkingDirectory
 	if workingDirectory == "" {
@@ -42,6 +42,5 @@ func New() (*domain.ToolRegistry, error) {
 		&grepTool{baseTool: base},
 		&findTool{baseTool: base},
 		&lsTool{baseTool: base},
-		&updatePlanTool{},
 	)
 }

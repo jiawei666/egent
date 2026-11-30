@@ -22,12 +22,6 @@ const (
 //go:embed system_prompt.md
 var systemPromptTemplate string
 
-// SystemOptions 控制系统指令中可选的工具说明。
-type SystemOptions struct {
-	// UpdatePlan 表示当前工具注册表提供 update_plan。
-	UpdatePlan bool
-}
-
 // RuntimeOptions 描述构建运行时上下文所需的宿主环境。
 type RuntimeOptions struct {
 	// WorkingDirectory 是工具的绝对工作目录。
@@ -47,7 +41,7 @@ type instructionFile struct {
 }
 
 // BuildSystemPrompt 渲染稳定的系统指令。
-func BuildSystemPrompt(options SystemOptions) (string, error) {
+func BuildSystemPrompt() (string, error) {
 	parsed, err := template.New("system_prompt").
 		Option("missingkey=error").
 		Parse(systemPromptTemplate)
@@ -56,7 +50,7 @@ func BuildSystemPrompt(options SystemOptions) (string, error) {
 	}
 
 	var builder strings.Builder
-	if err := parsed.Execute(&builder, options); err != nil {
+	if err := parsed.Execute(&builder, nil); err != nil {
 		return "", fmt.Errorf("prompts: render system template: %w", err)
 	}
 	return strings.TrimRight(builder.String(), "\n") + "\n", nil

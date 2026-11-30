@@ -83,9 +83,6 @@ func (m *model) restoreAssistantMessage(
 		}
 		calls[call.CallID] = call
 		callTurns[call.CallID] = turnID
-		if call.Name == domain.PlanToolName {
-			continue
-		}
 		toolBlock := m.ensureToolBlock(turnID, call)
 		toolBlock.startedAt = message.CreatedAt
 		toolBlock.revision++
@@ -115,10 +112,6 @@ func (m *model) restoreToolMessage(
 		toolResult := domain.ToolResult{
 			Content: result.Content,
 			IsError: result.IsError,
-		}
-		if call.Name == domain.PlanToolName {
-			m.applyPlanToolResult(callTurnID, call, toolResult)
-			continue
 		}
 		toolBlock := m.ensureToolBlock(callTurnID, call)
 		toolBlock.running = false

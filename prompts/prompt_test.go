@@ -10,16 +10,15 @@ import (
 	"unicode/utf8"
 )
 
-// TestBuildSystemPromptIncludesPlanOnlyWhenEnabled 验证计划说明只在工具可用时注入。
-func TestBuildSystemPromptIncludesPlanOnlyWhenEnabled(t *testing.T) {
-	withPlan, err := BuildSystemPrompt(SystemOptions{UpdatePlan: true})
+// TestBuildSystemPromptDescribesSupportedTools 验证系统指令只描述已支持的工具，
+// 不会提及已移除的计划工具。
+func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
+	systemPrompt, err := BuildSystemPrompt()
 	if err != nil {
 		t.Fatalf("BuildSystemPrompt() error = %v", err)
 	}
-	if !strings.Contains(withPlan, "`update_plan`") {
-		t.Fatal("system prompt does not describe update_plan")
-	}
 	for _, unsupported := range []string{
+		"update_plan",
 		"apply_patch",
 		"Plan Mode",
 		"approval",
@@ -28,19 +27,11 @@ func TestBuildSystemPromptIncludesPlanOnlyWhenEnabled(t *testing.T) {
 		"MCP",
 		"Skill",
 	} {
-		if strings.Contains(withPlan, unsupported) {
+		if strings.Contains(systemPrompt, unsupported) {
 			t.Fatalf("system prompt contains unsupported feature %q", unsupported)
 		}
 	}
-
-	withoutPlan, err := BuildSystemPrompt(SystemOptions{})
-	if err != nil {
-		t.Fatalf("BuildSystemPrompt() without plan error = %v", err)
-	}
-	if strings.Contains(withoutPlan, "update_plan") {
-		t.Fatal("system prompt mentions update_plan while the tool is unavailable")
-	}
-	if !strings.Contains(withoutPlan, "## Tool use") {
+	if !strings.Contains(systemPrompt, "## Tool use") {
 		t.Fatal("system prompt lost the stable tool guidance")
 	}
 }

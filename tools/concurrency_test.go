@@ -2,8 +2,6 @@ package tools
 
 import (
 	"testing"
-
-	"github.com/jiawei666/egent/domain"
 )
 
 // TestBuiltinToolConcurrencySafety 验证内置工具的并发安全分类符合预期。
@@ -27,7 +25,6 @@ func TestBuiltinToolConcurrencySafety(t *testing.T) {
 		{name: "bash", safe: false},
 		{name: "edit", safe: false},
 		{name: "write", safe: false},
-		{name: domain.PlanToolName, safe: false},
 	}
 	for _, test := range tests {
 		if got := registry.IsConcurrencySafe(test.name, nil); got != test.safe {

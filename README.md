@@ -66,7 +66,7 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
 - **ReAct 循环**：轮次（Turn）→ 步骤（Step）→ 模型调用与工具执行。单轮最大
   步骤数可配置，默认 20，当前 TUI 装配为 100。
 - **工具并行**：并发安全的工具按批次并行执行（默认上限 10，TUI 装配为 8）。
-  `bash`、`edit`、`write`、`update_plan` 独占执行并打断并行批次；返回给模型
+  `bash`、`edit`、`write` 独占执行并打断并行批次；返回给模型
   的结果始终按模型发起调用的顺序排列。
 - **四类中间件**：轮次、步骤、模型、工具中间件都实现同一个 `agent.Middleware`
   接口，嵌入 `agent.BaseMiddleware` 即可只覆盖需要的钩子。
@@ -91,7 +91,7 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
 **终端与可观测性**
 
 - **终端界面**：流式输出、Markdown 渲染、工具结果折叠、文件 diff 预览，以及
-  覆盖整个界面的鼠标拖选复制；`update_plan` 按轮次显示结构化计划清单。
+  覆盖整个界面的鼠标拖选复制。
   输入 `/` 可打开命令菜单，通过 `/resume` 选择历史会话并继续工作；新会话在
   首条消息发送时创建，仅打开后退出不会留下空会话。
 - **链路追踪**：通过 OTLP/HTTP 把 agent、step、generation、tool 层级 trace
@@ -297,7 +297,7 @@ go build -o egent .
 
 输入 `/` 后使用上下键选择命令并回车确认。`/resume` 会先加载最近更新的历史
 会话，再进入会话选择；选中后回车恢复。恢复时会读取 SQLite 中的原始消息，
-在当前固定大小的 transcript 视口中重绘用户消息、助手正文、工具结果和计划，
+在当前固定大小的 transcript 视口中重绘用户消息、助手正文和工具结果，
 随后可以直接发送新消息继续该会话。空会话和当前会话不会出现在选择器中。
 命令菜单出现时，`Tab` 会把当前高亮命令补全到输入框，但不会直接执行。
 启动界面本身不会写入会话记录；只有发送第一条非空消息时才创建新会话并启动
@@ -338,12 +338,10 @@ go build -o egent .
 | `bash` | 执行 shell 命令，合并返回 stdout 与 stderr | 独占 |
 | `edit` | 对单个文件做精确文本替换，每处 `oldText` 必须唯一匹配 | 独占 |
 | `write` | 创建或覆盖文件，自动创建父目录 | 独占 |
-| `update_plan` | 更新当前轮次的结构化任务计划 | 独占 |
 
 `read` 单次输出限制为 2000 行或 50KB（从头读取，超出时提示用 `offset` 继续）；
 `bash` 保留末尾 2000 行或 50KB，并支持可选的 `timeout` 秒数。独占工具会打断并行
 批次，安全工具可以并发，但最终返回给模型的结果仍按模型发起调用的顺序排列。
-`update_plan` 的参数由 TUI 从普通工具事件中解析并原地更新，不建立独立数据表。
 
 ### 联网搜索
 
@@ -367,7 +365,7 @@ main.go                 启动、配置加载与依赖装配
 ├── runtime/            会话与轮次生命周期、事件广播、输入注入、子 Agent
 ├── llm/                OpenAI Responses / Anthropic Messages 适配
 ├── prompts/            系统提示词模板、运行时上下文和 AGENTS.md 注入
-├── tools/              read、ls、find、grep、bash、edit、write、update_plan
+├── tools/              read、ls、find、grep、bash、edit、write
 ├── storage/sqlite/     SQLite 连接、Goose 迁移、实体仓储
 ├── observability/      OTLP / Langfuse 导出与观测中间件
 ├── ui/tui/             Bubble Tea 终端界面
@@ -382,10 +380,9 @@ main.go                 启动、配置加载与依赖装配
 
 ### 系统指令与运行时上下文
 
-`prompts` 在启动时生成稳定的系统提示词，并且只在 `update_plan` 已经注册时加入
-Planning 说明。每次模型请求还会把运行时上下文作为独立 `user` 消息放在会话消息
-之前，内容包括当前工作目录、操作系统与架构、`bash`、启动时间、时区，以及从仓库
-根目录到当前目录的 `AGENTS.md`；更具体的文件排在后面。
+`prompts` 在启动时生成稳定的系统提示词。每次模型请求还会把运行时上下文作为
+独立 `user` 消息放在会话消息之前，内容包括当前工作目录、操作系统与架构、`bash`、
+启动时间、时区，以及从仓库根目录到当前目录的 `AGENTS.md`；更具体的文件排在后面。
 
 稳定系统指令通过 OpenAI `Instructions` 或 Anthropic 顶层 `System` 发送，运行时
 上下文不会进入消息日志、SQLite 消息表或 TUI transcript。当前进程启动后不会自动
@@ -549,8 +546,6 @@ npm 命令，缺少登录时直接失败。
   或中断中的执行轮次。
 - 系统提示词和运行时上下文在启动时生成；运行中修改 `AGENTS.md` 或切换工作目录
   不会自动刷新当前进程的上下文。
-- `update_plan` 的计划视图只保留在当前 TUI 内存中，工具调用和 `Plan updated`
-  仍写入消息日志；当前不单独持久化计划状态。
 - `runtime.ResumeTurn`、中断轮次恢复和真实审批协议尚未实现，界面不提供审批视图。
 - 界面只在灰色运行状态行展示思考：有推理摘要时显示摘要，没有摘要时显示
   原始 reasoning 的最新一行；两者都不进入 transcript。流式正文按事件批次

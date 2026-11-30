@@ -621,9 +621,6 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			return
 		}
 		call := *event.ToolCall
-		if call.Name == domain.PlanToolName {
-			return
-		}
 		toolBlock := m.ensureToolBlock(turnID, call)
 		toolBlock.running = true
 		toolBlock.startedAt = event.OccurredAt
@@ -639,10 +636,6 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		call := *event.ToolCall
 		result := *event.ToolResult
 		result.FileChanges = append([]domain.FileChange(nil), result.FileChanges...)
-		if call.Name == domain.PlanToolName {
-			m.applyPlanToolResult(turnID, call, result)
-			return
-		}
 		toolBlock := m.ensureToolBlock(turnID, call)
 		toolBlock.running = false
 		toolBlock.finishedAt = event.OccurredAt
@@ -703,35 +696,6 @@ func contextUsageTokens(usage domain.LLMUsage) int {
 		return usage.TotalTokens
 	}
 	return usage.InputTokens + usage.OutputTokens
-}
-
-// applyPlanToolResult 从 update_plan 调用参数更新当前轮次的结构化计划。
-func (m *model) applyPlanToolResult(
-	turnID string,
-	call domain.ToolCallPart,
-	result domain.ToolResult,
-) {
-	if result.IsError {
-		m.addError(
-			fmt.Errorf(textPlanUpdateFailed+"%s", result.Content),
-			"plan-error:"+call.CallID,
-			turnID,
-		)
-		return
-	}
-	update, err := domain.ParsePlanUpdate(call.Arguments)
-	if err != nil {
-		m.addError(
-			fmt.Errorf(textPlanInvalid+"%w", err),
-			"plan-error:"+call.CallID,
-			turnID,
-		)
-		return
-	}
-
-	planBlock := m.ensurePlanBlock(turnID)
-	planBlock.plan = &update
-	planBlock.revision++
 }
 
 // resetReasoning 清空当前步骤的推理摘要和原始思考。
@@ -1106,21 +1070,6 @@ func (m *model) ensureToolBlock(
 	} else {
 		current.toolName = call.Name
 		current.toolArguments = append(json.RawMessage(nil), call.Arguments...)
-	}
-	return current
-}
-
-// ensurePlanBlock 查找或创建当前轮次唯一的计划块。
-func (m *model) ensurePlanBlock(turnID string) *block {
-	key := "plan:" + turnID
-	current := m.findBlock(key)
-	if current == nil {
-		current = &block{
-			key:    key,
-			kind:   blockPlan,
-			turnID: turnID,
-		}
-		m.addBlock(current)
 	}
 	return current
 }

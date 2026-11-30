@@ -89,8 +89,8 @@ func (m *model) welcomeView(width int) string {
 
 // needsBlockGap 报告两类相邻 transcript 块之间是否需要空行。
 func needsBlockGap(previous blockKind, current blockKind) bool {
-	previousActivity := previous == blockTool || previous == blockPlan
-	currentActivity := current == blockTool || current == blockPlan
+	previousActivity := previous == blockTool
+	currentActivity := current == blockTool
 	return !(previousActivity && currentActivity)
 }
 
@@ -110,8 +110,6 @@ func (m *model) renderBlock(current *block, width int) string {
 		rendered = m.renderAssistantBlock(current, width)
 	case blockTool:
 		rendered = m.renderToolBlock(current, width)
-	case blockPlan:
-		rendered = m.renderPlanBlock(current, width)
 	case blockNotice:
 		rendered = m.renderNoticeBlock(current, width)
 	case blockError:
