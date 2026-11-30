@@ -29,11 +29,12 @@ const (
 
 // 动态状态和折叠提示格式。
 const (
-	textStatusElapsedFormat   = "（%s · Esc 停止）"
-	textStatusCompletedFormat = "完成 · 耗时 %s"
-	textQueuedStatusFormat    = "%d 条排队 · 等待下一轮"
-	textToolMoreLinesFormat   = "… %d more lines"
-	textDiffMoreLinesFormat   = "… %d more diff lines"
+	textStatusElapsedFormat    = "（%s · Esc 停止）"
+	textStatusCompletedFormat  = "完成 · 耗时 %s"
+	textQueuedStatusFormat     = "%d 条排队 · 等待下一轮"
+	textToolMoreLinesFormat    = "… %d more lines"
+	textDiffMoreLinesFormat    = "… %d hidden diff lines"
+	textDiffContextLinesFormat = "… %d context lines"
 )
 
 // A3 快捷键帮助文案，保持英文界面骨架。
@@ -54,9 +55,9 @@ const (
 const (
 	textFooterIdle                = "Enter 发送 · / 命令 · ? 帮助"
 	textFooterRunning             = "Enter 补充 · Tab 排队 · Esc 停止 · ? 帮助"
-	textContextUsagePending       = "上下文 --"
-	textContextUsageFormat        = "上下文 %d%% · %s / %s"
-	textContextUsagePercentFormat = "上下文 %d%%"
+	textContextUsagePending       = "○ 上下文 --"
+	textContextUsageCompactFormat = "%s 上下文 %d%%"
+	textContextUsageTokensFormat  = " · %s / %s"
 )
 
 // 输入框斜杠命令和会话恢复文案。

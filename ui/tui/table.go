@@ -71,6 +71,7 @@ func decorateMarkdownTables(value string, uiTheme theme) string {
 				table.width,
 				table.junctions,
 				uiTheme.faint,
+				uiTheme.tableHeader,
 			)...,
 		)
 		previous = table.end
@@ -118,6 +119,7 @@ func renderMarkdownTable(
 	width int,
 	junctions []int,
 	borderStyle lipgloss.Style,
+	headerStyle lipgloss.Style,
 ) []string {
 	width = max(0, width)
 	output := make([]string, 0, len(lines)+3)
@@ -133,7 +135,21 @@ func renderMarkdownTable(
 			)
 			continue
 		}
+		if index < separator {
+			output = append(
+				output,
+				renderMarkdownTableHeaderRow(line, width, headerStyle, borderStyle),
+			)
+			continue
+		}
 		output = append(output, renderMarkdownTableRow(line, width, borderStyle))
+		// 正文行之间补横线，避免表格只剩外框和表头分隔线。
+		if index > separator && index < len(lines)-1 {
+			output = append(
+				output,
+				renderMarkdownTableBorder('├', '┼', '┤', width, junctions, borderStyle),
+			)
+		}
 	}
 	output = append(
 		output,
@@ -158,6 +174,30 @@ func renderMarkdownTableBorder(
 		}
 	}
 	return borderStyle.Render(string(left) + string(line) + string(right))
+}
+
+// renderMarkdownTableHeaderRow 给表头补外框并使用强调样式。
+func renderMarkdownTableHeaderRow(
+	line string,
+	width int,
+	headerStyle lipgloss.Style,
+	borderStyle lipgloss.Style,
+) string {
+	plain := ansi.Strip(line)
+	plainWidth := ansi.StringWidth(plain)
+	switch {
+	case plainWidth > width:
+		plain = ansi.Truncate(plain, width, "")
+	case plainWidth < width:
+		plain += strings.Repeat(" ", width-plainWidth)
+	}
+	cells := strings.Split(plain, "│")
+	for index, cell := range cells {
+		cells[index] = headerStyle.Render(cell)
+	}
+	return borderStyle.Render("│") +
+		strings.Join(cells, borderStyle.Render("│")) +
+		borderStyle.Render("│")
 }
 
 // renderMarkdownTableRow 给表格内容行补左右外框，并把列分隔线纳入边框色。

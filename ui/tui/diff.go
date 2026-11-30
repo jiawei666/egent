@@ -120,28 +120,73 @@ func (m *model) renderFileChange(
 	if len(rows) == 0 {
 		return ""
 	}
-	visible := compactDiffRows(rows, diffPreviewLines)
-	lines := make([]string, 0, len(visible)+1)
-	for _, row := range visible {
+	visible := selectDiffPreview(rows, diffPreviewLines)
+	lines := make([]string, 0, len(visible.rows)+2)
+	if visible.leadingContext > 0 {
+		lines = append(lines, m.theme.faint.Render(
+			fmt.Sprintf(
+				"      "+textDiffContextLinesFormat,
+				visible.leadingContext,
+			),
+		))
+	}
+	for _, row := range visible.rows {
 		lines = append(lines, m.renderDiffRow(row, width))
 	}
-	if len(visible) < len(rows) {
+	if visible.hidden > 0 {
 		lines = append(lines, m.theme.faint.Render(
 			fmt.Sprintf(
 				"      "+textDiffMoreLinesFormat,
-				len(rows)-len(visible),
+				visible.hidden,
 			),
 		))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// compactDiffRows 保留限定数量的正文行作为预览。
-func compactDiffRows(rows []diffRow, limit int) []diffRow {
-	if len(rows) <= limit {
-		return rows
+// diffPreview 描述 diff 预览窗口以及被折叠的前后行数。
+type diffPreview struct {
+	// rows 是预览中实际显示的行。
+	rows []diffRow
+	// leadingContext 是窗口前被折叠的上下文行数。
+	leadingContext int
+	// hidden 是窗口后被折叠的行数。
+	hidden int
+}
+
+// selectDiffPreview 从第一处变更开始选择预览窗口。
+//
+// 长 diff 开头的上下文行会被折叠成 "… N context lines"，避免预览只显示
+// 接近黑色的上下文行而看不到红绿变更行。
+func selectDiffPreview(rows []diffRow, limit int) diffPreview {
+	if limit <= 0 {
+		return diffPreview{}
 	}
-	return rows[:limit]
+	if len(rows) <= limit {
+		return diffPreview{rows: rows}
+	}
+	firstChange := -1
+	for index, row := range rows {
+		if row.kind != diffContextKind {
+			firstChange = index
+			break
+		}
+	}
+	if firstChange <= 0 {
+		return diffPreview{
+			rows:   rows[:limit],
+			hidden: len(rows) - limit,
+		}
+	}
+	end := firstChange + limit
+	if end > len(rows) {
+		end = len(rows)
+	}
+	return diffPreview{
+		rows:           rows[firstChange:end],
+		leadingContext: firstChange,
+		hidden:         len(rows) - end,
+	}
 }
 
 // renderDiffRow 渲染一行带整行底色的 diff。
@@ -166,10 +211,13 @@ func (m *model) renderDiffRow(row diffRow, width int) string {
 		rowStyle = m.theme.diffRemove
 		markerStyle = m.theme.error
 	}
-	numberStyle := m.theme.diffLineNumber.Background(rowStyle.GetBackground())
-	markerStyle = markerStyle.
-		Background(rowStyle.GetBackground()).
-		Bold(true)
+	numberStyle := m.theme.diffLineNumber
+	markerStyle = markerStyle.Bold(true)
+	if row.kind != diffContextKind {
+		background := rowStyle.GetBackground()
+		numberStyle = numberStyle.Background(background)
+		markerStyle = markerStyle.Background(background)
+	}
 
 	numberPrefix := "    " + oldNumber + " " + newNumber + " "
 	prefixWidth := ansi.StringWidth(numberPrefix) + 2

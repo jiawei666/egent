@@ -64,8 +64,41 @@ func TestMarkdownTableRendersAlignedOuterBorder(t *testing.T) {
 		!strings.Contains(separator, "┼") {
 		t.Fatalf("table separator = %q, want header divider junctions", separator)
 	}
+	separators := 0
+	for _, line := range tableLines {
+		if strings.HasPrefix(line, "├") {
+			separators++
+		}
+	}
+	if separators != 2 {
+		t.Fatalf("table separators = %d, want header plus one row separator:\n%s", separators, plain)
+	}
 	if !strings.Contains(plain, "支持鼠标拖选与") || !strings.Contains(plain, "edit") {
 		t.Fatalf("rendered table lost inline code content:\n%s", plain)
+	}
+}
+
+// TestMarkdownTableHeaderUsesHeaderStyle 验证表头使用加粗的强调样式。
+func TestMarkdownTableHeaderUsesHeaderStyle(t *testing.T) {
+	forceTrueColor(t)
+	uiTheme := newTheme()
+	source := strings.Join([]string{
+		"| 章节 | 内容 |",
+		"| --- | --- |",
+		"| A | B |",
+	}, "\n")
+
+	rendered := newMarkdownRenderer(60, uiTheme).render(source)
+	headerStyle := lastSGRBefore(uiTheme.tableHeader.Render("x"), "x")
+	if headerStyle == "" {
+		t.Fatal("table header style is empty")
+	}
+	if !strings.Contains(rendered, headerStyle) {
+		t.Fatalf(
+			"rendered table does not use the header style %q:\n%q",
+			headerStyle,
+			rendered,
+		)
 	}
 }
 

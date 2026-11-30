@@ -726,7 +726,7 @@ func TestToolFileChangeRendersCompactAndDetailedDiff(t *testing.T) {
 	if strings.Contains(compact, "@@") {
 		t.Fatal("compact transcript contains a hunk header")
 	}
-	if !strings.Contains(compact, "more diff lines") {
+	if !strings.Contains(compact, "hidden diff lines") {
 		t.Fatal("compact transcript does not report hidden diff lines")
 	}
 	if strings.Contains(compact, "ctrl+t") {
@@ -763,13 +763,13 @@ func TestLongToolOutputIsCollapsed(t *testing.T) {
 	if !strings.Contains(compact, "读取 long.txt") {
 		t.Fatal("compact transcript does not contain the tool title")
 	}
-	if !strings.Contains(compact, "line 5") {
+	if !strings.Contains(compact, "line 3") {
 		t.Fatal("compact transcript does not contain the preview limit")
 	}
-	if strings.Contains(compact, "line 6") {
+	if strings.Contains(compact, "line 4") {
 		t.Fatal("compact transcript contains output beyond the preview limit")
 	}
-	if !strings.Contains(compact, "… 2 more lines") {
+	if !strings.Contains(compact, "… 4 more lines") {
 		t.Fatal("compact transcript does not report hidden output lines")
 	}
 	if strings.Contains(compact, "ctrl+t") {

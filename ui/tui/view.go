@@ -124,22 +124,19 @@ func (m *model) renderBlock(current *block, width int) string {
 	return rendered
 }
 
-// renderUserBlock 渲染直接用户输入。
+// renderUserBlock 渲染直接用户输入，并在上下各加一条细线。
 func (m *model) renderUserBlock(current *block, width int) string {
-	text := wrapPlain(ansi.Strip(current.text), max(1, width-2))
+	contentWidth := max(1, width-2)
+	text := wrapPlain(ansi.Strip(current.text), contentWidth)
 	lines := strings.Split(text, "\n")
 	for index := range lines {
-		if index == 0 {
-			lines[index] = "  " + m.theme.prompt.Render("› ") +
-				m.theme.user.Render(lines[index])
-			continue
-		}
-		lines[index] = "    " + m.theme.user.Render(lines[index])
+		lines[index] = "  " + m.theme.user.Render(lines[index])
 	}
 	if current.meta != "" {
 		lines[0] += " " + m.theme.faint.Render("["+current.meta+"]")
 	}
-	return strings.Join(lines, "\n")
+	rule := "  " + m.theme.userRule.Render(strings.Repeat("─", contentWidth))
+	return rule + "\n" + strings.Join(lines, "\n") + "\n" + rule
 }
 
 // renderAssistantBlock 按当前内容渲染 Markdown，并在流式阶段追加光标。
@@ -586,7 +583,7 @@ func (m *model) footerDirectoryLine(width int) string {
 		if len(contextLabels) == 0 {
 			return ""
 		}
-		return m.theme.faint.Render(ansi.Truncate(contextLabels[0], width, "…"))
+		return ansi.Truncate(contextLabels[0], width, "…")
 	}
 	for _, contextLabel := range contextLabels {
 		if line, ok := m.directoryLineWithContext(location, contextLabel, width); ok {
@@ -596,7 +593,7 @@ func (m *model) footerDirectoryLine(width int) string {
 	if len(contextLabels) > 0 {
 		for _, contextLabel := range contextLabels {
 			if ansi.StringWidth(contextLabel) <= width {
-				return m.theme.faint.Render(contextLabel)
+				return contextLabel
 			}
 		}
 	}
@@ -637,7 +634,7 @@ func (m *model) directoryLineWithContext(
 		return "", false
 	}
 	left := m.theme.directory.Render(directoryPrefix + path)
-	right := m.theme.faint.Render(contextLabel)
+	right := contextLabel
 	return left + strings.Repeat(" ", gap) + right, true
 }
 
@@ -647,20 +644,49 @@ func (m *model) contextUsageLabels() []string {
 		return nil
 	}
 	if m.contextUsedTokens <= 0 {
-		return []string{textContextUsagePending}
+		return []string{m.theme.faint.Render(textContextUsagePending)}
 	}
 	percent := (m.contextUsedTokens*100 + m.contextWindow/2) / m.contextWindow
-	full := fmt.Sprintf(
-		textContextUsageFormat,
+	usage := fmt.Sprintf(
+		textContextUsageCompactFormat,
+		contextRing(percent),
 		percent,
+	)
+	compact := m.contextUsageStyle(percent).Render(usage)
+	full := compact + m.theme.faint.Render(fmt.Sprintf(
+		textContextUsageTokensFormat,
 		formatTokenCount(m.contextUsedTokens),
 		formatTokenCount(m.contextWindow),
-	)
-	compact := fmt.Sprintf(textContextUsagePercentFormat, percent)
-	if full == compact {
-		return []string{full}
-	}
+	))
 	return []string{full, compact}
+}
+
+// contextRing 返回表示上下文占用比例的圆环。
+func contextRing(percent int) string {
+	switch {
+	case percent <= 0:
+		return "○"
+	case percent <= 25:
+		return "◔"
+	case percent <= 50:
+		return "◑"
+	case percent <= 75:
+		return "◕"
+	default:
+		return "●"
+	}
+}
+
+// contextUsageStyle 根据占用比例返回进度圈和百分比的强调样式。
+func (m *model) contextUsageStyle(percent int) lipgloss.Style {
+	switch {
+	case percent >= 80:
+		return m.theme.error
+	case percent >= 50:
+		return m.theme.warning
+	default:
+		return m.theme.success
+	}
 }
 
 // formatTokenCount 把 token 数格式化为带 k 或 M 单位的紧凑文本。

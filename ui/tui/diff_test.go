@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
 )
 
 // TestParseUnifiedDiffSkipsHunkHeaders 验证 hunk 头只用于定位行号，
@@ -38,6 +39,78 @@ func TestParseUnifiedDiffSkipsHunkHeaders(t *testing.T) {
 		rows[2].oldLine != 2 ||
 		rows[2].newLine != 2 {
 		t.Fatalf("context row = %#v, want old and new line 2", rows[2])
+	}
+}
+
+// TestSelectDiffPreviewSkipsLeadingContext 验证长 diff 的预览会折叠开头的
+// 上下文行，并从第一处变更开始显示。
+func TestSelectDiffPreviewSkipsLeadingContext(t *testing.T) {
+	rows := make([]diffRow, 0, 10)
+	for index := 0; index < 6; index++ {
+		rows = append(rows, diffRow{kind: diffContextKind, text: "context"})
+	}
+	rows = append(rows, diffRow{kind: diffAddedKind, text: "added"})
+	for index := 0; index < 3; index++ {
+		rows = append(rows, diffRow{kind: diffContextKind, text: "tail"})
+	}
+
+	preview := selectDiffPreview(rows, 2)
+	if preview.leadingContext != 6 {
+		t.Fatalf("leading context = %d, want 6", preview.leadingContext)
+	}
+	if len(preview.rows) != 2 || preview.rows[0].kind != diffAddedKind {
+		t.Fatalf("preview rows = %#v, want the added row first", preview.rows)
+	}
+	if preview.hidden != 2 {
+		t.Fatalf("hidden rows = %d, want 2", preview.hidden)
+	}
+}
+
+// TestRenderFileChangeCollapsesLeadingContext 验证 diff 预览会先折叠开头的
+// 上下文行，再显示变更行。
+func TestRenderFileChangeCollapsesLeadingContext(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	lines := []string{
+		"@@ -78,3 +78,9 @@",
+		" \t}",
+		" \t}",
+		" ",
+	}
+	for index := 0; index < 6; index++ {
+		lines = append(lines, "+\tnewLine()")
+	}
+	change := domain.FileChange{
+		Path:        "main.go",
+		Kind:        domain.FileChangeUpdated,
+		UnifiedDiff: strings.Join(lines, "\n"),
+		AddedLines:  6,
+	}
+
+	rendered := ansi.Strip(current.renderFileChange(change, 100))
+	if !strings.Contains(rendered, "3 context lines") {
+		t.Fatalf("rendered diff = %q, want collapsed leading context", rendered)
+	}
+	if !strings.Contains(rendered, "newLine()") {
+		t.Fatalf("rendered diff = %q, want the first added row", rendered)
+	}
+	if !strings.Contains(rendered, "hidden diff lines") {
+		t.Fatalf("rendered diff = %q, want hidden diff hint", rendered)
+	}
+}
+
+// TestContextDiffRowHasNoBackground 验证未变化的上下文行不铺底色。
+func TestContextDiffRowHasNoBackground(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	row := current.renderDiffRow(diffRow{
+		kind:    diffContextKind,
+		oldLine: 1,
+		newLine: 1,
+		text:    "context",
+	}, 72)
+	if strings.Contains(row, "48;2;") {
+		t.Fatalf("context diff row = %q, want no background", row)
 	}
 }
 

@@ -10,7 +10,7 @@ import (
 
 const (
 	// compactToolOutputLines 是 compact 视图中普通工具结果的预览行数。
-	compactToolOutputLines = 5
+	compactToolOutputLines = 3
 	// diffPreviewLines 是 compact 视图中 diff 的预览行数。
 	diffPreviewLines = 3
 	// maxComposerLines 是底部输入框自动增长的最大显示行数。
