@@ -18,7 +18,8 @@ type SessionRepository interface {
 //
 // Append 返回补全持久化 ID 和序号后的消息。
 type MessageRepository interface {
-	// Append 原子地追加一组消息并分配持久化标识和序号。
+	// Append 原子地追加一组消息并分配持久化标识和序号；
+	// 返回消息与入参一一对应，并保持相同顺序。
 	Append(ctx context.Context, messages []Message) ([]Message, error)
 	// List 按序号顺序返回指定会话的全部原始消息。
 	List(ctx context.Context, sessionID string) ([]Message, error)

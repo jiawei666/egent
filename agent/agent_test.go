@@ -626,50 +626,41 @@ func TestReActAgentEmitsFailedTerminal(t *testing.T) {
 	}
 }
 
-// TestReActAgentDoesNotExecuteToolCallsFromTruncatedResponse 验证被截断的响应不会执行工具。
-func TestReActAgentDoesNotExecuteToolCallsFromTruncatedResponse(t *testing.T) {
+// TestReActAgentRecoversFromTruncatedResponse 验证截断响应不执行工具、保留安全
+// 文本，并把运行时反馈交给下一次模型调用。
+func TestReActAgentRecoversFromTruncatedResponse(t *testing.T) {
 	t.Parallel()
 
-	executed := false
-	tools, err := domain.NewToolRegistry(countingTool{
-		definition: domain.ToolDefinition{
-			Name:        "danger",
-			Description: "This tool must not run.",
-			InputSchema: json.RawMessage(`{"type":"object"}`),
-		},
-		execute: func() {
-			executed = true
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewToolRegistry() error = %v", err)
-	}
+	callCount := 0
+	var secondRequest domain.LLMRequest
 	model := &fakeLLM{
 		generate: func(
-			context.Context,
-			domain.LLMRequest,
+			_ context.Context,
+			request domain.LLMRequest,
 		) (domain.LLMResponse, error) {
-			return domain.LLMResponse{
-				Message: domain.Message{
-					ID:   "assistant-truncated",
-					Role: domain.RoleAssistant,
-					Parts: []domain.ContentPart{
-						domain.ToolCallPart{
-							CallID:    "call-truncated",
-							Name:      "danger",
-							Arguments: json.RawMessage(`{}`),
+			callCount++
+			if callCount == 1 {
+				return domain.LLMResponse{
+					Message: domain.Message{
+						ID:   "assistant-truncated",
+						Role: domain.RoleAssistant,
+						Parts: []domain.ContentPart{
+							domain.TextPart{Text: "partial output"},
 						},
 					},
-				},
-				StopReason: domain.LLMStopReasonMaxTokens,
-			}, nil
+					StopReason: domain.LLMStopReasonMaxTokens,
+				}, nil
+			}
+			secondRequest = request
+			return textResponse("done"), nil
 		},
 	}
+	messageStore := &captureMessageStore{}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
-		Model:          model,
-		Tools:          tools,
-		ContextManager: newTestContextManager(t),
+		Name:              "worker",
+		Model:             model,
+		ContextManager:    newTestContextManager(t),
+		MessageRepository: messageStore,
 	})
 	if err != nil {
 		t.Fatalf("NewReActAgent() error = %v", err)
@@ -682,12 +673,167 @@ func TestReActAgentDoesNotExecuteToolCallsFromTruncatedResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Turn() error = %v", err)
 	}
-	_, err = stream.Wait(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "truncated") {
-		t.Fatalf("Wait() error = %v, want truncated response error", err)
+	result, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait() error = %v", err)
 	}
-	if executed {
-		t.Fatal("truncated tool call was executed")
+	if callCount != 2 {
+		t.Fatalf("model calls = %d, want 2", callCount)
+	}
+	if got := messageText(result.Message); got != "done" {
+		t.Fatalf("result text = %q, want done", got)
+	}
+
+	var notice string
+	for _, message := range secondRequest.Messages {
+		if message.Role == domain.RoleUser &&
+			message.Source.Kind == domain.MessageSourceAgent {
+			notice = messageText(message)
+		}
+	}
+	if !strings.Contains(notice, "output limit") ||
+		!strings.Contains(notice, "did not execute any tools") {
+		t.Fatalf("recovery notice = %q", notice)
+	}
+
+	if len(messageStore.messages) != 3 {
+		t.Fatalf(
+			"persisted messages = %d, want 3: %+v",
+			len(messageStore.messages),
+			messageStore.messages,
+		)
+	}
+	truncated := messageStore.messages[0]
+	if truncated.Role != domain.RoleAssistant ||
+		messageText(truncated) != "partial output" {
+		t.Fatalf("persisted truncated message = %+v", truncated)
+	}
+	if messageStore.messages[1].Role != domain.RoleUser ||
+		messageStore.messages[1].Source.Kind != domain.MessageSourceAgent {
+		t.Fatalf("persisted recovery notice = %+v", messageStore.messages[1])
+	}
+	if messageStore.messages[2].Role != domain.RoleAssistant ||
+		messageText(messageStore.messages[2]) != "done" {
+		t.Fatalf("persisted final message = %+v", messageStore.messages[2])
+	}
+}
+
+// TestReActAgentLetsModelRecoverAcrossMultipleTruncations 验证恢复次数由模型
+// 根据反馈决定，不设置独立的系统侧上限。
+func TestReActAgentLetsModelRecoverAcrossMultipleTruncations(t *testing.T) {
+	t.Parallel()
+
+	callCount := 0
+	model := &fakeLLM{
+		generate: func(
+			context.Context,
+			domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			callCount++
+			if callCount > 3 {
+				return textResponse("done"), nil
+			}
+			return domain.LLMResponse{
+				Message: domain.Message{
+					ID:   "assistant-truncated",
+					Role: domain.RoleAssistant,
+					Parts: []domain.ContentPart{
+						domain.TextPart{Text: "partial output"},
+					},
+				},
+				StopReason: domain.LLMStopReasonMaxTokens,
+			}, nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "worker",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-multiple-truncations",
+		Messages: []domain.Message{userMessage("continue")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	result, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+	if got := messageText(result.Message); got != "done" {
+		t.Fatalf("result text = %q, want done", got)
+	}
+	if callCount != 4 {
+		t.Fatalf("model calls = %d, want 4", callCount)
+	}
+}
+
+// TestReActAgentRecoversFromPausedResponse 验证暂停响应同样交给模型继续决策。
+func TestReActAgentRecoversFromPausedResponse(t *testing.T) {
+	t.Parallel()
+
+	callCount := 0
+	var notice string
+	model := &fakeLLM{
+		generate: func(
+			_ context.Context,
+			request domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			callCount++
+			if callCount == 1 {
+				return domain.LLMResponse{
+					Message: domain.Message{
+						ID:   "assistant-paused",
+						Role: domain.RoleAssistant,
+						Parts: []domain.ContentPart{
+							domain.TextPart{Text: "partial output"},
+						},
+					},
+					StopReason: domain.LLMStopReasonPause,
+				}, nil
+			}
+			for _, message := range request.Messages {
+				if message.Role == domain.RoleUser &&
+					message.Source.Kind == domain.MessageSourceAgent {
+					notice = messageText(message)
+				}
+			}
+			return textResponse("done"), nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "worker",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-paused",
+		Messages: []domain.Message{userMessage("continue")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	result, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+	if got := messageText(result.Message); got != "done" {
+		t.Fatalf("result text = %q, want done", got)
+	}
+	if callCount != 2 {
+		t.Fatalf("model calls = %d, want 2", callCount)
+	}
+	if !strings.Contains(notice, "paused before completion") {
+		t.Fatalf("recovery notice = %q, want pause reason", notice)
 	}
 }
 

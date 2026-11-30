@@ -64,7 +64,7 @@ type LLMRequest struct {
 type LLMResponse struct {
 	// ID 是提供商返回的响应标识。
 	ID string
-	// Message 是归一化后的助手消息。
+	// Message 是归一化后的助手消息；StopReason 不是 ToolCalls 时不得包含工具调用。
 	Message Message
 	// StopReason 表示模型停止生成的原因。
 	StopReason LLMStopReason
@@ -86,6 +86,8 @@ const (
 	LLMStopReasonStopSequence LLMStopReason = "stop_sequence"
 	// LLMStopReasonRefusal 表示模型拒绝继续生成。
 	LLMStopReasonRefusal LLMStopReason = "refusal"
+	// LLMStopReasonInvalidOutput 表示响应已返回，但工具参数无法安全归一化。
+	LLMStopReasonInvalidOutput LLMStopReason = "invalid_output"
 	// LLMStopReasonPause 表示模型暂停生成。
 	LLMStopReasonPause LLMStopReason = "pause"
 	// LLMStopReasonOther 表示提供商返回了无法归类的停止原因。

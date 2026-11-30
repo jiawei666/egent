@@ -309,18 +309,6 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				prepared.EstimatedInputTokens,
 				response.Usage,
 			)
-			if response.StopReason == domain.LLMStopReasonMaxTokens {
-				callErr := fmt.Errorf(
-					"agent: model output was truncated at %d max tokens",
-					prepared.Request.MaxTokens,
-				)
-				writer.emit(domain.TurnEvent{
-					Type:      domain.EventStepFailed,
-					StepIndex: step,
-					Err:       callErr,
-				})
-				return StepResult{}, callErr
-			}
 
 			assistant := cloneMessage(response.Message)
 			assistant.ID = ensureMessageID(assistant.ID, "assistant")
@@ -340,15 +328,25 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				Usage:     &usageCopy,
 			})
 
-			calls := toolCalls(assistant)
-			if len(calls) == 0 {
-				persistedFinal, persistErr := a.persistMessages(
-					ctx,
-					[]domain.Message{assistant},
-				)
+			needsRecovery := shouldContinueWithModel(response.StopReason)
+			persistAssistant := len(assistant.Parts) > 0
+			messagesToPersist := make([]domain.Message, 0, 2)
+			if persistAssistant {
+				messagesToPersist = append(messagesToPersist, assistant)
+			}
+			if needsRecovery {
+				messagesToPersist = append(messagesToPersist, newModelRecoveryMessage(
+					turnContext,
+					step,
+					response.StopReason,
+					prepared.Request.MaxTokens,
+				))
+			}
+			if len(messagesToPersist) > 0 {
+				savedMessages, persistErr := a.persistMessages(ctx, messagesToPersist)
 				if persistErr != nil {
 					callErr := fmt.Errorf(
-						"agent: persist final assistant message: %w",
+						"agent: persist model step messages: %w",
 						persistErr,
 					)
 					writer.emit(domain.TurnEvent{
@@ -358,14 +356,23 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					})
 					return StepResult{}, callErr
 				}
-				if len(persistedFinal) > 0 {
-					assistant = persistedFinal[0]
+				if persistAssistant {
+					// Append 保持入参顺序，assistant 是 messagesToPersist 的第一个元素。
+					assistant = savedMessages[0]
 				}
-				messages = append(messages, assistant)
+				messages = append(messages, savedMessages...)
+			}
+
+			calls := toolCalls(assistant)
+			if needsRecovery || len(calls) == 0 {
 				writer.emit(domain.TurnEvent{
 					Type:      domain.EventStepCompleted,
 					StepIndex: step,
 				})
+				if needsRecovery {
+					// 步骤已完成，但轮次未结束；空结果让循环继续调用模型。
+					return StepResult{}, nil
+				}
 				return StepResult{
 					Done: true,
 					Result: domain.TurnResult{
@@ -374,24 +381,6 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					},
 				}, nil
 			}
-
-			persistedAssistant, persistErr := a.persistMessages(
-				ctx,
-				[]domain.Message{assistant},
-			)
-			if persistErr != nil {
-				callErr := fmt.Errorf("agent: persist assistant message: %w", persistErr)
-				writer.emit(domain.TurnEvent{
-					Type:      domain.EventStepFailed,
-					StepIndex: step,
-					Err:       callErr,
-				})
-				return StepResult{}, callErr
-			}
-			if len(persistedAssistant) > 0 {
-				assistant = persistedAssistant[0]
-			}
-			messages = append(messages, assistant)
 
 			results := a.executeToolCalls(ctx, calls, toolCall, writer, step)
 

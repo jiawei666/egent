@@ -186,7 +186,8 @@ func anthropicDomainResponse(
 	if response == nil {
 		return domain.LLMResponse{}, fmt.Errorf("anthropic: response is nil")
 	}
-	parts, err := anthropicOutput(response.Content)
+	stopReason := anthropicStopReason(string(response.StopReason))
+	parts, stopReason, err := anthropicOutput(response.Content, stopReason)
 	if err != nil {
 		return domain.LLMResponse{}, fmt.Errorf("anthropic: decode output: %w", err)
 	}
@@ -205,7 +206,7 @@ func anthropicDomainResponse(
 			Parts:     parts,
 			CreatedAt: time.Now().In(location),
 		},
-		StopReason: anthropicStopReason(string(response.StopReason)),
+		StopReason: stopReason,
 		Usage:      usage,
 	}, nil
 }
@@ -532,22 +533,35 @@ func anthropicReasoningBlock(part domain.ReasoningPart) (*anthropic.ContentBlock
 	return &block, nil
 }
 
-// anthropicOutput 把 Anthropic 输出块解码为领域内容分段。
-func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart, error) {
+// anthropicOutput 把 Anthropic 输出块解码为领域内容分段；只有正常请求工具时
+// 才解析工具调用。
+func anthropicOutput(
+	blocks []anthropic.ContentBlockUnion,
+	stopReason domain.LLMStopReason,
+) ([]domain.ContentPart, domain.LLMStopReason, error) {
 	parts := make([]domain.ContentPart, 0, len(blocks))
 	webSearchIndex := make(map[string]int)
+	invalidToolCalls := false
 	for _, item := range blocks {
 		switch block := item.AsAny().(type) {
 		case anthropic.TextBlock:
 			parts = append(parts, domain.TextPart{Text: block.Text})
 		case anthropic.ToolUseBlock:
+			if stopReason != domain.LLMStopReasonToolCalls {
+				continue
+			}
+			if invalidToolCalls {
+				continue
+			}
 			input, err := decodeJSONObject(block.Input)
 			if err != nil {
-				return nil, fmt.Errorf("tool call %q input: %w", block.ID, err)
+				invalidToolCalls = true
+				continue
 			}
 			encodedInput, err := json.Marshal(input)
 			if err != nil {
-				return nil, err
+				invalidToolCalls = true
+				continue
 			}
 			parts = append(parts, domain.ToolCallPart{
 				CallID:    block.ID,
@@ -592,10 +606,13 @@ func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart
 				ProviderData: append(json.RawMessage(nil), item.RawJSON()...),
 			})
 		default:
-			return nil, fmt.Errorf("unsupported content block type %q", item.Type)
+			return nil, "", fmt.Errorf("unsupported content block type %q", item.Type)
 		}
 	}
-	return parts, nil
+	if invalidToolCalls {
+		return withoutToolCalls(parts), domain.LLMStopReasonInvalidOutput, nil
+	}
+	return parts, stopReason, nil
 }
 
 // anthropicServerToolUseQuery 从服务端工具输入中提取搜索查询。

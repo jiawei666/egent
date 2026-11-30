@@ -6,7 +6,7 @@ const (
 	// DefaultContextWindow 是未知模型使用的保守上下文窗口。
 	DefaultContextWindow = 1_000_000
 	// DefaultMaxTokens 是单次响应的固定输出上限。
-	DefaultMaxTokens = 8192
+	DefaultMaxTokens = 32_768
 	// DefaultReasoningSummary 是 OpenAI 请求固定的推理摘要级别。
 	DefaultReasoningSummary = "auto"
 )

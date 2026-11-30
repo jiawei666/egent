@@ -177,12 +177,13 @@ func TestOpenAIOutputParsesWebSearchCall(t *testing.T) {
 		t.Fatalf("json.Unmarshal(response) error = %v", err)
 	}
 
-	parts, stopReason, err := openAIOutput(&response)
+	stopReason := openAIStopReason(&response)
+	parts, outputStopReason, err := openAIOutput(&response, stopReason)
 	if err != nil {
 		t.Fatalf("openAIOutput() error = %v", err)
 	}
-	if stopReason != domain.LLMStopReasonEndTurn {
-		t.Fatalf("stop reason = %q", stopReason)
+	if outputStopReason != domain.LLMStopReasonEndTurn {
+		t.Fatalf("stop reason = %q", outputStopReason)
 	}
 
 	var search *domain.WebSearchPart
@@ -203,5 +204,124 @@ func TestOpenAIOutputParsesWebSearchCall(t *testing.T) {
 	}
 	if search.Provider != "openai" {
 		t.Fatalf("web search provider = %q", search.Provider)
+	}
+}
+
+// TestOpenAIOutputSkipsUnparseableToolCallsWhenTruncated 验证输出截断时不会解析
+// 半截工具参数，也不会把不可执行的调用交给上层。
+func TestOpenAIOutputSkipsUnparseableToolCallsWhenTruncated(t *testing.T) {
+	const payload = `{
+		"id": "resp_truncated",
+		"object": "response",
+		"created_at": 1,
+		"status": "incomplete",
+		"model": "test-model",
+		"incomplete_details": {"reason": "max_output_tokens"},
+		"output": [
+			{
+				"id": "msg_1",
+				"type": "message",
+				"status": "incomplete",
+				"role": "assistant",
+				"content": [{
+					"type": "output_text",
+					"text": "partial output",
+					"annotations": []
+				}]
+			},
+			{
+				"id": "fc_1",
+				"type": "function_call",
+				"status": "incomplete",
+				"call_id": "call_1",
+				"name": "write",
+				"arguments": "{\"path\":\"share-flow.html\",\"content\":\"<!doctype"
+			}
+		]
+	}`
+	var response responses.Response
+	if err := json.Unmarshal([]byte(payload), &response); err != nil {
+		t.Fatalf("json.Unmarshal(response) error = %v", err)
+	}
+
+	stopReason := openAIStopReason(&response)
+	parts, outputStopReason, err := openAIOutput(&response, stopReason)
+	if err != nil {
+		t.Fatalf("openAIOutput() error = %v", err)
+	}
+	if outputStopReason != domain.LLMStopReasonMaxTokens {
+		t.Fatalf("stop reason = %q, want max_tokens", outputStopReason)
+	}
+
+	var text string
+	for _, part := range parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			text += value.Text
+		case domain.ToolCallPart:
+			t.Fatalf("truncated tool call was preserved: %+v", value)
+		}
+	}
+	if text != "partial output" {
+		t.Fatalf("text = %q, want partial output", text)
+	}
+}
+
+// TestOpenAIOutputMarksInvalidToolCallsWhenComplete 验证完整响应中的非法工具
+// 参数会丢弃调用、保留安全文本，并标记为可交给模型处理的输出错误。
+func TestOpenAIOutputMarksInvalidToolCallsWhenComplete(t *testing.T) {
+	const payload = `{
+		"id": "resp_complete",
+		"object": "response",
+		"created_at": 1,
+		"status": "completed",
+		"model": "test-model",
+		"output": [
+			{
+				"id": "msg_1",
+				"type": "message",
+				"status": "completed",
+				"role": "assistant",
+				"content": [{
+					"type": "output_text",
+					"text": "safe text",
+					"annotations": []
+				}]
+			},
+			{
+				"id": "fc_1",
+				"type": "function_call",
+				"status": "completed",
+				"call_id": "call_1",
+				"name": "write",
+				"arguments": "{"
+			}
+		]
+	}`
+	var response responses.Response
+	if err := json.Unmarshal([]byte(payload), &response); err != nil {
+		t.Fatalf("json.Unmarshal(response) error = %v", err)
+	}
+
+	stopReason := openAIStopReason(&response)
+	parts, outputStopReason, err := openAIOutput(&response, stopReason)
+	if err != nil {
+		t.Fatalf("openAIOutput() error = %v", err)
+	}
+	if outputStopReason != domain.LLMStopReasonInvalidOutput {
+		t.Fatalf("stop reason = %q, want invalid_output", outputStopReason)
+	}
+
+	var text string
+	for _, part := range parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			text += value.Text
+		case domain.ToolCallPart:
+			t.Fatalf("invalid tool call was preserved: %+v", value)
+		}
+	}
+	if text != "safe text" {
+		t.Fatalf("text = %q, want safe text", text)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/jiawei666/egent/domain"
@@ -119,9 +120,15 @@ func TestAnthropicOutputMergesWebSearchBlocks(t *testing.T) {
 		t.Fatalf("json.Unmarshal(message) error = %v", err)
 	}
 
-	parts, err := anthropicOutput(message.Content)
+	parts, outputStopReason, err := anthropicOutput(
+		message.Content,
+		domain.LLMStopReasonEndTurn,
+	)
 	if err != nil {
 		t.Fatalf("anthropicOutput() error = %v", err)
+	}
+	if outputStopReason != domain.LLMStopReasonEndTurn {
+		t.Fatalf("stop reason = %q, want end_turn", outputStopReason)
 	}
 
 	var search *domain.WebSearchPart
@@ -147,5 +154,101 @@ func TestAnthropicOutputMergesWebSearchBlocks(t *testing.T) {
 	}
 	if text != "answer" {
 		t.Fatalf("text = %q", text)
+	}
+}
+
+// TestAnthropicOutputSkipsToolUseWhenTruncated 验证输出截断时不保留工具调用。
+func TestAnthropicOutputSkipsToolUseWhenTruncated(t *testing.T) {
+	const payload = `{
+		"id": "msg_truncated",
+		"type": "message",
+		"role": "assistant",
+		"model": "test-model",
+		"stop_reason": "max_tokens",
+		"content": [
+			{"type": "text", "text": "partial output"},
+			{
+				"type": "tool_use",
+				"id": "toolu_1",
+				"name": "write",
+				"input": {"path": "share-flow.html"}
+			}
+		],
+		"usage": {"input_tokens": 1, "output_tokens": 2}
+	}`
+	var message anthropic.Message
+	if err := json.Unmarshal([]byte(payload), &message); err != nil {
+		t.Fatalf("json.Unmarshal(message) error = %v", err)
+	}
+
+	response, err := anthropicDomainResponse(&message, time.UTC)
+	if err != nil {
+		t.Fatalf("anthropicDomainResponse() error = %v", err)
+	}
+	if response.StopReason != domain.LLMStopReasonMaxTokens {
+		t.Fatalf("stop reason = %q, want max_tokens", response.StopReason)
+	}
+
+	var text string
+	for _, part := range response.Message.Parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			text += value.Text
+		case domain.ToolCallPart:
+			t.Fatalf("truncated tool call was preserved: %+v", value)
+		}
+	}
+	if text != "partial output" {
+		t.Fatalf("text = %q, want partial output", text)
+	}
+}
+
+// TestAnthropicOutputMarksInvalidToolUseWhenComplete 验证完整响应中的非法工具
+// 参数会丢弃调用、保留安全文本，并标记为可交给模型处理的输出错误。
+func TestAnthropicOutputMarksInvalidToolUseWhenComplete(t *testing.T) {
+	const payload = `{
+		"id": "msg_invalid",
+		"type": "message",
+		"role": "assistant",
+		"model": "test-model",
+		"stop_reason": "tool_use",
+		"content": [
+			{"type": "text", "text": "safe text"},
+			{
+				"type": "tool_use",
+				"id": "toolu_bad",
+				"name": "write",
+				"input": "not an object"
+			}
+		],
+		"usage": {"input_tokens": 1, "output_tokens": 2}
+	}`
+	var message anthropic.Message
+	if err := json.Unmarshal([]byte(payload), &message); err != nil {
+		t.Fatalf("json.Unmarshal(message) error = %v", err)
+	}
+
+	response, err := anthropicDomainResponse(&message, time.UTC)
+	if err != nil {
+		t.Fatalf("anthropicDomainResponse() error = %v", err)
+	}
+	if response.StopReason != domain.LLMStopReasonInvalidOutput {
+		t.Fatalf(
+			"stop reason = %q, want invalid_output",
+			response.StopReason,
+		)
+	}
+
+	var text string
+	for _, part := range response.Message.Parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			text += value.Text
+		case domain.ToolCallPart:
+			t.Fatalf("invalid tool call was preserved: %+v", value)
+		}
+	}
+	if text != "safe text" {
+		t.Fatalf("text = %q, want safe text", text)
 	}
 }

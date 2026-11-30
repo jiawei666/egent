@@ -223,7 +223,8 @@ func openAIDomainResponse(
 	if response == nil {
 		return domain.LLMResponse{}, fmt.Errorf("openai: response is nil")
 	}
-	parts, stopReason, err := openAIOutput(response)
+	stopReason := openAIStopReason(response)
+	parts, stopReason, err := openAIOutput(response, stopReason)
 	if err != nil {
 		return domain.LLMResponse{}, fmt.Errorf("openai: decode output: %w", err)
 	}
@@ -432,11 +433,51 @@ func openAIReasoningItem(part domain.ReasoningPart) (*responses.ResponseInputIte
 	return &responses.ResponseInputItemUnionParam{OfReasoning: &reasoning}, nil
 }
 
-// openAIOutput 解码 OpenAI 输出项并推导停止原因。
-func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LLMStopReason, error) {
-	parts := make([]domain.ContentPart, 0, len(response.Output))
+// openAIStopReason 根据响应完成状态和输出类型推导停止原因，不解析工具参数。
+func openAIStopReason(response *responses.Response) domain.LLMStopReason {
+	if response.JSON.IncompleteDetails.Valid() {
+		switch response.IncompleteDetails.Reason {
+		case "max_output_tokens":
+			return domain.LLMStopReasonMaxTokens
+		case "content_filter":
+			return domain.LLMStopReasonRefusal
+		default:
+			return domain.LLMStopReasonOther
+		}
+	}
+
 	hasToolCalls := false
 	hasRefusal := false
+	for _, item := range response.Output {
+		switch value := item.AsAny().(type) {
+		case responses.ResponseOutputMessage:
+			for _, content := range value.Content {
+				if _, ok := content.AsAny().(responses.ResponseOutputRefusal); ok {
+					hasRefusal = true
+				}
+			}
+		case responses.ResponseFunctionToolCall:
+			hasToolCalls = true
+		}
+	}
+
+	switch {
+	case hasToolCalls:
+		return domain.LLMStopReasonToolCalls
+	case hasRefusal:
+		return domain.LLMStopReasonRefusal
+	default:
+		return domain.LLMStopReasonEndTurn
+	}
+}
+
+// openAIOutput 解码 OpenAI 输出项；只有正常请求工具时才解析工具参数。
+func openAIOutput(
+	response *responses.Response,
+	stopReason domain.LLMStopReason,
+) ([]domain.ContentPart, domain.LLMStopReason, error) {
+	parts := make([]domain.ContentPart, 0, len(response.Output))
+	invalidToolCalls := false
 
 	for _, item := range response.Output {
 		switch value := item.AsAny().(type) {
@@ -448,24 +489,33 @@ func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LL
 						parts = append(parts, domain.TextPart{Text: block.Text})
 					}
 				case responses.ResponseOutputRefusal:
-					hasRefusal = true
 					if block.Refusal != "" {
 						parts = append(parts, domain.TextPart{Text: block.Refusal})
 					}
 				default:
-					return nil, "", fmt.Errorf("unsupported message content type %q", content.Type)
+					return nil, "", fmt.Errorf(
+						"unsupported message content type %q",
+						content.Type,
+					)
 				}
 			}
 		case responses.ResponseFunctionToolCall:
+			if stopReason != domain.LLMStopReasonToolCalls {
+				continue
+			}
+			if invalidToolCalls {
+				continue
+			}
 			arguments, err := decodeJSONObject(json.RawMessage(value.Arguments))
 			if err != nil {
-				return nil, "", fmt.Errorf("function call %q arguments: %w", value.CallID, err)
+				invalidToolCalls = true
+				continue
 			}
 			encodedArguments, err := json.Marshal(arguments)
 			if err != nil {
-				return nil, "", err
+				invalidToolCalls = true
+				continue
 			}
-			hasToolCalls = true
 			parts = append(parts, domain.ToolCallPart{
 				CallID:    value.CallID,
 				Name:      value.Name,
@@ -483,22 +533,8 @@ func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LL
 			return nil, "", fmt.Errorf("unsupported output item type %q", item.Type)
 		}
 	}
-
-	stopReason := domain.LLMStopReasonEndTurn
-	switch {
-	case hasToolCalls:
-		stopReason = domain.LLMStopReasonToolCalls
-	case hasRefusal:
-		stopReason = domain.LLMStopReasonRefusal
-	case response.JSON.IncompleteDetails.Valid():
-		switch response.IncompleteDetails.Reason {
-		case "max_output_tokens":
-			stopReason = domain.LLMStopReasonMaxTokens
-		case "content_filter":
-			stopReason = domain.LLMStopReasonRefusal
-		default:
-			stopReason = domain.LLMStopReasonOther
-		}
+	if invalidToolCalls {
+		return withoutToolCalls(parts), domain.LLMStopReasonInvalidOutput, nil
 	}
 	return parts, stopReason, nil
 }
