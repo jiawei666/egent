@@ -8,3 +8,7 @@ egent.db
 egent.db-shm
 egent.db-wal
 /log/
+
+# npm 平台二进制由 scripts/build-npm.sh 生成
+/npm/packages/*/bin/
+/npm/*.tgz

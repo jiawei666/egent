@@ -28,7 +28,7 @@
 | `prompts/` | 稳定系统提示词模板、运行时上下文构建和 `AGENTS.md` 加载；只依赖标准库。 |
 | `tools/` | 文件、搜索、命令和计划更新等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
 | `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令和会话恢复；只依赖 Runtime/领域接口消费事件。 |
-| `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取，`model_catalog*.go` 维护内置模型窗口。 |
+| `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
 | `storage/sqlite/migration/` | Goose 迁移执行器；版本化 SQL 放在 `migrations/`，通过 `go:embed` 嵌入。 |
@@ -36,9 +36,11 @@
 | `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
 | `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
 | `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
-| `log/` | 本地运行日志目录；默认追加写入 `log/egent.log`，不纳入版本控制。 |
+| `log/` | 本地联调日志目录；默认日志写入 `~/.egent/log/egent.log`，该目录不纳入版本控制。 |
 | `main.go` | 应用启动与依赖装配入口；实现状态见下文。 |
 | `cmd/trace-smoke/` | 使用假模型和假工具向真实 Langfuse 发送验收 trace 的独立命令。 |
+| `npm/` | npm 主包 `@jiawei666/egent`、启动器 `bin/egent.js` 和 `packages/` 下的平台子包；子包只存放构建产物，不提交二进制。 |
+| `scripts/` | `build-npm.sh` 交叉编译 macOS/Linux/Windows 的 x64 与 arm64 二进制并同步版本，`publish-npm.sh` 按“先平台子包、后主包”的顺序发布。 |
 
 测试文件放在被测包内，沿用 `*_test.go` 命名。
 
@@ -147,8 +149,12 @@
   明确表达。
 - 工具在轮次使用前完成注册，使用期间保持集合与定义顺序稳定，避免数据竞争
   和无谓的提示缓存变化。
-- 配置统一由 `config.Load` 读取，进程环境变量优先于 `.env`。新增配置同步
-  更新 `config/item.go`、加载与校验逻辑、`.env.example` 及对应测试；
+- 配置统一由 `config.Load` 读取，分开发模式和用户模式：当前目录 `.env` 含
+  `EGENT_` 变量时只读 `.env` 和进程环境变量，不读取也不创建用户配置；否则读取
+  `~/.egent/config.json`，缺失时自动生成模板。进程环境变量在两种模式下都优先。
+  用户配置文件用 JSON，由 `config/home.go` 固定定位到 `~/.egent`、生成模板和
+  严格解析，未知字段直接报错。新增配置同步更新 `config/item.go`、
+  `config/home.go`、加载与校验逻辑、`.env.example`、`README.md` 及对应测试；
   `domain` 和核心循环不自行读取环境变量。
 - 联网搜索使用提供商原生服务端工具：OpenAI Responses 的 `web_search`、
   Anthropic Messages 的 `web_search_20250305`，由 `EGENT_WEB_SEARCH_ENABLED`
@@ -187,6 +193,7 @@
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
+| 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`main.go`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
 | 修改计划工具或 TUI 计划展示 | `domain/plan.go`、`tools/update_plan.go`、`ui/tui/model.go`、`ui/tui/plan.go`；计划更新仍使用普通工具事件，不新增事件类型。 |
 

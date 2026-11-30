@@ -99,13 +99,29 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
 
 ## 环境要求
 
-- Go 1.24.2 及以上（以 `go.mod` 为准）
+- npm 安装：Node.js 18 及以上；从源码构建：Go 1.24.2 及以上（以 `go.mod` 为准）
 - 可用的模型接口与 API Key（OpenAI 或 Anthropic 兼容端点）
-- `bash`（`bash` 工具通过 `bash -lc` 执行命令）
+- `bash`（`bash` 工具通过 `bash -lc` 执行命令）；Windows 需要 Git Bash 或 WSL
 
 项目使用纯 Go SQLite 驱动，不需要 CGO，也不需要本地 C 编译器。
 
 ## 快速开始
+
+### 通过 npm 安装
+
+已发布平台为 macOS、Linux 与 Windows 的 x64、arm64：
+
+```sh
+npm install -g @jiawei666/egent
+egent
+```
+
+首次运行会自动创建 `~/.egent/config.json`（权限 `0600`），按提示填写
+`llm.model` 和 `llm.api_key` 后再运行 `egent`；也可以用 `egent config init`
+提前生成或重建模板。配置、会话数据库和日志默认都在 `~/.egent` 下，不依赖
+当前目录。
+
+### 从源码运行
 
 ```sh
 git clone https://github.com/jiawei666/egent.git
@@ -137,13 +153,85 @@ go build -o egent .
 ./egent
 ```
 
-默认会在当前目录创建 `./egent.db`（会话数据，含 WAL/SHM 文件）和
-`./log/egent.log`（运行日志），两者都不纳入版本控制。
+未配置路径时，会话数据库（含 WAL/SHM 文件）和运行日志写入 `~/.egent/`
+下的 `egent.db` 与 `log/egent.log`，可用 `EGENT_SQLITE_PATH`、`EGENT_LOG_PATH`
+或配置文件改到别处。
 
 ## 配置
 
-配置由 `config.Load` 统一读取：进程环境变量优先于 `.env` 文件，空字符串视为
-未设置。完整模板见 [`.env.example`](.env.example)。
+配置由 `config.Load` 统一读取，分两种模式：
+
+- **开发模式**：当前目录存在含 `EGENT_` 变量的 `.env` 时，只读取进程环境变量
+  和该 `.env`，不读取也不创建 `~/.egent/config.json`。
+- **用户模式**：没有上述 `.env` 时，首次启动自动创建 `~/.egent/config.json`
+  （权限 `0600`），之后从该文件读取；已有文件不会被模板覆盖。
+
+两种模式下进程环境变量都优先，空字符串视为未设置。`egent config init`
+用于提前生成或重建模板（`--force` 覆盖已有文件）。用户配置是 JSON，段名和
+字段如下：
+
+```json
+{
+  "timezone": "local",
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-5-codex",
+    "api_key": "sk-...",
+    "base_url": "",
+    "web_search": false
+  },
+  "storage": {
+    "database": "~/.egent/egent.db",
+    "log": "~/.egent/log/egent.log"
+  },
+  "tools": {"workdir": "."},
+  "context": {
+    "trigger_ratio": 0.8,
+    "headroom_ratio": 0.05,
+    "retain_ratio": 0.16,
+    "tool_result_max_bytes": 16384,
+    "summary_max_tokens": 65536
+  },
+  "observability": {
+    "enabled": false,
+    "endpoint": "http://localhost:3377/api/public/otel",
+    "public_key": "",
+    "secret_key": "",
+    "service_name": "egent",
+    "capture_content": false,
+    "sample_ratio": 1
+  }
+}
+```
+
+配置文件字段与环境变量一一对应：
+
+| 配置文件字段 | 环境变量 |
+| --- | --- |
+| `timezone` | `EGENT_TIMEZONE` |
+| `llm.provider` | `EGENT_LLM_PROVIDER` |
+| `llm.model` | `EGENT_LLM_MODEL` |
+| `llm.api_key` | `EGENT_LLM_API_KEY` |
+| `llm.base_url` | `EGENT_LLM_BASE_URL` |
+| `llm.web_search` | `EGENT_WEB_SEARCH_ENABLED` |
+| `storage.database` | `EGENT_SQLITE_PATH` |
+| `storage.log` | `EGENT_LOG_PATH` |
+| `tools.workdir` | `EGENT_WORKDIR` |
+| `context.trigger_ratio` | `EGENT_CONTEXT_TRIGGER_RATIO` |
+| `context.headroom_ratio` | `EGENT_CONTEXT_HEADROOM_RATIO` |
+| `context.retain_ratio` | `EGENT_CONTEXT_RETAIN_RATIO` |
+| `context.tool_result_max_bytes` | `EGENT_TOOL_RESULT_MAX_BYTES` |
+| `context.summary_max_tokens` | `EGENT_CONTEXT_SUMMARY_MAX_TOKENS` |
+| `observability.enabled` | `EGENT_TRACE_ENABLED` |
+| `observability.endpoint` | `EGENT_TRACE_OTLP_ENDPOINT` |
+| `observability.public_key` | `EGENT_TRACE_PUBLIC_KEY` |
+| `observability.secret_key` | `EGENT_TRACE_SECRET_KEY` |
+| `observability.service_name` | `EGENT_TRACE_SERVICE_NAME` |
+| `observability.capture_content` | `EGENT_TRACE_CAPTURE_CONTENT` |
+| `observability.sample_ratio` | `EGENT_TRACE_SAMPLE_RATE` |
+
+路径字段支持 `~` 开头。配置文件写错字段名会直接报错，不会静默忽略。
+完整的 `.env` 模板见 [`.env.example`](.env.example)。
 
 ### 模型与运行
 
@@ -154,10 +242,10 @@ go build -o egent .
 | `EGENT_LLM_MODEL` | 无（必填） | 模型名称 |
 | `EGENT_LLM_API_KEY` | 无（必填） | 当前协议共用的 API 凭据 |
 | `EGENT_LLM_BASE_URL` | 官方地址 | 当前协议兼容端点，留空使用官方地址 |
-| `EGENT_SQLITE_PATH` | `./egent.db` | SQLite 数据库路径 |
+| `EGENT_SQLITE_PATH` | `~/.egent/egent.db` | SQLite 数据库路径 |
 | `EGENT_WORKDIR` | `.` | 文件与命令工具的默认工作目录 |
 | `EGENT_WEB_SEARCH_ENABLED` | `false` | 启用提供商原生联网搜索，复用模型凭据 |
-| `EGENT_LOG_PATH` | `./log/egent.log` | 运行日志文件，自动创建父目录并以追加方式写入 |
+| `EGENT_LOG_PATH` | `~/.egent/log/egent.log` | 运行日志文件，自动创建父目录并以追加方式写入 |
 
 上下文窗口由内置模型表按模型名解析：主流国内外模型族使用校准值，其余模型
 使用随程序发布的 models.dev 精确快照；快照中同一模型在不同网关窗口不一致时
@@ -438,6 +526,19 @@ go test -race ./agent ./runtime ./tools
 开发规范（目录归属、领域模型约定、持久化边界、Go 注释与交付要求）统一写在
 [`AGENTS.md`](AGENTS.md)，改动前请先阅读。
 
+### 发布 npm 包
+
+npm 包通过平台子包分发预编译二进制，发布前先做 dry-run：
+
+```sh
+export EGENT_NPM_USERCONFIG="$HOME/.npmrc-egent-publish"  # 内含 registry token
+./scripts/publish-npm.sh            # 只打包，不写入 registry
+./scripts/publish-npm.sh --publish  # 先发平台子包，再发主包
+```
+
+发布凭证不写入全局 `~/.npmrc`；`publish-npm.sh` 会把 `--userconfig` 传给所有
+npm 命令，缺少登录时直接失败。
+
 ## 当前边界
 
 - TUI 启动时不创建会话，首条非空消息才创建并启动首轮；只打开后退出不会产生
@@ -462,6 +563,9 @@ go test -race ./agent ./runtime ./tools
   无法还原旧 transcript 中的 diff。
 - 图片和文件已有领域引用与元数据存储，但 LLM 适配器尚无附件内容解析链路。
 - `EGENT_WORKDIR` 只是工具的默认工作目录，当前不构成文件系统沙箱。
+- npm 发布 macOS、Linux、Windows 的 x64 与 arm64 二进制；`bash` 工具依赖系统
+  提供 `bash`，Windows 未安装 Git Bash 或 WSL 时只有该工具不可用，并会返回
+  明确提示。
 - 子 Agent 是 Runtime 能力，默认 TUI 装配尚未注册子 Agent 工具。
 - 链路追踪只支持 OTLP/HTTP，不支持 OTLP/gRPC；内容采集开启后，提示词、工具参数
   与结果、模型输出会复制到 Langfuse。
@@ -473,3 +577,5 @@ go test -race ./agent ./runtime ./tools
 - [`docs/observability.md`](docs/observability.md)：Langfuse 部署、字段映射与排障。
 - [`.agents/skills/egent-langfuse-debugging/SKILL.md`](.agents/skills/egent-langfuse-debugging/SKILL.md)：
   项目级调试流程。
+- [`.agents/skills/egent-npm-release/SKILL.md`](.agents/skills/egent-npm-release/SKILL.md)：
+  npm 发布、版本同步、tag 与 GitHub Release 流程。

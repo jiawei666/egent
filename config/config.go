@@ -1,10 +1,12 @@
-// Package config 从环境变量加载应用运行配置。
+// Package config 从用户配置目录、.env 和环境变量加载应用运行配置。
 package config
 
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -12,60 +14,114 @@ import (
 	"github.com/joho/godotenv"
 )
 
-// Load 读取可选的 .env 文件，再读取进程环境变量；进程中已有的值优先。
+// Load 读取用户配置和进程环境变量。
+//
+// 开发模式：当前目录 .env 含 EGENT_ 变量时只使用 .env 和进程环境变量。
+// 用户模式：没有上述 .env 时读取 ~/.egent/config.json，缺失时自动创建模板。
+// 两种模式下进程环境变量都优先，空字符串视为未设置。
 func Load() (Config, error) {
+	configDir, err := ConfigDir()
+	if err != nil {
+		return Config{}, err
+	}
+	configPath := filepath.Join(configDir, ConfigFileName)
+
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Config{}, fmt.Errorf("load .env: %w", err)
 	}
 
-	provider := Provider(strings.ToLower(env("EGENT_LLM_PROVIDER", "openai")))
+	// 当前目录的 .env 含 EGENT_ 变量时视为仓库内开发环境：只读 .env 和进程环境
+	// 变量，不读取、也不自动创建 ~/.egent/config.json。
+	settings := fileSettings{}
+	if !hasEgentDotEnv() {
+		// 新用户首次启动自动创建目录和模板；创建失败不阻断纯环境变量启动。
+		if _, _, err := EnsureFile(); err != nil {
+			slog.Warn("create config template failed", "path", configPath, "error", err)
+		}
+		settings, err = loadFileSettings(configPath)
+		if err != nil {
+			return Config{}, err
+		}
+	}
+
+	provider := Provider(strings.ToLower(pickString(
+		env("EGENT_LLM_PROVIDER", ""),
+		settings.LLM.Provider,
+		string(ProviderOpenAI),
+	)))
 	switch provider {
 	case ProviderOpenAI, ProviderAnthropic:
 	default:
 		return Config{}, fmt.Errorf(
-			"EGENT_LLM_PROVIDER must be %q or %q",
+			"llm.provider must be %q or %q",
 			ProviderOpenAI,
 			ProviderAnthropic,
 		)
 	}
 
-	model := env("EGENT_LLM_MODEL", "")
+	model := pickString(
+		env("EGENT_LLM_MODEL", ""),
+		settings.LLM.Model,
+		"",
+	)
 	if model == "" {
-		return Config{}, fmt.Errorf("EGENT_LLM_MODEL is required")
+		return Config{}, fmt.Errorf(
+			"llm.model is required; set it in %s or EGENT_LLM_MODEL",
+			configPath,
+		)
 	}
 
-	apiKey := env("EGENT_LLM_API_KEY", "")
+	apiKey := pickString(
+		env("EGENT_LLM_API_KEY", ""),
+		settings.LLM.APIKey,
+		"",
+	)
 	if apiKey == "" {
-		return Config{}, fmt.Errorf("EGENT_LLM_API_KEY is required")
+		return Config{}, fmt.Errorf(
+			"llm.api_key is required; set it in %s or EGENT_LLM_API_KEY",
+			configPath,
+		)
 	}
 
+	webSearch, err := pickBool(
+		"llm.web_search",
+		env("EGENT_WEB_SEARCH_ENABLED", ""),
+		settings.LLM.WebSearch,
+		false,
+	)
+	if err != nil {
+		return Config{}, err
+	}
+
+	timeZone, err := loadTimeZone(pickString(
+		env("EGENT_TIMEZONE", ""),
+		settings.TimeZone,
+		"",
+	))
+	if err != nil {
+		return Config{}, err
+	}
+
+	contextConfig, err := loadContextConfig(settings.Context)
+	if err != nil {
+		return Config{}, err
+	}
+
+	observabilityConfig, err := loadObservabilityConfig(settings.Observability)
+	if err != nil {
+		return Config{}, err
+	}
+
+	databasePath := expandUserPath(pickString(
+		env("EGENT_SQLITE_PATH", ""),
+		settings.Storage.Database,
+		filepath.Join(configDir, "egent.db"),
+	))
 	contextWindow, _ := resolveContextWindow(model)
 
-	webSearch := false
-	if raw := env("EGENT_WEB_SEARCH_ENABLED", ""); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Config{}, fmt.Errorf("EGENT_WEB_SEARCH_ENABLED must be a boolean")
-		}
-		webSearch = parsed
-	}
-
-	timeZone, err := loadTimeZone()
-	if err != nil {
-		return Config{}, err
-	}
-
-	contextConfig, err := loadContextConfig()
-	if err != nil {
-		return Config{}, err
-	}
-
-	observabilityConfig, err := loadObservabilityConfig()
-	if err != nil {
-		return Config{}, err
-	}
-
 	cfg := Config{
+		Dir:      configDir,
+		File:     configPath,
 		TimeZone: timeZone,
 		LLM: LLM{
 			Provider:         provider,
@@ -75,14 +131,21 @@ func Load() (Config, error) {
 			ReasoningSummary: DefaultReasoningSummary,
 			WebSearch:        webSearch,
 			APIKey:           apiKey,
-			BaseURL:          env("EGENT_LLM_BASE_URL", ""),
+			BaseURL:          pickString(env("EGENT_LLM_BASE_URL", ""), settings.LLM.BaseURL, ""),
 		},
 		SQLite: SQLite{
-			Path: env("EGENT_SQLITE_PATH", "./egent.db"),
+			Path: databasePath,
 		},
-		Logging: loadLoggingConfig(),
+		Logging: loadLoggingConfig(
+			settings.Storage.Log,
+			filepath.Join(configDir, "log", "egent.log"),
+		),
 		Tools: Tools{
-			WorkingDirectory: env("EGENT_WORKDIR", "."),
+			WorkingDirectory: expandUserPath(pickString(
+				env("EGENT_WORKDIR", ""),
+				settings.Tools.WorkDir,
+				".",
+			)),
 		},
 		Context:       contextConfig,
 		Observability: observabilityConfig,
@@ -94,99 +157,135 @@ func Load() (Config, error) {
 }
 
 // loadLoggingConfig 加载进程日志配置。
-func loadLoggingConfig() Logging {
+func loadLoggingConfig(fileValue *string, defaultPath string) Logging {
 	return Logging{
-		Path: env("EGENT_LOG_PATH", "./log/egent.log"),
+		Path: expandUserPath(pickString(
+			env("EGENT_LOG_PATH", ""),
+			fileValue,
+			defaultPath,
+		)),
 	}
 }
 
 // loadObservabilityConfig 加载 Langfuse/OTLP 链路追踪配置。
-func loadObservabilityConfig() (Observability, error) {
-	enabled := false
-	if raw := env("EGENT_TRACE_ENABLED", ""); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Observability{}, fmt.Errorf("EGENT_TRACE_ENABLED must be a boolean")
-		}
-		enabled = parsed
+func loadObservabilityConfig(settings fileObservabilitySettings) (Observability, error) {
+	enabled, err := pickBool(
+		"observability.enabled",
+		env("EGENT_TRACE_ENABLED", ""),
+		settings.Enabled,
+		false,
+	)
+	if err != nil {
+		return Observability{}, err
 	}
 
-	sampleRatio := 1.0
-	if raw := env("EGENT_TRACE_SAMPLE_RATE", ""); raw != "" {
-		parsed, err := strconv.ParseFloat(raw, 64)
-		if err != nil || parsed < 0 || parsed > 1 {
-			return Observability{}, fmt.Errorf(
-				"EGENT_TRACE_SAMPLE_RATE must be a number in [0, 1]",
-			)
-		}
-		sampleRatio = parsed
+	sampleRatio, err := pickRatio(
+		"observability.sample_ratio",
+		env("EGENT_TRACE_SAMPLE_RATE", ""),
+		settings.SampleRatio,
+		1.0,
+		true,
+		true,
+	)
+	if err != nil {
+		return Observability{}, err
 	}
 
-	captureContent := false
-	if raw := env("EGENT_TRACE_CAPTURE_CONTENT", ""); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Observability{}, fmt.Errorf(
-				"EGENT_TRACE_CAPTURE_CONTENT must be a boolean",
-			)
-		}
-		captureContent = parsed
+	captureContent, err := pickBool(
+		"observability.capture_content",
+		env("EGENT_TRACE_CAPTURE_CONTENT", ""),
+		settings.CaptureContent,
+		false,
+	)
+	if err != nil {
+		return Observability{}, err
 	}
 
-	publicKey := env("EGENT_TRACE_PUBLIC_KEY", "")
-	secretKey := env("EGENT_TRACE_SECRET_KEY", "")
+	publicKey := pickString(
+		env("EGENT_TRACE_PUBLIC_KEY", ""),
+		settings.PublicKey,
+		"",
+	)
+	secretKey := pickString(
+		env("EGENT_TRACE_SECRET_KEY", ""),
+		settings.SecretKey,
+		"",
+	)
 	if (publicKey == "") != (secretKey == "") {
 		return Observability{}, fmt.Errorf(
-			"EGENT_TRACE_PUBLIC_KEY and EGENT_TRACE_SECRET_KEY must be set together",
+			"observability.public_key and observability.secret_key must be set together",
 		)
 	}
 
 	return Observability{
-		Enabled:        enabled,
-		Endpoint:       env("EGENT_TRACE_OTLP_ENDPOINT", "http://localhost:3377/api/public/otel"),
+		Enabled: enabled,
+		Endpoint: pickString(
+			env("EGENT_TRACE_OTLP_ENDPOINT", ""),
+			settings.Endpoint,
+			"http://localhost:3377/api/public/otel",
+		),
 		PublicKey:      publicKey,
 		SecretKey:      secretKey,
-		ServiceName:    env("EGENT_TRACE_SERVICE_NAME", "egent"),
+		ServiceName:    pickString(env("EGENT_TRACE_SERVICE_NAME", ""), settings.ServiceName, "egent"),
 		CaptureContent: captureContent,
 		SampleRatio:    sampleRatio,
 	}, nil
 }
 
 // loadContextConfig 加载上下文压缩与裁剪策略。
-func loadContextConfig() (Context, error) {
-	triggerRatio, err := envRatio("EGENT_CONTEXT_TRIGGER_RATIO", 0.80, false)
+func loadContextConfig(settings fileContextSettings) (Context, error) {
+	triggerRatio, err := pickRatio(
+		"context.trigger_ratio",
+		env("EGENT_CONTEXT_TRIGGER_RATIO", ""),
+		settings.TriggerRatio,
+		0.80,
+		false,
+		true,
+	)
 	if err != nil {
 		return Context{}, err
 	}
-	headroomRatio, err := envRatio("EGENT_CONTEXT_HEADROOM_RATIO", 0.05, true)
+	headroomRatio, err := pickRatio(
+		"context.headroom_ratio",
+		env("EGENT_CONTEXT_HEADROOM_RATIO", ""),
+		settings.HeadroomRatio,
+		0.05,
+		true,
+		false,
+	)
 	if err != nil {
 		return Context{}, err
 	}
-	retainRatio, err := envRatio("EGENT_CONTEXT_RETAIN_RATIO", 0.16, true)
+	retainRatio, err := pickRatio(
+		"context.retain_ratio",
+		env("EGENT_CONTEXT_RETAIN_RATIO", ""),
+		settings.RetainRatio,
+		0.16,
+		true,
+		false,
+	)
 	if err != nil {
 		return Context{}, err
 	}
 
-	toolResultMaxBytes := 16 * 1024
-	rawToolResultMaxBytes := env("EGENT_TOOL_RESULT_MAX_BYTES", "")
-	if rawToolResultMaxBytes != "" {
-		toolResultMaxBytes, err = strconv.Atoi(rawToolResultMaxBytes)
-		if err != nil || toolResultMaxBytes <= 0 {
-			return Context{}, fmt.Errorf(
-				"EGENT_TOOL_RESULT_MAX_BYTES must be a positive integer",
-			)
-		}
+	toolResultMaxBytes, err := pickInt(
+		"context.tool_result_max_bytes",
+		env("EGENT_TOOL_RESULT_MAX_BYTES", ""),
+		settings.ToolResultMaxBytes,
+		16*1024,
+	)
+	if err != nil {
+		return Context{}, err
 	}
 
-	summaryMaxTokens := 64 * 1024
-	rawSummaryMaxTokens := env("EGENT_CONTEXT_SUMMARY_MAX_TOKENS", "")
-	if rawSummaryMaxTokens != "" {
-		summaryMaxTokens, err = strconv.Atoi(rawSummaryMaxTokens)
-		if err != nil || summaryMaxTokens <= 0 {
-			return Context{}, fmt.Errorf(
-				"EGENT_CONTEXT_SUMMARY_MAX_TOKENS must be a positive integer",
-			)
-		}
+	summaryMaxTokens, err := pickInt(
+		"context.summary_max_tokens",
+		env("EGENT_CONTEXT_SUMMARY_MAX_TOKENS", ""),
+		settings.SummaryMaxTokens,
+		64*1024,
+	)
+	if err != nil {
+		return Context{}, err
 	}
 
 	return Context{
@@ -198,27 +297,55 @@ func loadContextConfig() (Context, error) {
 	}, nil
 }
 
-// envRatio 读取并校验一个比例配置。
-func envRatio(name string, fallback float64, allowZero bool) (float64, error) {
-	raw := env(name, "")
-	if raw == "" {
-		return fallback, nil
+// parsePositiveInt 解析并校验环境变量中的正整数配置。
+func parsePositiveInt(name string, raw string) (int, error) {
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
 	}
-	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil ||
-		(allowZero && (value < 0 || value >= 1)) ||
-		(!allowZero && (value <= 0 || value > 1)) {
-		if allowZero {
-			return 0, fmt.Errorf("%s must be a number in [0, 1)", name)
-		}
-		return 0, fmt.Errorf("%s must be a number in (0, 1]", name)
+	if err := validatePositiveInt(name, value); err != nil {
+		return 0, err
 	}
 	return value, nil
 }
 
+// validatePositiveInt 校验配置值是否为正整数。
+func validatePositiveInt(name string, value int) error {
+	if value <= 0 {
+		return fmt.Errorf("%s must be a positive integer", name)
+	}
+	return nil
+}
+
+// validateRatio 校验比例配置的取值范围。
+func validateRatio(name string, value float64, allowZero bool, allowOne bool) error {
+	if value < 0 || value > 1 {
+		return invalidRatioError(name, allowZero, allowOne)
+	}
+	if value == 0 && !allowZero {
+		return invalidRatioError(name, allowZero, allowOne)
+	}
+	if value == 1 && !allowOne {
+		return invalidRatioError(name, allowZero, allowOne)
+	}
+	return nil
+}
+
+// invalidRatioError 生成比例配置的取值范围错误。
+func invalidRatioError(name string, allowZero bool, allowOne bool) error {
+	lower := "("
+	if allowZero {
+		lower = "["
+	}
+	upper := "]"
+	if !allowOne {
+		upper = ")"
+	}
+	return fmt.Errorf("%s must be a number in %s0, 1%s", name, lower, upper)
+}
+
 // loadTimeZone 加载会话使用的时区配置。
-func loadTimeZone() (TimeZone, error) {
-	name := env("EGENT_TIMEZONE", "")
+func loadTimeZone(name string) (TimeZone, error) {
 	if name == "" || strings.EqualFold(name, "local") {
 		return TimeZone{
 			Name:     time.Local.String(),
@@ -228,12 +355,26 @@ func loadTimeZone() (TimeZone, error) {
 
 	location, err := time.LoadLocation(name)
 	if err != nil {
-		return TimeZone{}, fmt.Errorf("EGENT_TIMEZONE is invalid: %w", err)
+		return TimeZone{}, fmt.Errorf("timezone is invalid: %w", err)
 	}
 	return TimeZone{
 		Name:     name,
 		Location: location,
 	}, nil
+}
+
+// hasEgentDotEnv 报告当前目录的 .env 是否包含 EGENT_ 配置项。
+func hasEgentDotEnv() bool {
+	parsed, err := godotenv.Read(".env")
+	if err != nil {
+		return false
+	}
+	for name := range parsed {
+		if strings.HasPrefix(name, "EGENT_") {
+			return true
+		}
+	}
+	return false
 }
 
 // env 读取去除首尾空白的环境变量，并在为空时返回默认值。

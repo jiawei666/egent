@@ -6,9 +6,9 @@ import "testing"
 func TestLoadObservabilityConfigDefaults(t *testing.T) {
 	clearObservabilityEnvironment(t)
 
-	got, err := loadObservabilityConfig()
+	got, err := loadObservabilityConfig(fileObservabilitySettings{})
 	if err != nil {
-		t.Fatalf("loadObservabilityConfig() error = %v", err)
+		t.Fatalf("loadObservabilityConfig(fileObservabilitySettings{}) error = %v", err)
 	}
 	if got.Enabled {
 		t.Fatal("Enabled = true, want false")
@@ -38,9 +38,9 @@ func TestLoadObservabilityConfigOverrides(t *testing.T) {
 	t.Setenv("EGENT_TRACE_CAPTURE_CONTENT", "true")
 	t.Setenv("EGENT_TRACE_SAMPLE_RATE", "0.25")
 
-	got, err := loadObservabilityConfig()
+	got, err := loadObservabilityConfig(fileObservabilitySettings{})
 	if err != nil {
-		t.Fatalf("loadObservabilityConfig() error = %v", err)
+		t.Fatalf("loadObservabilityConfig(fileObservabilitySettings{}) error = %v", err)
 	}
 	if !got.Enabled {
 		t.Fatal("Enabled = false, want true")
@@ -77,8 +77,8 @@ func TestLoadObservabilityConfigRejectsInvalidValues(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clearObservabilityEnvironment(t)
 			t.Setenv(name, value)
-			if _, err := loadObservabilityConfig(); err == nil {
-				t.Fatalf("loadObservabilityConfig() error = nil for %s=%s", name, value)
+			if _, err := loadObservabilityConfig(fileObservabilitySettings{}); err == nil {
+				t.Fatalf("loadObservabilityConfig(fileObservabilitySettings{}) error = nil for %s=%s", name, value)
 			}
 		})
 	}
@@ -88,8 +88,8 @@ func TestLoadObservabilityConfigRejectsInvalidValues(t *testing.T) {
 func TestLoadObservabilityConfigRequiresCredentialPair(t *testing.T) {
 	clearObservabilityEnvironment(t)
 	t.Setenv("EGENT_TRACE_PUBLIC_KEY", "pk-lf-test")
-	if _, err := loadObservabilityConfig(); err == nil {
-		t.Fatal("loadObservabilityConfig() error = nil with only public key")
+	if _, err := loadObservabilityConfig(fileObservabilitySettings{}); err == nil {
+		t.Fatal("loadObservabilityConfig(fileObservabilitySettings{}) error = nil with only public key")
 	}
 }
 

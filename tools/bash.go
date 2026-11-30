@@ -87,6 +87,13 @@ func (t *bashTool) Execute(
 		}
 	}
 	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return domain.ToolResult{
+				Content: "bash was not found on PATH; install bash " +
+					"(on Windows use Git Bash or WSL) and try again",
+				IsError: true,
+			}
+		}
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) {
 			return domain.ToolResult{

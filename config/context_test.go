@@ -6,9 +6,9 @@ import "testing"
 func TestLoadContextConfigDefaults(t *testing.T) {
 	clearContextEnvironment(t)
 
-	got, err := loadContextConfig()
+	got, err := loadContextConfig(fileContextSettings{})
 	if err != nil {
-		t.Fatalf("loadContextConfig() error = %v", err)
+		t.Fatalf("loadContextConfig(fileContextSettings{}) error = %v", err)
 	}
 	if got.TriggerRatio != 0.80 {
 		t.Fatalf("TriggerRatio = %v, want 0.80", got.TriggerRatio)
@@ -44,9 +44,9 @@ func TestLoadContextConfigOverrides(t *testing.T) {
 	t.Setenv("EGENT_TOOL_RESULT_MAX_BYTES", "8192")
 	t.Setenv("EGENT_CONTEXT_SUMMARY_MAX_TOKENS", "32768")
 
-	got, err := loadContextConfig()
+	got, err := loadContextConfig(fileContextSettings{})
 	if err != nil {
-		t.Fatalf("loadContextConfig() error = %v", err)
+		t.Fatalf("loadContextConfig(fileContextSettings{}) error = %v", err)
 	}
 	if got.TriggerRatio != 0.7 {
 		t.Fatalf("TriggerRatio = %v, want 0.7", got.TriggerRatio)
@@ -78,8 +78,8 @@ func TestLoadContextConfigRejectsInvalidValues(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clearContextEnvironment(t)
 			t.Setenv(name, value)
-			if _, err := loadContextConfig(); err == nil {
-				t.Fatalf("loadContextConfig() error = nil for %s=%s", name, value)
+			if _, err := loadContextConfig(fileContextSettings{}); err == nil {
+				t.Fatalf("loadContextConfig(fileContextSettings{}) error = nil for %s=%s", name, value)
 			}
 		})
 	}

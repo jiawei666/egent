@@ -16,6 +16,10 @@ const (
 
 // Config 是应用启动时加载的完整配置。
 type Config struct {
+	// Dir 是配置目录的绝对路径。
+	Dir string
+	// File 是实际读取的主配置文件路径，文件可能尚不存在。
+	File string
 	// TimeZone 是会话时间使用的时区。
 	TimeZone TimeZone
 	// LLM 是语言模型连接配置。
