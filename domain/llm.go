@@ -52,6 +52,10 @@ type LLMRequest struct {
 	Messages []Message
 	// Tools 是本次请求允许模型调用的工具定义。
 	Tools []ToolDefinition
+	// WebSearch 表示是否请求提供商在服务端执行联网搜索。
+	//
+	// 该能力由提供商原生工具实现，不经过本地工具注册表。
+	WebSearch bool
 	// MaxTokens 是本次响应允许生成的最大 token 数。
 	MaxTokens int
 }

@@ -27,6 +27,7 @@ func testModel(t *testing.T) *model {
 		Options{
 			AgentName:        "main",
 			ModelName:        "test-model",
+			ContextWindow:    128_000,
 			WorkingDirectory: "/tmp/egent-test",
 		},
 	)
@@ -823,6 +824,41 @@ func TestViewAndHelpStayWithinTerminalHeight(t *testing.T) {
 	}
 }
 
+// TestViewportHeightStaysFixedWhenTranscriptGrows 验证新会话的历史增长只增加
+// 视口内部可滚动内容，不会改变内容窗口高度。
+func TestViewportHeightStaysFixedWhenTranscriptGrows(t *testing.T) {
+	current := testModel(t)
+	current.height = 24
+	current.relayout()
+	height := current.viewport.Height
+
+	for index := 0; index < 40; index++ {
+		current.addNotice(
+			fmt.Sprintf("history line %d", index),
+			fmt.Sprintf("history:%d", index),
+		)
+	}
+	current.relayout()
+
+	if current.viewport.Height != height {
+		t.Fatalf(
+			"viewport height = %d, want fixed height %d",
+			current.viewport.Height,
+			height,
+		)
+	}
+	if current.viewport.TotalLineCount() <= current.viewport.Height {
+		t.Fatalf(
+			"content lines = %d, want scrollable history beyond %d",
+			current.viewport.TotalLineCount(),
+			current.viewport.Height,
+		)
+	}
+	if rendered := strings.Count(current.View(), "\n") + 1; rendered > current.height {
+		t.Fatalf("View() height = %d, terminal height = %d", rendered, current.height)
+	}
+}
+
 // TestHelpShowsDebugIdentifiersAfterTurnEnds 验证帮助面板在轮次结束后仍保留调试标识。
 func TestHelpShowsDebugIdentifiersAfterTurnEnds(t *testing.T) {
 	current := testModel(t)
@@ -947,7 +983,9 @@ func TestSessionClosedClearsRunningState(t *testing.T) {
 	})
 	current.relayout()
 
-	updated, _ := current.Update(sessionClosedMessage{})
+	updated, _ := current.Update(sessionClosedMessage{
+		generation: current.eventGeneration,
+	})
 	next, ok := updated.(*model)
 	if !ok {
 		t.Fatalf("updated model type = %T, want *model", updated)
@@ -975,6 +1013,7 @@ func TestSessionClosedClearsRunningState(t *testing.T) {
 // TestSessionEventsAreConsumedInBatch 验证界面一次可以按顺序处理多条已排队
 // 事件，避免长回复期间逐 token 重渲染导致订阅落后。
 func TestSessionEventsAreConsumedInBatch(t *testing.T) {
+	current := testModel(t)
 	events := make(chan runtime.SessionEvent, 3)
 	events <- sessionEvent("turn-batch", 1, domain.TurnEvent{
 		Type:  domain.EventModelDelta,
@@ -990,7 +1029,7 @@ func TestSessionEventsAreConsumedInBatch(t *testing.T) {
 	})
 	close(events)
 
-	message := waitForSessionEvents(events)()
+	message := waitForSessionEvents(events, current.eventGeneration)()
 	batch, ok := message.(sessionEventMessage)
 	if !ok {
 		t.Fatalf("message type = %T, want sessionEventMessage", message)
@@ -999,7 +1038,6 @@ func TestSessionEventsAreConsumedInBatch(t *testing.T) {
 		t.Fatalf("batch size = %d, want 3", len(batch.events))
 	}
 
-	current := testModel(t)
 	updated, _ := current.Update(batch)
 	next, ok := updated.(*model)
 	if !ok {
@@ -1063,6 +1101,66 @@ func TestFooterKeepsShortcutsAtEightyColumns(t *testing.T) {
 		if width := ansi.StringWidth(line); width > current.width {
 			t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
 		}
+	}
+}
+
+// TestFooterShowsContextUsageAfterModelResponse 验证底部目录行展示最近一次
+// 模型调用报告的真实上下文占用。
+func TestFooterShowsContextUsageAfterModelResponse(t *testing.T) {
+	current := testModel(t)
+	current.width = 96
+	current.relayout()
+
+	if footer := ansi.Strip(current.footerView()); !strings.Contains(footer, "上下文 --") {
+		t.Fatalf("footer = %q, want pending context usage", footer)
+	}
+
+	current.handleSessionEvent(sessionEvent(
+		"turn-context",
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelCompleted,
+			Usage: &domain.LLMUsage{
+				InputTokens:  12_000,
+				OutputTokens: 800,
+				TotalTokens:  12_800,
+			},
+			Message: &domain.Message{
+				Role: domain.RoleAssistant,
+				Parts: []domain.ContentPart{
+					domain.TextPart{Text: "done"},
+				},
+			},
+		},
+	))
+
+	footer := ansi.Strip(current.footerView())
+	if !strings.Contains(footer, "上下文 10% · 12.8k / 128k") {
+		t.Fatalf("footer = %q, want context usage and token counts", footer)
+	}
+	for _, line := range strings.Split(footer, "\n") {
+		if width := ansi.StringWidth(line); width > current.width {
+			t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
+		}
+	}
+}
+
+// TestFooterContextUsageDegradesToPercent 验证窄终端保留上下文百分比，
+// 优先压缩工作目录和 token 明细。
+func TestFooterContextUsageDegradesToPercent(t *testing.T) {
+	current := testModel(t)
+	current.contextUsedTokens = 12_800
+	current.width = 24
+
+	line := ansi.Strip(current.footerDirectoryLine(current.width))
+	if !strings.Contains(line, "上下文 10%") {
+		t.Fatalf("footer directory line = %q, want compact context usage", line)
+	}
+	if strings.Contains(line, "12.8k") {
+		t.Fatalf("footer directory line = %q, want token detail dropped", line)
+	}
+	if width := ansi.StringWidth(line); width > current.width {
+		t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
 	}
 }
 
@@ -1134,14 +1232,17 @@ func TestComposerGroupsInputAndFooter(t *testing.T) {
 	if !strings.Contains(directory, current.workingDirectory) {
 		t.Fatalf("composer directory = %q, want working directory", directory)
 	}
-	directoryLine := strings.Repeat(" ", indent+2) +
+	directoryPrefix := strings.Repeat(" ", indent+2) +
 		current.theme.directory.Render("└─ "+current.workingDirectory)
-	if lines[4] != directoryLine {
+	if !strings.HasPrefix(lines[4], directoryPrefix) {
 		t.Fatalf(
-			"composer directory = %q, want %q",
+			"composer directory = %q, want prefix %q",
 			lines[4],
-			directoryLine,
+			directoryPrefix,
 		)
+	}
+	if !strings.Contains(directory, "上下文 --") {
+		t.Fatalf("composer directory = %q, want context usage", directory)
 	}
 	if len(lines) != 5 {
 		t.Fatalf("composer dock height = %d lines, want card plus footer caption", len(lines))

@@ -42,7 +42,8 @@ const (
 	textHelpSend    = "send message"
 	textHelpNewline = "insert a newline"
 	textHelpStop    = "interrupt the running turn"
-	textHelpQueue   = "queue the draft for after the current turn"
+	textHelpQueue   = "queue the draft / complete a slash command"
+	textHelpSlash   = "open the slash command menu"
 	textHelpScroll  = "scroll the transcript"
 	textHelpJump    = "jump to the transcript start or end"
 	textHelpCopy    = "select interface text and copy on release"
@@ -51,8 +52,23 @@ const (
 
 // A6 底部操作提示。
 const (
-	textFooterIdle    = "Enter 发送 · ? 帮助"
-	textFooterRunning = "Enter 补充 · Tab 排队 · Esc 停止 · ? 帮助"
+	textFooterIdle                = "Enter 发送 · / 命令 · ? 帮助"
+	textFooterRunning             = "Enter 补充 · Tab 排队 · Esc 停止 · ? 帮助"
+	textContextUsagePending       = "上下文 --"
+	textContextUsageFormat        = "上下文 %d%% · %s / %s"
+	textContextUsagePercentFormat = "上下文 %d%%"
+)
+
+// 输入框斜杠命令和会话恢复文案。
+const (
+	textSlashCommandResume   = "恢复历史会话"
+	textSlashResumeTitle     = "恢复会话"
+	textSlashSessionsLoading = "正在加载历史会话…"
+	textSlashSessionResuming = "正在恢复会话…"
+	textSlashNoSessions      = "没有可恢复的历史会话"
+	textSlashCommandsHint    = "↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭"
+	textSlashSessionsHint    = "↑↓ 选择 · Enter 恢复 · Esc 返回"
+	textSlashBusy            = "当前轮次运行中，无法恢复会话"
 )
 
 // B4 工具活动文案。

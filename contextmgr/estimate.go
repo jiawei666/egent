@@ -152,6 +152,17 @@ func estimatePart(part domain.ContentPart) int {
 		return contentPartOverhead +
 			estimateText(value.Content) +
 			estimateText(string(value.ProviderData))
+	case domain.WebSearchPart:
+		return contentPartOverhead +
+			estimateText(value.Query) +
+			estimateText(value.SourcesText())
+	case *domain.WebSearchPart:
+		if value == nil {
+			return 0
+		}
+		return contentPartOverhead +
+			estimateText(value.Query) +
+			estimateText(value.SourcesText())
 	case domain.ImagePart, *domain.ImagePart, domain.FilePart, *domain.FilePart:
 		return contentPartOverhead + assetPartCost
 	default:

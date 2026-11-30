@@ -1,0 +1,166 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/jiawei666/egent/domain"
+)
+
+// restoreHistory 根据持久化消息重建当前会话的 transcript。
+func (m *model) restoreHistory(messages []domain.Message) {
+	m.blocks = nil
+	m.blockIndex = make(map[string]*block)
+	m.nextBlockID = 0
+	m.lastTurnID = ""
+
+	calls := make(map[string]domain.ToolCallPart)
+	callTurns := make(map[string]string)
+	for _, message := range messages {
+		turnID := historyTurnID(message)
+		if turnID != "" {
+			m.lastTurnID = turnID
+		}
+		switch message.Role {
+		case domain.RoleUser:
+			m.restoreUserMessage(message)
+		case domain.RoleAssistant:
+			m.restoreAssistantMessage(turnID, message, calls, callTurns)
+		case domain.RoleTool:
+			m.restoreToolMessage(turnID, message, calls, callTurns)
+		}
+	}
+
+	for _, current := range m.blocks {
+		if current.kind == blockTool && current.toolResult == nil {
+			current.running = false
+		}
+	}
+}
+
+// restoreUserMessage 把历史用户消息或压缩摘要恢复为对应显示块。
+func (m *model) restoreUserMessage(message domain.Message) {
+	if message.Source.Kind == domain.MessageSourceCompaction {
+		m.addNotice(
+			textContextCompacted,
+			"history:compaction:"+message.ID,
+		)
+		return
+	}
+	text := messageText(message)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	meta := ""
+	if message.Source.Kind == domain.MessageSourceSubagent {
+		meta = "subagent"
+	}
+	m.addUserBlock(text, meta)
+}
+
+// restoreAssistantMessage 恢复助手正文、工具调用和计划更新调用。
+func (m *model) restoreAssistantMessage(
+	turnID string,
+	message domain.Message,
+	calls map[string]domain.ToolCallPart,
+	callTurns map[string]string,
+) {
+	if text := messageText(message); strings.TrimSpace(text) != "" {
+		m.addBlock(&block{
+			key:       fmt.Sprintf("assistant:%s:%d", turnID, message.StepSeq),
+			kind:      blockAssistant,
+			text:      text,
+			turnID:    turnID,
+			stepIndex: message.StepSeq,
+			revision:  1,
+		})
+	}
+
+	for _, part := range message.Parts {
+		call, ok := toolCallPart(part)
+		if !ok {
+			continue
+		}
+		calls[call.CallID] = call
+		callTurns[call.CallID] = turnID
+		if call.Name == domain.PlanToolName {
+			continue
+		}
+		toolBlock := m.ensureToolBlock(turnID, call)
+		toolBlock.startedAt = message.CreatedAt
+		toolBlock.revision++
+	}
+}
+
+// restoreToolMessage 把持久化工具结果关联回对应的工具显示块。
+func (m *model) restoreToolMessage(
+	turnID string,
+	message domain.Message,
+	calls map[string]domain.ToolCallPart,
+	callTurns map[string]string,
+) {
+	for _, part := range message.Parts {
+		result, ok := toolResultPart(part)
+		if !ok {
+			continue
+		}
+		call, exists := calls[result.CallID]
+		if !exists {
+			continue
+		}
+		callTurnID := callTurns[result.CallID]
+		if callTurnID == "" {
+			callTurnID = turnID
+		}
+		toolResult := domain.ToolResult{
+			Content: result.Content,
+			IsError: result.IsError,
+		}
+		if call.Name == domain.PlanToolName {
+			m.applyPlanToolResult(callTurnID, call, toolResult)
+			continue
+		}
+		toolBlock := m.ensureToolBlock(callTurnID, call)
+		toolBlock.running = false
+		toolBlock.finishedAt = message.CreatedAt
+		toolBlock.toolResult = &toolResult
+		toolBlock.revision++
+	}
+}
+
+// toolCallPart 提取消息中的工具调用分段。
+func toolCallPart(part domain.ContentPart) (domain.ToolCallPart, bool) {
+	switch value := part.(type) {
+	case domain.ToolCallPart:
+		return value, true
+	case *domain.ToolCallPart:
+		if value != nil {
+			return *value, true
+		}
+	}
+	return domain.ToolCallPart{}, false
+}
+
+// toolResultPart 提取消息中的工具结果分段。
+func toolResultPart(part domain.ContentPart) (domain.ToolResultPart, bool) {
+	switch value := part.(type) {
+	case domain.ToolResultPart:
+		return value, true
+	case *domain.ToolResultPart:
+		if value != nil {
+			return *value, true
+		}
+	}
+	return domain.ToolResultPart{}, false
+}
+
+// historyTurnID 返回历史消息用于显示块分组的稳定轮次标识。
+func historyTurnID(message domain.Message) string {
+	if turnID := strings.TrimSpace(message.TurnID); turnID != "" {
+		return turnID
+	}
+	if message.TurnSequence > 0 {
+		return fmt.Sprintf("history-turn-%d", message.TurnSequence)
+	}
+	return fmt.Sprintf("history-message-%d", message.Sequence)
+}

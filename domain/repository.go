@@ -8,6 +8,8 @@ type SessionRepository interface {
 	Create(ctx context.Context, session *Session) error
 	// Get 按标识读取会话；不存在时应返回可识别的未找到错误。
 	Get(ctx context.Context, sessionID string) (*Session, error)
+	// List 按最近更新时间倒序返回会话；limit 小于等于零时返回全部。
+	List(ctx context.Context, limit int) ([]Session, error)
 	// NextTurnSequence 为会话分配下一个单调递增的轮次序号。
 	NextTurnSequence(ctx context.Context, sessionID string) (uint64, error)
 }

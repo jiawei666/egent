@@ -1,0 +1,489 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
+)
+
+const (
+	// maxResumeSessions 是恢复会话选择器一次加载的会话数。
+	maxResumeSessions = 30
+	// maxVisibleSessionChoices 是恢复会话选择器同时显示的会话行数。
+	maxVisibleSessionChoices = 8
+)
+
+// slashMenuMode 标识输入框斜杠命令系统的当前状态。
+type slashMenuMode int
+
+const (
+	// slashMenuHidden 表示没有显示斜杠菜单。
+	slashMenuHidden slashMenuMode = iota
+	// slashMenuCommands 表示正在选择斜杠命令。
+	slashMenuCommands
+	// slashMenuSessionsLoading 表示正在加载历史会话。
+	slashMenuSessionsLoading
+	// slashMenuSessions 表示正在选择要恢复的历史会话。
+	slashMenuSessions
+	// slashMenuResuming 表示正在恢复选中的历史会话。
+	slashMenuResuming
+)
+
+// slashCommand 是输入框可执行的斜杠命令。
+type slashCommand struct {
+	// name 是命令名称，不包含开头的斜杠。
+	name string
+	// description 是命令菜单中的中文说明。
+	description string
+}
+
+// defaultSlashCommands 返回当前支持的斜杠命令。
+func defaultSlashCommands() []slashCommand {
+	return []slashCommand{
+		{
+			name:        "resume",
+			description: textSlashCommandResume,
+		},
+	}
+}
+
+// syncSlashMenu 根据输入框内容更新命令菜单的候选和显隐状态。
+func (m *model) syncSlashMenu() {
+	if m.slashMode != slashMenuHidden && m.slashMode != slashMenuCommands {
+		return
+	}
+	matches := m.matchingSlashCommands()
+	if len(matches) == 0 {
+		m.slashMode = slashMenuHidden
+		m.slashSelection = 0
+		return
+	}
+	m.slashMode = slashMenuCommands
+	m.helpVisible = false
+	if m.slashSelection >= len(matches) {
+		m.slashSelection = len(matches) - 1
+	}
+	if m.slashSelection < 0 {
+		m.slashSelection = 0
+	}
+}
+
+// matchingSlashCommands 返回输入内容前缀匹配的斜杠命令。
+func (m *model) matchingSlashCommands() []slashCommand {
+	value := m.composer.Value()
+	if !strings.HasPrefix(value, "/") ||
+		strings.ContainsAny(value, "\r\n \t") {
+		return nil
+	}
+	query := strings.ToLower(strings.TrimPrefix(value, "/"))
+	matches := make([]slashCommand, 0, len(m.slashCommands))
+	for _, command := range m.slashCommands {
+		if strings.HasPrefix(strings.ToLower(command.name), query) {
+			matches = append(matches, command)
+		}
+	}
+	return matches
+}
+
+// slashMenuVisible 报告是否需要拦截回车和上下键。
+func (m *model) slashMenuVisible() bool {
+	switch m.slashMode {
+	case slashMenuCommands, slashMenuSessionsLoading,
+		slashMenuSessions, slashMenuResuming:
+		return true
+	default:
+		return false
+	}
+}
+
+// moveSlashSelection 在斜杠命令或会话列表中移动选中项。
+func (m *model) moveSlashSelection(delta int) bool {
+	switch m.slashMode {
+	case slashMenuCommands:
+		matches := m.matchingSlashCommands()
+		if len(matches) == 0 {
+			return true
+		}
+		m.slashSelection = wrapSelection(
+			m.slashSelection,
+			delta,
+			len(matches),
+		)
+		return true
+	case slashMenuSessions:
+		if len(m.sessionChoices) == 0 {
+			return true
+		}
+		m.sessionSelection = wrapSelection(
+			m.sessionSelection,
+			delta,
+			len(m.sessionChoices),
+		)
+		return true
+	case slashMenuSessionsLoading, slashMenuResuming:
+		return true
+	default:
+		return false
+	}
+}
+
+// completeSlashSelection 把当前选中的斜杠命令补全到输入框。
+func (m *model) completeSlashSelection() bool {
+	if m.slashMode != slashMenuCommands {
+		return false
+	}
+	matches := m.matchingSlashCommands()
+	if len(matches) == 0 {
+		return false
+	}
+	m.setComposerValue("/" + matches[m.slashSelection].name)
+	m.syncSlashMenu()
+	return true
+}
+
+// wrapSelection 在给定范围内循环移动选中项。
+func wrapSelection(current int, delta int, length int) int {
+	if length <= 0 {
+		return 0
+	}
+	current = (current + delta) % length
+	if current < 0 {
+		current += length
+	}
+	return current
+}
+
+// cancelSlashMenu 关闭当前菜单；从会话选择器返回命令菜单。
+func (m *model) cancelSlashMenu() {
+	switch m.slashMode {
+	case slashMenuSessions, slashMenuSessionsLoading:
+		m.slashMode = slashMenuCommands
+		m.sessionChoices = nil
+		m.sessionSelection = 0
+		m.sessionError = nil
+		m.setComposerValue("/resume")
+	case slashMenuCommands:
+		m.closeSlashMenu(true)
+	}
+}
+
+// closeSlashMenu 关闭斜杠菜单并按需清空输入框。
+func (m *model) closeSlashMenu(clearInput bool) {
+	m.slashMode = slashMenuHidden
+	m.slashSelection = 0
+	m.sessionChoices = nil
+	m.sessionSelection = 0
+	m.sessionError = nil
+	if clearInput {
+		m.composer.Reset()
+		m.resetInputHistoryNavigation()
+	}
+}
+
+// setComposerValue 设置输入框内容并把光标移到末尾。
+func (m *model) setComposerValue(value string) {
+	m.composer.SetValue(value)
+	m.composer.CursorEnd()
+	m.resetInputHistoryNavigation()
+	m.scrollTranscriptToBottom()
+}
+
+// acceptSlashSelection 执行当前选中的斜杠命令或恢复会话。
+func (m *model) acceptSlashSelection() tea.Cmd {
+	switch m.slashMode {
+	case slashMenuCommands:
+		matches := m.matchingSlashCommands()
+		if len(matches) == 0 {
+			return nil
+		}
+		command := matches[m.slashSelection]
+		switch command.name {
+		case "resume":
+			if m.running || m.starting {
+				m.closeSlashMenu(true)
+				m.addNotice(textSlashBusy, "slash:busy")
+				m.scrollTranscriptToBottom()
+				return nil
+			}
+			m.slashMode = slashMenuSessionsLoading
+			m.sessionChoices = nil
+			m.sessionSelection = 0
+			m.sessionError = nil
+			m.composer.Reset()
+			m.scrollTranscriptToBottom()
+			return m.loadSessionsCommand()
+		default:
+			m.closeSlashMenu(true)
+		}
+	case slashMenuSessions:
+		if len(m.sessionChoices) == 0 {
+			return nil
+		}
+		session := m.sessionChoices[m.sessionSelection]
+		m.slashMode = slashMenuResuming
+		m.sessionError = nil
+		m.scrollTranscriptToBottom()
+		return m.resumeSessionCommand(session.ID)
+	}
+	return nil
+}
+
+// loadSessionsCommand 异步加载最近更新的历史会话。
+func (m *model) loadSessionsCommand() tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return sessionsLoadedMessage{err: fmt.Errorf("tui: client is nil")}
+		}
+		sessions, err := client.ListSessions(ctx, maxResumeSessions)
+		return sessionsLoadedMessage{sessions: sessions, err: err}
+	}
+}
+
+// resumeSessionCommand 异步加载历史消息并订阅选中的会话。
+func (m *model) resumeSessionCommand(sessionID string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return sessionResumedMessage{err: fmt.Errorf("tui: client is nil")}
+		}
+		subscription, err := client.SubscribeSession(ctx, sessionID)
+		if err != nil {
+			return sessionResumedMessage{
+				err: fmt.Errorf("subscribe session: %w", err),
+			}
+		}
+		snapshot, err := client.LoadSession(ctx, sessionID)
+		if err != nil {
+			subscription.Close()
+			return sessionResumedMessage{
+				err: fmt.Errorf("load session: %w", err),
+			}
+		}
+		return sessionResumedMessage{
+			snapshot:     snapshot,
+			subscription: subscription,
+		}
+	}
+}
+
+// handleSessionsLoaded 把异步加载结果应用到恢复会话选择器。
+func (m *model) handleSessionsLoaded(message sessionsLoadedMessage) {
+	if m.slashMode != slashMenuSessionsLoading {
+		return
+	}
+	m.slashMode = slashMenuSessions
+	m.sessionChoices = nil
+	m.sessionSelection = 0
+	m.sessionError = message.err
+	if message.err != nil {
+		return
+	}
+	for _, session := range message.sessions {
+		if session.ID == m.sessionID || session.TurnCount == 0 {
+			continue
+		}
+		m.sessionChoices = append(m.sessionChoices, session)
+	}
+	m.scrollTranscriptToBottom()
+}
+
+// handleSessionResumed 切换当前会话、重绘历史并启动新订阅等待。
+func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
+	if message.err != nil {
+		m.slashMode = slashMenuSessions
+		m.sessionError = message.err
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+
+	oldSubscription := m.subscription
+	m.subscription = message.subscription
+	m.events = message.subscription.Events()
+	if oldSubscription != nil {
+		oldSubscription.Close()
+	}
+	m.eventGeneration++
+	m.sessionID = message.snapshot.Session.ID
+	m.sessionTitle = message.snapshot.Session.Title
+	m.sessionReady = true
+	m.sessionClosed = false
+	m.running = false
+	m.starting = false
+	m.activeTurnID = ""
+	m.lastTurnID = ""
+	m.startedAt = time.Time{}
+	m.completedElapsed = 0
+	m.queuedCount = 0
+	m.contextUsedTokens = 0
+	m.helpVisible = false
+	m.selection = textSelection{}
+	m.inputHistory = nil
+	m.resetInputHistoryNavigation()
+	m.resetReasoning()
+	m.closeSlashMenu(true)
+	m.restoreHistory(message.snapshot.Messages)
+	m.scrollTranscriptToBottom()
+	return waitForSessionEvents(m.events, m.eventGeneration)
+}
+
+// slashMenuView 渲染输入框上方的斜杠命令或会话选择器。
+func (m *model) slashMenuView(width int) string {
+	if !m.slashMenuVisible() {
+		return ""
+	}
+	width = max(1, width)
+	indent, _, contentWidth := composerLayout(width)
+	prefix := strings.Repeat(" ", indent+2)
+	prefixWidth := min(ansi.StringWidth(prefix), max(0, width-1))
+	prefix = strings.Repeat(" ", prefixWidth)
+	menuWidth := max(1, min(contentWidth, width-prefixWidth))
+	lines := make([]string, 0, maxVisibleSessionChoices+3)
+	switch m.slashMode {
+	case slashMenuCommands:
+		matches := m.matchingSlashCommands()
+		for index, command := range matches {
+			line := "  /" + command.name + "  " + command.description
+			if index == m.slashSelection {
+				line = "› /" + command.name + "  " + command.description
+				lines = append(
+					lines,
+					m.slashSelectedLine(prefix, line, menuWidth),
+				)
+				continue
+			}
+			line = ansi.Truncate(line, menuWidth, "…")
+			lines = append(lines, prefix+m.theme.muted.Render(line))
+		}
+		lines = append(lines, prefix+m.theme.faint.Render(
+			ansi.Truncate(textSlashCommandsHint, menuWidth, "…"),
+		))
+	case slashMenuSessionsLoading:
+		lines = append(lines, prefix+m.theme.muted.Render(
+			ansi.Truncate(textSlashSessionsLoading, menuWidth, "…"),
+		))
+	case slashMenuResuming:
+		lines = append(lines, prefix+m.theme.muted.Render(
+			ansi.Truncate(textSlashSessionResuming, menuWidth, "…"),
+		))
+	case slashMenuSessions:
+		lines = append(lines, prefix+m.theme.tool.Render(
+			ansi.Truncate(textSlashResumeTitle, menuWidth, "…"),
+		))
+		if m.sessionError != nil {
+			lines = append(lines, prefix+m.theme.error.Render(
+				ansi.Truncate(m.sessionError.Error(), menuWidth, "…"),
+			))
+		}
+		if len(m.sessionChoices) == 0 && m.sessionError == nil {
+			lines = append(lines, prefix+m.theme.faint.Render(
+				ansi.Truncate(textSlashNoSessions, menuWidth, "…"),
+			))
+		}
+		if len(m.sessionChoices) > 0 {
+			start, end := sessionChoiceWindow(
+				m.sessionSelection,
+				len(m.sessionChoices),
+			)
+			for index := start; index < end; index++ {
+				session := m.sessionChoices[index]
+				line := "  " + sessionChoiceTitle(session) + "  " +
+					sessionChoiceMeta(session)
+				if index == m.sessionSelection {
+					line = "› " + sessionChoiceTitle(session) + "  " +
+						sessionChoiceMeta(session)
+					lines = append(
+						lines,
+						m.slashSelectedLine(prefix, line, menuWidth),
+					)
+					continue
+				}
+				line = ansi.Truncate(line, menuWidth, "…")
+				lines = append(lines, prefix+m.theme.muted.Render(line))
+			}
+		}
+		lines = append(lines, prefix+m.theme.faint.Render(
+			ansi.Truncate(textSlashSessionsHint, menuWidth, "…"),
+		))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// slashSelectedLine 渲染铺满菜单内容宽度的整行选中项。
+func (m *model) slashSelectedLine(prefix string, text string, width int) string {
+	width = max(1, width)
+	text = ansi.Truncate(text, width, "…")
+	const marker = "› "
+	if strings.HasPrefix(text, marker) {
+		body := strings.TrimPrefix(text, marker)
+		bodyWidth := max(0, width-ansi.StringWidth(marker))
+		if padding := bodyWidth - ansi.StringWidth(body); padding > 0 {
+			body += strings.Repeat(" ", padding)
+		}
+		return prefix +
+			m.theme.menuSelectedMarker.Render(marker) +
+			m.theme.menuSelected.Render(body)
+	}
+	if padding := width - ansi.StringWidth(text); padding > 0 {
+		text += strings.Repeat(" ", padding)
+	}
+	return prefix + m.theme.menuSelected.Render(text)
+}
+
+// sessionChoiceWindow 返回会话选择器当前可见的索引范围。
+func sessionChoiceWindow(selected int, total int) (int, int) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if total <= maxVisibleSessionChoices {
+		return 0, total
+	}
+	start := selected - maxVisibleSessionChoices/2
+	if start < 0 {
+		start = 0
+	}
+	if start+maxVisibleSessionChoices > total {
+		start = total - maxVisibleSessionChoices
+	}
+	return start, start + maxVisibleSessionChoices
+}
+
+// sessionChoiceTitle 返回会话选择器展示的标题。
+func sessionChoiceTitle(session domain.Session) string {
+	title := oneLine(session.Title)
+	if title == "" {
+		return textNewSession
+	}
+	return title
+}
+
+// sessionChoiceMeta 返回会话选择器展示的时间和短标识。
+func sessionChoiceMeta(session domain.Session) string {
+	updatedAt := session.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = session.CreatedAt
+	}
+	meta := shortSessionID(session.ID)
+	if !updatedAt.IsZero() {
+		meta = updatedAt.Format("01-02 15:04") + " · " + meta
+	}
+	if session.TurnCount > 0 {
+		meta += fmt.Sprintf(" · %d轮", session.TurnCount)
+	}
+	return meta
+}
+
+// shortSessionID 返回便于在窄终端辨认的会话短标识。
+func shortSessionID(sessionID string) string {
+	const visible = 8
+	if len(sessionID) <= visible {
+		return sessionID
+	}
+	return "…" + sessionID[len(sessionID)-visible:]
+}

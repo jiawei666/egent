@@ -56,6 +56,8 @@ type LLM struct {
 	// ReasoningSummary 是向模型请求的推理摘要级别；由配置层固定为
 	// DefaultReasoningSummary，适配器不在请求构造处内联该协议值。
 	ReasoningSummary string
+	// WebSearch 表示是否请求提供商在服务端执行联网搜索。
+	WebSearch bool
 	// APIKey 是当前模型提供商的访问密钥。
 	APIKey string
 	// BaseURL 是可选的自定义 API 地址，留空时使用对应协议的官方地址。

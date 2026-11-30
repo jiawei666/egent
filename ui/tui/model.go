@@ -31,8 +31,16 @@ type model struct {
 	agentName string
 	// sessionTitle 是会话标题。
 	sessionTitle string
+	// initialInstruction 是懒创建会话时使用的固定系统指令。
+	initialInstruction string
+	// sessionReady 表示当前会话已创建并建立了事件订阅。
+	sessionReady bool
 	// modelName 是状态栏展示的模型名称。
 	modelName string
+	// contextWindow 是底部栏展示上下文占用时使用的模型窗口 token 上限。
+	contextWindow int
+	// contextUsedTokens 是最近一次模型调用报告的输入与输出 token 总数。
+	contextUsedTokens int
 	// workingDirectory 是状态栏展示的工作目录。
 	workingDirectory string
 	// logPath 是帮助面板展示的进程日志路径。
@@ -83,6 +91,8 @@ type model struct {
 	events <-chan runtime.SessionEvent
 	// subscription 是当前会话订阅。
 	subscription *runtime.SessionSubscription
+	// eventGeneration 标识当前会话订阅代次，用于丢弃切换前的旧消息。
+	eventGeneration uint64
 
 	// running 表示当前有轮次或工具正在执行。
 	running bool
@@ -107,6 +117,18 @@ type model struct {
 	queuedCount int
 	// sessionClosed 表示会话事件订阅已经关闭。
 	sessionClosed bool
+	// slashMode 是输入框斜杠菜单当前的展示状态。
+	slashMode slashMenuMode
+	// slashCommands 是当前可用的斜杠命令，按展示顺序保存。
+	slashCommands []slashCommand
+	// slashSelection 是斜杠命令菜单的选中项。
+	slashSelection int
+	// sessionChoices 是恢复会话选择器中的会话列表。
+	sessionChoices []domain.Session
+	// sessionSelection 是恢复会话选择器的选中项。
+	sessionSelection int
+	// sessionError 是恢复会话选择器的加载或操作错误。
+	sessionError error
 }
 
 // newModel 创建 TUI 初始状态。
@@ -144,23 +166,30 @@ func newModel(
 		title = textNewSession
 	}
 	uiModel := &model{
-		ctx:              ctx,
-		client:           client,
-		sessionID:        session.ID,
-		agentName:        options.AgentName,
-		sessionTitle:     title,
-		modelName:        options.ModelName,
-		workingDirectory: options.WorkingDirectory,
-		logPath:          options.LogPath,
-		viewport:         viewport.New(80, 20),
-		composer:         input,
-		historyIndex:     -1,
-		spinner:          spinner.New(spinner.WithSpinner(spinner.Dot)),
-		theme:            uiTheme,
-		blockIndex:       make(map[string]*block),
-		events:           subscription.Events(),
-		subscription:     subscription,
-		writeClipboard:   clipboard.WriteAll,
+		ctx:                ctx,
+		client:             client,
+		sessionID:          session.ID,
+		agentName:          options.AgentName,
+		sessionTitle:       title,
+		initialInstruction: options.InitialInstruction,
+		sessionReady:       subscription != nil,
+		modelName:          options.ModelName,
+		contextWindow:      max(0, options.ContextWindow),
+		workingDirectory:   options.WorkingDirectory,
+		logPath:            options.LogPath,
+		viewport:           viewport.New(80, 20),
+		composer:           input,
+		historyIndex:       -1,
+		spinner:            spinner.New(spinner.WithSpinner(spinner.Dot)),
+		theme:              uiTheme,
+		blockIndex:         make(map[string]*block),
+		eventGeneration:    1,
+		slashCommands:      defaultSlashCommands(),
+		writeClipboard:     clipboard.WriteAll,
+	}
+	if subscription != nil {
+		uiModel.events = subscription.Events()
+		uiModel.subscription = subscription
 	}
 	uiModel.spinner.Style = uiTheme.faint
 	uiModel.markdown = newMarkdownRenderer(78, uiTheme)
@@ -170,10 +199,11 @@ func newModel(
 
 // Init 启动输入框、spinner 和会话事件监听。
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(
-		m.composer.Focus(),
-		waitForSessionEvents(m.events),
-	)
+	commands := []tea.Cmd{m.composer.Focus()}
+	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
+		commands = append(commands, wait)
+	}
+	return tea.Batch(commands...)
 }
 
 // Update 处理终端输入、窗口变化和 Runtime 事件。
@@ -196,16 +226,37 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleMouse(message)
 
 	case sessionEventMessage:
+		if message.generation != m.eventGeneration {
+			return m, nil
+		}
 		for _, event := range message.events {
 			m.handleSessionEvent(event)
 		}
 		m.relayout()
-		return m, waitForSessionEvents(m.events)
+		return m, waitForSessionEvents(m.events, m.eventGeneration)
 
 	case sessionClosedMessage:
+		if message.generation != m.eventGeneration {
+			return m, nil
+		}
 		m.handleSessionClosed()
 		m.relayout()
 		return m, nil
+
+	case sessionsLoadedMessage:
+		m.handleSessionsLoaded(message)
+		m.relayout()
+		return m, nil
+
+	case sessionReadyMessage:
+		command := m.handleSessionReady(message)
+		m.relayout()
+		return m, command
+
+	case sessionResumedMessage:
+		command := m.handleSessionResumed(message)
+		m.relayout()
+		return m, command
 
 	case turnStartedMessage:
 		m.handleTurnStarted(message)
@@ -245,12 +296,37 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.scrollTranscriptToBottom()
 		}
 	}
+	m.syncSlashMenu()
 	m.relayout()
 	return m, command
 }
 
 // handleKey 处理 TUI 级快捷键；未处理的按键交给 composer。
 func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
+	if m.slashMenuVisible() {
+		switch message.String() {
+		case "ctrl+c":
+			return tea.Quit, true
+		case "esc":
+			m.cancelSlashMenu()
+			return nil, true
+		case "enter":
+			return m.acceptSlashSelection(), true
+		case "tab":
+			m.completeSlashSelection()
+			return nil, true
+		case "up":
+			m.moveSlashSelection(-1)
+			return nil, true
+		case "down":
+			m.moveSlashSelection(1)
+			return nil, true
+		}
+		if m.slashMode != slashMenuCommands {
+			return nil, true
+		}
+	}
+
 	switch message.String() {
 	case "ctrl+c":
 		return tea.Quit, true
@@ -354,6 +430,9 @@ func (m *model) submit() tea.Cmd {
 	m.resetReasoning()
 	m.addUserBlock(text, "")
 	m.scrollTranscriptToBottom()
+	if !m.sessionReady {
+		return m.startSessionTurnCommand(text)
+	}
 	return tea.Batch(
 		m.startTurnCommand(text),
 		m.spinner.Tick,
@@ -471,6 +550,11 @@ func (m *model) cancelTurnCommand() tea.Cmd {
 
 // handleSessionEvent 将 Runtime 轮次事件应用到 transcript。
 func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
+	if sessionEvent.SessionID != "" &&
+		m.sessionID != "" &&
+		sessionEvent.SessionID != m.sessionID {
+		return
+	}
 	event := sessionEvent.Event
 	turnID := sessionEvent.Info.TurnID
 	if event.TurnID != "" {
@@ -522,6 +606,11 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		}
 
 	case domain.EventModelCompleted:
+		if event.Usage != nil {
+			if tokens := contextUsageTokens(*event.Usage); tokens > 0 {
+				m.contextUsedTokens = tokens
+			}
+		}
 		if event.Message == nil {
 			return
 		}
@@ -606,6 +695,14 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			)
 		}
 	}
+}
+
+// contextUsageTokens 返回一次模型调用用于展示上下文占用的 token 数。
+func contextUsageTokens(usage domain.LLMUsage) int {
+	if usage.TotalTokens > 0 {
+		return usage.TotalTokens
+	}
+	return usage.InputTokens + usage.OutputTokens
 }
 
 // applyPlanToolResult 从 update_plan 调用参数更新当前轮次的结构化计划。
@@ -724,6 +821,60 @@ func (m *model) finishTurn(
 	}
 }
 
+// handleSessionReady 应用懒创建会话的结果，并开始监听首轮事件。
+func (m *model) handleSessionReady(message sessionReadyMessage) tea.Cmd {
+	oldSubscription := m.subscription
+	if message.subscription != nil {
+		m.subscription = message.subscription
+		m.events = message.subscription.Events()
+		m.eventGeneration++
+		m.sessionClosed = false
+	}
+	if message.session.ID != "" {
+		m.sessionID = message.session.ID
+		m.sessionTitle = message.session.Title
+		m.sessionReady = message.subscription != nil
+	}
+	if message.created {
+		slog.Info(
+			"tui session created",
+			"session_id", message.session.ID,
+			"agent", m.agentName,
+		)
+	}
+	if oldSubscription != nil && oldSubscription != m.subscription {
+		oldSubscription.Close()
+	}
+
+	var wait tea.Cmd
+	if m.subscription != nil {
+		wait = waitForSessionEvents(m.events, m.eventGeneration)
+	}
+	if message.err != nil {
+		m.running = false
+		m.starting = false
+		m.activeTurnID = ""
+		m.startedAt = time.Time{}
+		m.completedElapsed = 0
+		m.resetReasoning()
+		m.addError(message.err, "error:start-session-turn", m.debugTurnID())
+		m.scrollTranscriptToBottom()
+		return wait
+	}
+
+	m.running = true
+	m.starting = false
+	if message.handle != nil {
+		m.activeTurnID = message.handle.Info().TurnID
+		m.lastTurnID = message.handle.Info().TurnID
+	}
+	m.scrollTranscriptToBottom()
+	if wait == nil {
+		return m.spinner.Tick
+	}
+	return tea.Batch(wait, m.spinner.Tick)
+}
+
 // handleSessionClosed 记录订阅关闭原因。
 func (m *model) handleSessionClosed() {
 	m.sessionClosed = true
@@ -745,10 +896,22 @@ func (m *model) handleSessionClosed() {
 	m.running = false
 	m.starting = false
 	m.activeTurnID = ""
+	m.sessionReady = false
+	m.subscription = nil
 	m.resetReasoning()
 	m.startedAt = time.Time{}
 	m.completedElapsed = 0
 	m.abandonQueuedBlocks("not sent")
+}
+
+// close 结束当前会话订阅，供 Bubble Tea 程序退出时释放资源。
+func (m *model) close() {
+	if m.subscription != nil {
+		m.subscription.Close()
+	}
+	m.subscription = nil
+	m.events = nil
+	m.sessionReady = false
 }
 
 // handleTurnStarted 处理异步启动轮次的结果。
@@ -1023,18 +1186,45 @@ func (m *model) refreshViewport() {
 	m.scrollToBottom = false
 }
 
-// messageText 拼接一条消息中的文本分段。
+// messageText 拼接一条消息中的文本分段和联网搜索来源。
 func messageText(message domain.Message) string {
-	var builder strings.Builder
+	var text strings.Builder
+	var sources strings.Builder
 	for _, part := range message.Parts {
 		switch value := part.(type) {
 		case domain.TextPart:
-			builder.WriteString(value.Text)
+			text.WriteString(value.Text)
 		case *domain.TextPart:
 			if value != nil {
-				builder.WriteString(value.Text)
+				text.WriteString(value.Text)
+			}
+		case domain.WebSearchPart:
+			appendWebSearchSources(&sources, value)
+		case *domain.WebSearchPart:
+			if value != nil {
+				appendWebSearchSources(&sources, *value)
 			}
 		}
 	}
-	return builder.String()
+	if sources.Len() == 0 {
+		return text.String()
+	}
+	if text.Len() > 0 {
+		text.WriteString("\n\n")
+	}
+	text.WriteString("**Sources**\n\n")
+	text.WriteString(sources.String())
+	return text.String()
+}
+
+// appendWebSearchSources 把服务端搜索来源追加到来源列表。
+func appendWebSearchSources(builder *strings.Builder, part domain.WebSearchPart) {
+	sources := part.SourcesText()
+	if sources == "" {
+		return
+	}
+	if builder.Len() > 0 {
+		builder.WriteString("\n")
+	}
+	builder.WriteString(sources)
 }

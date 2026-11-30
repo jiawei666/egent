@@ -1,0 +1,531 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
+)
+
+// slashTestClient 是斜杠命令和会话恢复测试使用的假 Runtime 客户端。
+type slashTestClient struct {
+	// sessions 是 ListSessions 返回的会话。
+	sessions []domain.Session
+	// snapshot 是 LoadSession 返回的历史快照。
+	snapshot runtime.SessionSnapshot
+	// manager 为恢复流程提供真实会话订阅。
+	manager *runtime.Manager
+	// createdSessions 记录懒创建会话的请求。
+	createdSessions []runtime.CreateSessionRequest
+	// startedTurns 记录实际提交给 Runtime 的首轮请求。
+	startedTurns []runtime.StartTurnRequest
+}
+
+// CreateSession 使用真实 Runtime 创建内存会话并记录请求。
+func (c *slashTestClient) CreateSession(
+	ctx context.Context,
+	request runtime.CreateSessionRequest,
+) (domain.Session, error) {
+	if c.manager == nil {
+		return domain.Session{}, fmt.Errorf("session manager is nil")
+	}
+	c.createdSessions = append(c.createdSessions, request)
+	return c.manager.CreateSession(ctx, request)
+}
+
+// SubscribeSession 使用真实 Runtime 创建会话订阅。
+func (c *slashTestClient) SubscribeSession(
+	ctx context.Context,
+	sessionID string,
+) (*runtime.SessionSubscription, error) {
+	if c.manager == nil {
+		return nil, fmt.Errorf("subscription manager is nil")
+	}
+	return c.manager.SubscribeSession(ctx, sessionID)
+}
+
+// ListSessions 返回配置的历史会话。
+func (c *slashTestClient) ListSessions(
+	context.Context,
+	int,
+) ([]domain.Session, error) {
+	return append([]domain.Session(nil), c.sessions...), nil
+}
+
+// LoadSession 返回配置的历史快照。
+func (c *slashTestClient) LoadSession(
+	context.Context,
+	string,
+) (runtime.SessionSnapshot, error) {
+	return c.snapshot, nil
+}
+
+// StartTurn 记录懒创建会话后的首轮请求。
+func (c *slashTestClient) StartTurn(
+	_ context.Context,
+	request runtime.StartTurnRequest,
+) (*runtime.TurnHandle, error) {
+	c.startedTurns = append(c.startedTurns, request)
+	return nil, nil
+}
+
+// Interject 返回未实现错误；斜杠命令测试不会注入输入。
+func (c *slashTestClient) Interject(
+	context.Context,
+	runtime.InterjectRequest,
+) error {
+	return fmt.Errorf("not used")
+}
+
+// CancelTurn 返回未实现错误；斜杠命令测试不会取消轮次。
+func (c *slashTestClient) CancelTurn(context.Context, string) error {
+	return fmt.Errorf("not used")
+}
+
+// TestSlashMenuSelectsResumeAndLoadsSessions 验证输入斜杠后可选择 resume，
+// 确认后再加载并展示历史会话列表。
+func TestSlashMenuSelectsResumeAndLoadsSessions(t *testing.T) {
+	current := testModel(t)
+	manager := runtime.NewManager()
+	current.client = &slashTestClient{
+		sessions: []domain.Session{
+			{
+				ID:        "session-test",
+				Title:     "current",
+				TurnCount: 2,
+				UpdatedAt: time.Now(),
+			},
+			{
+				ID:        "session-empty",
+				Title:     "unused",
+				UpdatedAt: time.Now(),
+			},
+			{
+				ID:        "session-history",
+				Title:     "old work",
+				TurnCount: 3,
+				UpdatedAt: time.Now().Add(-time.Hour),
+			},
+		},
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{
+				ID:    "session-history",
+				Title: "old work",
+			},
+		},
+		manager: manager,
+	}
+	t.Cleanup(current.close)
+
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("/"),
+	})
+	current = updated.(*model)
+	if current.slashMode != slashMenuCommands {
+		t.Fatalf("slash mode = %d, want command menu", current.slashMode)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "/resume") ||
+		!strings.Contains(menu, textSlashCommandResume) {
+		t.Fatalf("slash menu = %q, want resume command", menu)
+	}
+	view := ansi.Strip(current.View())
+	if !strings.Contains(view, "/resume") {
+		t.Fatalf("View() = %q, want slash menu in composer dock", view)
+	}
+	if height := strings.Count(current.View(), "\n") + 1; height > current.height {
+		t.Fatalf("View() height = %d, terminal height = %d", height, current.height)
+	}
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("resume command returned nil load command")
+	}
+	if current.slashMode != slashMenuSessionsLoading {
+		t.Fatalf("slash mode = %d, want loading sessions", current.slashMode)
+	}
+
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if current.slashMode != slashMenuSessions {
+		t.Fatalf("slash mode = %d, want session picker", current.slashMode)
+	}
+	if len(current.sessionChoices) != 1 ||
+		current.sessionChoices[0].ID != "session-history" {
+		t.Fatalf("session choices = %#v, want only resumable history", current.sessionChoices)
+	}
+	menu = ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "old work") {
+		t.Fatalf("session menu = %q, want historical title", menu)
+	}
+
+	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil || current.slashMode != slashMenuResuming {
+		t.Fatalf(
+			"resume confirmation command = %v mode = %d, want resuming",
+			command,
+			current.slashMode,
+		)
+	}
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if current.sessionID != "session-history" ||
+		current.sessionTitle != "old work" {
+		t.Fatalf(
+			"resumed session = %q title = %q, want selected session",
+			current.sessionID,
+			current.sessionTitle,
+		)
+	}
+}
+
+// TestSlashMenuArrowSelectionSupportsMultipleCommands 验证菜单按上下键循环切换。
+func TestSlashMenuArrowSelectionSupportsMultipleCommands(t *testing.T) {
+	current := testModel(t)
+	current.slashCommands = []slashCommand{
+		{name: "resume", description: "restore"},
+		{name: "new", description: "new session"},
+	}
+
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("/"),
+	})
+	current = updated.(*model)
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
+	current = updated.(*model)
+	if current.slashSelection != 1 {
+		t.Fatalf("slash selection = %d, want second command", current.slashSelection)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "› /new") {
+		t.Fatalf("slash menu = %q, want selected second command", menu)
+	}
+
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyUp})
+	current = updated.(*model)
+	if current.slashSelection != 0 {
+		t.Fatalf("slash selection = %d, want first command", current.slashSelection)
+	}
+}
+
+// TestSlashMenuTabCompletesSelectedCommand 验证 Tab 补全当前高亮命令，
+// 保留菜单供回车确认，不直接执行命令。
+func TestSlashMenuTabCompletesSelectedCommand(t *testing.T) {
+	current := testModel(t)
+	current.slashCommands = []slashCommand{
+		{name: "resume", description: "restore"},
+		{name: "new", description: "new session"},
+	}
+
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("/"),
+	})
+	current = updated.(*model)
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
+	current = updated.(*model)
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyTab})
+	current = updated.(*model)
+
+	if command != nil {
+		t.Fatal("Tab completion executed a command")
+	}
+	if value := current.composer.Value(); value != "/new" {
+		t.Fatalf("composer value = %q, want completed /new", value)
+	}
+	if current.slashMode != slashMenuCommands {
+		t.Fatalf("slash mode = %d, want command menu after completion", current.slashMode)
+	}
+	if current.slashSelection != 0 {
+		t.Fatalf(
+			"slash selection = %d, want reselected completed command",
+			current.slashSelection,
+		)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "› /new") {
+		t.Fatalf("slash menu = %q, want highlighted completed command", menu)
+	}
+}
+
+// TestSlashMenuSelectedCommandUsesFullRowHighlight 验证命令选中项使用整行
+// 底色和强调色，未选中项保持普通弱化样式。
+func TestSlashMenuSelectedCommandUsesFullRowHighlight(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.slashCommands = []slashCommand{
+		{name: "resume", description: "restore"},
+		{name: "new", description: "new session"},
+	}
+	current.composer.SetValue("/")
+	current.syncSlashMenu()
+
+	menu := current.slashMenuView(current.width)
+	lines := strings.Split(menu, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("slash menu = %q, want command rows", menu)
+	}
+	selected := lines[0]
+	unselected := lines[1]
+	style := lastSGRBefore(current.theme.menuSelected.Render("x"), "x")
+	if style == "" || !strings.Contains(selected, style) {
+		t.Fatalf("selected command = %q, want highlight style %q", selected, style)
+	}
+	if strings.Contains(unselected, style) {
+		t.Fatalf("unselected command = %q, want no selection background", unselected)
+	}
+
+	indent, _, contentWidth := composerLayout(current.width)
+	prefixWidth := min(indent+2, current.width-1)
+	menuWidth := max(1, min(contentWidth, current.width-prefixWidth))
+	if width := ansi.StringWidth(selected); width != prefixWidth+menuWidth {
+		t.Fatalf(
+			"selected command width = %d, want full row width %d",
+			width,
+			prefixWidth+menuWidth,
+		)
+	}
+}
+
+// TestSessionPickerArrowSelection 验证历史会话列表可用上下键切换选中项。
+func TestSessionPickerArrowSelection(t *testing.T) {
+	current := testModel(t)
+	current.slashMode = slashMenuSessions
+	current.sessionChoices = []domain.Session{
+		{ID: "session-a", Title: "A", TurnCount: 1},
+		{ID: "session-b", Title: "B", TurnCount: 1},
+	}
+
+	if !current.moveSlashSelection(1) || current.sessionSelection != 1 {
+		t.Fatalf(
+			"session selection = %d, want second session",
+			current.sessionSelection,
+		)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "› B") {
+		t.Fatalf("session menu = %q, want selected second session", menu)
+	}
+	if !current.moveSlashSelection(-1) || current.sessionSelection != 0 {
+		t.Fatalf(
+			"session selection = %d, want first session",
+			current.sessionSelection,
+		)
+	}
+}
+
+// TestSessionResumeRebuildsHistoryInFixedViewport 验证恢复会话会替换当前
+// transcript、关联工具结果和计划，同时保持视口高度固定。
+func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
+	current := testModel(t)
+	current.width = 80
+	current.height = 18
+	current.relayout()
+	fixedHeight := current.viewport.Height
+
+	createdAt := time.Now().Add(-time.Hour)
+	planArguments := json.RawMessage(
+		`{"plan":[{"step":"check history","status":"completed"}]}`,
+	)
+	messages := []domain.Message{
+		{
+			ID:        "history-user-1",
+			TurnID:    "turn-history-1",
+			StepSeq:   1,
+			Sequence:  1,
+			Role:      domain.RoleUser,
+			Parts:     []domain.ContentPart{domain.TextPart{Text: "first question"}},
+			CreatedAt: createdAt,
+		},
+		{
+			ID:        "history-assistant-1",
+			TurnID:    "turn-history-1",
+			StepSeq:   1,
+			Sequence:  2,
+			Role:      domain.RoleAssistant,
+			Parts:     []domain.ContentPart{domain.TextPart{Text: "first answer"}},
+			CreatedAt: createdAt.Add(time.Second),
+		},
+		{
+			ID:        "history-user-2",
+			TurnID:    "turn-history-2",
+			StepSeq:   1,
+			Sequence:  3,
+			Role:      domain.RoleUser,
+			Parts:     []domain.ContentPart{domain.TextPart{Text: "second question"}},
+			CreatedAt: createdAt.Add(2 * time.Second),
+		},
+		{
+			ID:       "history-assistant-2",
+			TurnID:   "turn-history-2",
+			StepSeq:  1,
+			Sequence: 4,
+			Role:     domain.RoleAssistant,
+			Parts: []domain.ContentPart{
+				domain.TextPart{Text: "checking"},
+				domain.ToolCallPart{
+					CallID:    "call-plan",
+					Name:      domain.PlanToolName,
+					Arguments: planArguments,
+				},
+				domain.ToolCallPart{
+					CallID:    "call-read",
+					Name:      "read",
+					Arguments: json.RawMessage(`{"path":"main.go"}`),
+				},
+			},
+			CreatedAt: createdAt.Add(3 * time.Second),
+		},
+		{
+			ID:       "history-tool",
+			TurnID:   "turn-history-2",
+			StepSeq:  1,
+			Sequence: 5,
+			Role:     domain.RoleTool,
+			Parts: []domain.ContentPart{
+				domain.ToolResultPart{
+					CallID:  "call-plan",
+					Content: "Plan updated",
+				},
+				domain.ToolResultPart{
+					CallID:  "call-read",
+					Content: "package main",
+				},
+			},
+			CreatedAt: createdAt.Add(4 * time.Second),
+		},
+		{
+			ID:        "history-assistant-3",
+			TurnID:    "turn-history-2",
+			StepSeq:   2,
+			Sequence:  6,
+			Role:      domain.RoleAssistant,
+			Parts:     []domain.ContentPart{domain.TextPart{Text: "finished"}},
+			CreatedAt: createdAt.Add(5 * time.Second),
+		},
+	}
+
+	manager := runtime.NewManager()
+	subscription, err := manager.SubscribeSession(
+		context.Background(),
+		"session-resumed",
+	)
+	if err != nil {
+		t.Fatalf("SubscribeSession() error = %v", err)
+	}
+	t.Cleanup(current.close)
+
+	updated, command := current.Update(sessionResumedMessage{
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{
+				ID:    "session-resumed",
+				Title: "History",
+			},
+			Messages: messages,
+		},
+		subscription: subscription,
+	})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("resumed session did not restart event waiting")
+	}
+	if current.sessionID != "session-resumed" ||
+		current.sessionTitle != "History" {
+		t.Fatalf(
+			"session = %q title = %q, want resumed session",
+			current.sessionID,
+			current.sessionTitle,
+		)
+	}
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want closed after resume", current.slashMode)
+	}
+	if current.viewport.Height != fixedHeight {
+		t.Fatalf(
+			"viewport height = %d, want fixed height %d",
+			current.viewport.Height,
+			fixedHeight,
+		)
+	}
+	if current.viewport.TotalLineCount() <= current.viewport.Height {
+		t.Fatalf(
+			"history lines = %d, want scrollable content beyond %d",
+			current.viewport.TotalLineCount(),
+			current.viewport.Height,
+		)
+	}
+	if height := strings.Count(current.View(), "\n") + 1; height > current.height {
+		t.Fatalf("View() height = %d, terminal height = %d", height, current.height)
+	}
+
+	transcript := plainTranscript(current)
+	for _, want := range []string{
+		"first question",
+		"first answer",
+		"second question",
+		"checking",
+		"finished",
+	} {
+		if !strings.Contains(transcript, want) {
+			t.Fatalf("transcript = %q, missing %q", transcript, want)
+		}
+	}
+
+	var readBlock *block
+	var planBlock *block
+	for _, candidate := range current.blocks {
+		switch {
+		case candidate.kind == blockTool && candidate.toolName == "read":
+			readBlock = candidate
+		case candidate.kind == blockPlan:
+			planBlock = candidate
+		}
+	}
+	if readBlock == nil || readBlock.toolResult == nil ||
+		readBlock.toolResult.Content != "package main" {
+		t.Fatalf("read block = %#v, want restored tool result", readBlock)
+	}
+	if planBlock == nil || planBlock.plan == nil ||
+		len(planBlock.plan.Plan) != 1 ||
+		planBlock.plan.Plan[0].Step != "check history" {
+		t.Fatalf("plan block = %#v, want restored plan", planBlock)
+	}
+}
+
+// TestStaleSessionMessagesAreIgnored 验证切换会话后旧订阅消息不会污染新会话。
+func TestStaleSessionMessagesAreIgnored(t *testing.T) {
+	current := testModel(t)
+	generation := current.eventGeneration
+
+	updated, _ := current.Update(sessionEventMessage{
+		generation: generation - 1,
+		events: []runtime.SessionEvent{
+			sessionEvent("turn-stale", 0, domain.TurnEvent{
+				Type: domain.EventTurnStarted,
+			}),
+		},
+	})
+	current = updated.(*model)
+	if current.running {
+		t.Fatal("stale session event started a turn")
+	}
+
+	updated, _ = current.Update(sessionClosedMessage{
+		generation: generation - 1,
+	})
+	current = updated.(*model)
+	if current.sessionClosed {
+		t.Fatal("stale session close marked current subscription closed")
+	}
+}

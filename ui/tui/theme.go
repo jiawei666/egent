@@ -87,6 +87,8 @@ type palette struct {
 	diffRemoveSurface string
 	// diffContextSurface 是 diff 上下文行的底色。
 	diffContextSurface string
+	// selectionSurface 是菜单选中行的柔和底色。
+	selectionSurface string
 	// codeSurface 是行内代码和代码块的背景色。
 	codeSurface string
 	// markdownHeading1 是 Markdown 一级标题颜色。
@@ -123,6 +125,7 @@ func currentPalette() palette {
 			diffAddSurface:     "#2A6041",
 			diffRemoveSurface:  "#6E2D3B",
 			diffContextSurface: "#2C2B31",
+			selectionSurface:   "#2C2549",
 			codeSurface:        draculaBackground,
 			markdownHeading1:   draculaPink,
 			markdownHeading2:   draculaPurple,
@@ -148,6 +151,7 @@ func currentPalette() palette {
 		diffAddSurface:     "#CDEEDB",
 		diffRemoveSurface:  "#F7D1D7",
 		diffContextSurface: "#F2F1F4",
+		selectionSurface:   "#EFEBFF",
 		codeSurface:        alucardBackground,
 		markdownHeading1:   alucardPink,
 		markdownHeading2:   alucardPurple,
@@ -201,6 +205,10 @@ type theme struct {
 	diffLineNumber lipgloss.Style
 	// help 是帮助面板样式。
 	help lipgloss.Style
+	// menuSelected 是斜杠菜单整行选中项样式。
+	menuSelected lipgloss.Style
+	// menuSelectedMarker 是选中项前的强调指示符样式。
+	menuSelectedMarker lipgloss.Style
 }
 
 // newTheme 创建基于 CharmTone 的界面样式。
@@ -255,6 +263,13 @@ func newTheme() theme {
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color(colors.border)).
 			Padding(0, 1),
+		menuSelected: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.text)).
+			Background(lipgloss.Color(colors.selectionSurface)),
+		menuSelectedMarker: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.primary)).
+			Background(lipgloss.Color(colors.selectionSurface)).
+			Bold(true),
 	}
 }
 

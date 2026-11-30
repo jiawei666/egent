@@ -59,6 +59,8 @@ type ReActConfig struct {
 	MaxTokens int
 	// Streaming 决定模型调用是否启用流式增量。
 	Streaming bool
+	// WebSearch 决定是否向提供商请求服务端联网搜索。
+	WebSearch bool
 	// MaxParallelToolCalls 限制一个连续并发安全工具组的并发数。
 	MaxParallelToolCalls int
 }
@@ -220,6 +222,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					RuntimeContext:     a.config.RuntimeContext,
 					Messages:           cloneMessages(messages),
 					Tools:              tools,
+					WebSearch:          a.config.WebSearch,
 					MaxTokens:          a.config.MaxTokens,
 				},
 				a.config.Summarizer,
@@ -329,10 +332,12 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				assistant.CreatedAt = time.Now()
 			}
 			assistantCopy := cloneMessage(assistant)
+			usageCopy := response.Usage
 			writer.emit(domain.TurnEvent{
 				Type:      domain.EventModelCompleted,
 				StepIndex: step,
 				Message:   &assistantCopy,
+				Usage:     &usageCopy,
 			})
 
 			calls := toolCalls(assistant)

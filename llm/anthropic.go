@@ -145,6 +145,11 @@ func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNew
 	if err != nil {
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: build tools: %w", err)
 	}
+	if request.WebSearch {
+		tools = append(tools, anthropic.ToolUnionParam{
+			OfWebSearchTool20250305: &anthropic.WebSearchTool20250305Param{},
+		})
+	}
 
 	maxTokens := request.MaxTokens
 	if maxTokens <= 0 {
@@ -439,6 +444,8 @@ func anthropicAssistantBlocks(message domain.Message) ([]anthropic.ContentBlockP
 			if block != nil {
 				blocks = append(blocks, *block)
 			}
+		case domain.WebSearchPart, *domain.WebSearchPart:
+			// 服务端搜索已由提供商完成，回传时跳过，避免跨轮重复搜索。
 		case domain.ImagePart, *domain.ImagePart:
 			return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
 		case domain.FilePart, *domain.FilePart:
@@ -528,6 +535,7 @@ func anthropicReasoningBlock(part domain.ReasoningPart) (*anthropic.ContentBlock
 // anthropicOutput 把 Anthropic 输出块解码为领域内容分段。
 func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart, error) {
 	parts := make([]domain.ContentPart, 0, len(blocks))
+	webSearchIndex := make(map[string]int)
 	for _, item := range blocks {
 		switch block := item.AsAny().(type) {
 		case anthropic.TextBlock:
@@ -546,6 +554,32 @@ func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart
 				Name:      block.Name,
 				Arguments: encodedInput,
 			})
+		case anthropic.ServerToolUseBlock:
+			if string(block.Name) != "web_search" {
+				continue
+			}
+			part := domain.WebSearchPart{
+				CallID:   block.ID,
+				Query:    anthropicServerToolUseQuery(block.Input),
+				Provider: "anthropic",
+			}
+			webSearchIndex[part.CallID] = len(parts)
+			parts = append(parts, part)
+		case anthropic.WebSearchToolResultBlock:
+			results := anthropicWebSearchResults(block)
+			if index, ok := webSearchIndex[block.ToolUseID]; ok {
+				existing, _ := parts[index].(domain.WebSearchPart)
+				existing.Results = results
+				existing.Status = anthropicWebSearchStatus(block, results)
+				parts[index] = existing
+				continue
+			}
+			parts = append(parts, domain.WebSearchPart{
+				CallID:   block.ToolUseID,
+				Status:   anthropicWebSearchStatus(block, results),
+				Results:  results,
+				Provider: "anthropic",
+			})
 		case anthropic.ThinkingBlock:
 			parts = append(parts, domain.ReasoningPart{
 				Content:      block.Thinking,
@@ -562,6 +596,49 @@ func anthropicOutput(blocks []anthropic.ContentBlockUnion) ([]domain.ContentPart
 		}
 	}
 	return parts, nil
+}
+
+// anthropicServerToolUseQuery 从服务端工具输入中提取搜索查询。
+func anthropicServerToolUseQuery(input any) string {
+	values, ok := input.(map[string]any)
+	if !ok {
+		return ""
+	}
+	query, _ := values["query"].(string)
+	return query
+}
+
+// anthropicWebSearchResults 归一化服务端搜索返回的结果块。
+func anthropicWebSearchResults(
+	block anthropic.WebSearchToolResultBlock,
+) []domain.WebSearchResult {
+	blocks := block.Content.OfWebSearchResultBlockArray
+	results := make([]domain.WebSearchResult, 0, len(blocks))
+	for _, item := range blocks {
+		if item.URL == "" {
+			continue
+		}
+		results = append(results, domain.WebSearchResult{
+			URL:     item.URL,
+			Title:   item.Title,
+			PageAge: item.PageAge,
+		})
+	}
+	return results
+}
+
+// anthropicWebSearchStatus 返回搜索结果的完成状态或错误码。
+func anthropicWebSearchStatus(
+	block anthropic.WebSearchToolResultBlock,
+	results []domain.WebSearchResult,
+) string {
+	if len(results) > 0 {
+		return "completed"
+	}
+	if block.Content.ErrorCode != "" {
+		return string(block.Content.ErrorCode)
+	}
+	return "completed"
 }
 
 // anthropicStopReason 把 Anthropic 停止原因映射为领域停止原因。

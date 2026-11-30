@@ -27,7 +27,7 @@
 | `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
 | `prompts/` | 稳定系统提示词模板、运行时上下文构建和 `AGENTS.md` 加载；只依赖标准库。 |
 | `tools/` | 文件、搜索、命令和计划更新等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer 和运行状态；只依赖 Runtime/领域接口消费事件。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令和会话恢复；只依赖 Runtime/领域接口消费事件。 |
 | `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
@@ -150,6 +150,11 @@
 - 配置统一由 `config.Load` 读取，进程环境变量优先于 `.env`。新增配置同步
   更新 `config/item.go`、加载与校验逻辑、`.env.example` 及对应测试；
   `domain` 和核心循环不自行读取环境变量。
+- 联网搜索使用提供商原生服务端工具：OpenAI Responses 的 `web_search`、
+  Anthropic Messages 的 `web_search_20250305`，由 `EGENT_WEB_SEARCH_ENABLED`
+  控制并复用模型凭据，不引入第三方搜索 API key。结果归一化为
+  `domain.WebSearchPart` 持久化和展示；回传请求时跳过服务端块，避免跨轮
+  重复搜索。
 
 ## Go 代码规范
 
@@ -181,7 +186,7 @@
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
-| 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、工具长输出、文件 diff 和窄屏布局。 |
+| 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`main.go`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
 | 修改计划工具或 TUI 计划展示 | `domain/plan.go`、`tools/update_plan.go`、`ui/tui/model.go`、`ui/tui/plan.go`；计划更新仍使用普通工具事件，不新增事件类型。 |
 
@@ -217,9 +222,15 @@ go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
 - `main.go` 已装配配置、SQLite、模型、工具、上下文管理、Runtime、观测和
   TUI；`go run .` 仍需要真实 `.env`/环境变量以及可用的模型接口，不能把包级
   测试通过当成真实模型调用已验收。
-- TUI 每次启动创建新会话；会话订阅不回放历史，因此尚未实现从 SQLite 恢复
-  既有 transcript。`runtime.ResumeTurn`、中断轮次恢复和真实审批协议也尚未
-  实现，第一版不伪造审批界面。
+- 联网搜索依赖提供商原生服务端工具；OpenAI 兼容网关和 Anthropic 兼容端点
+  需实际支持对应工具。OpenAI 只归一化来源 URL，Anthropic 保留标题、URL 和
+  页面时间，暂不解析每条结果的正文摘要；真实提供商的搜索调用尚未在本机
+  验收。
+- TUI 启动时不创建会话，首条非空消息到达后才创建会话、建立订阅并启动首轮；
+  只打开后退出不会产生空会话。`/resume` 通过会话仓储列出最近会话，再由
+  Runtime 读取原始消息并重绘 transcript，空会话和当前会话不进入选择器。恢复
+  的是持久化对话历史，不是 `runtime.ResumeTurn`；中断轮次恢复和真实审批协议
+  仍未实现，第一版不伪造审批界面。
 - TUI 只在输入框上方“运行中 + 耗时”的状态行展示思考：有 reasoning summary
   时显示摘要，没有摘要时回退到原始 reasoning 的最新一行；两者都不进入
   transcript。流式正文按会话事件批次直接渲染 Markdown；工具输出和 diff 使用
@@ -228,16 +239,22 @@ go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
   thinking 内容。
 - 底部输入组件使用无底色圆角输入卡片，最多显示 10 行；超出时首行显示 `...`，
   底部保留最新内容。模型、session 和快捷键信息显示在卡片下方并与输入内容
-  同宽对齐，不放进输入框边框内部。状态行、输入卡片和底部信息作为 transcript
-  尾部随历史一起滚动，向上查看时全部隐藏，不固定在终端底部。在历史位置开始
-  输入、历史回填、发送和排队会回到底部；处于底部时继续跟随新输出。`Home` /
-  `End` 跳到 transcript 顶部 / 底部，`PgUp` / `PgDn` 和滚轮用于逐步滚动。
+  同宽对齐，不放进输入框边框内部。下一行左侧显示工作目录，右侧显示最近一次
+  模型调用报告的上下文占用百分比和 token 数；窄终端优先保留百分比，首次
+  模型调用前显示 `上下文 --`。状态行、输入卡片和底部信息作为 transcript 尾部
+  随历史一起滚动，向上查看时全部隐藏，不固定在终端底部。在历史位置开始输入、
+  历史回填、发送和排队会回到底部；处于底部时继续跟随新输出。`Home` / `End`
+  跳到 transcript 顶部 / 底部，`PgUp` / `PgDn` 和滚轮用于逐步滚动。
   状态行与输入卡片作为一组，和上方对话之间保留一行空白；状态行紧贴输入卡片。
   轮次运行中显示动态耗时，成功完成后在同一位置保留本轮总耗时，直到下一轮开始。
+  视口高度按终端高度固定，历史增长和会话恢复只增加视口内部滚动内容。输入 `/`
+  打开斜杠命令菜单，上下键选择、`Tab` 补全当前命令、回车确认；当前只有
+  `/resume`，确认命令后再选择历史会话并恢复。恢复后会清空本地输入历史和
+  上下文用量显示，直到下一次模型调用返回新的 token 用量。
 - 文件 diff 来自工具完成事件中的结构化 `ToolResult.FileChanges`，在工具完成后
   一次性显示，不解析流式工具参数；新增和删除行使用整行红绿底纹，不展示
   `@@` hunk 头。该观察数据目前不随工具结果消息持久化，重启后不能从旧
-  transcript 还原 diff。
+  transcript 还原 diff；恢复历史会话也不会还原旧 diff。
 - Langfuse 接入已经具备独立 `observability` 包、配置、Step 中间件和 smoke
   命令，并已在本机 Langfuse 4.88.0 验证真实 OTLP 入库、层级、完整 prompt、
   工具输入输出、token 用量、耗时和 TTFT；根 `main.go` 已按配置接入，异步

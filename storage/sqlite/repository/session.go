@@ -90,6 +90,35 @@ func (s *SessionStore) Get(ctx context.Context, sessionID string) (*domain.Sessi
 	}, nil
 }
 
+// List 按最近更新时间倒序返回会话。
+func (s *SessionStore) List(
+	ctx context.Context,
+	limit int,
+) ([]domain.Session, error) {
+	query := s.db.WithContext(ctx).
+		Order("updated_at DESC, created_at DESC")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+
+	var rows []sessionRecord
+	if err := query.Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	sessions := make([]domain.Session, 0, len(rows))
+	for _, row := range rows {
+		sessions = append(sessions, domain.Session{
+			ID:                 row.ID,
+			Title:              row.Title,
+			InitialInstruction: row.InitialInstruction,
+			TurnCount:          row.TurnCount,
+			CreatedAt:          inLocation(row.CreatedAt, s.location),
+			UpdatedAt:          inLocation(row.UpdatedAt, s.location),
+		})
+	}
+	return sessions, nil
+}
+
 // NextTurnSequence 原子地递增并返回会话的轮次序号。
 func (s *SessionStore) NextTurnSequence(
 	ctx context.Context,

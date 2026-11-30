@@ -22,6 +22,10 @@ type Client interface {
 		ctx context.Context,
 		sessionID string,
 	) (*runtime.SessionSubscription, error)
+	// ListSessions 返回最近更新的历史会话。
+	ListSessions(ctx context.Context, limit int) ([]domain.Session, error)
+	// LoadSession 返回历史会话及其原始消息。
+	LoadSession(ctx context.Context, sessionID string) (runtime.SessionSnapshot, error)
 	// StartTurn 启动一个 Agent 轮次。
 	StartTurn(
 		ctx context.Context,
@@ -43,13 +47,15 @@ type Options struct {
 	InitialInstruction string
 	// ModelName 是状态栏展示的模型名称。
 	ModelName string
+	// ContextWindow 是底部栏展示上下文占用时使用的模型窗口 token 上限。
+	ContextWindow int
 	// WorkingDirectory 是状态栏展示的工作目录。
 	WorkingDirectory string
 	// LogPath 是进程日志文件路径。
 	LogPath string
 }
 
-// Run 创建会话、订阅事件并启动 Bubble Tea 程序。
+// Run 启动 Bubble Tea 程序；会话在首条消息发送时才创建。
 func Run(ctx context.Context, client Client, options Options) error {
 	if client == nil {
 		return fmt.Errorf("tui: client is nil")
@@ -63,27 +69,16 @@ func Run(ctx context.Context, client Client, options Options) error {
 	runContext, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	session, err := client.CreateSession(runContext, runtime.CreateSessionRequest{
-		Title:              options.SessionTitle,
-		InitialInstruction: options.InitialInstruction,
-	})
-	if err != nil {
-		return fmt.Errorf("tui: create session: %w", err)
-	}
 	slog.Info(
-		"tui session started",
-		"session_id", session.ID,
+		"tui started",
 		"agent", options.AgentName,
 		"model", options.ModelName,
+		"context_window", options.ContextWindow,
 		"workdir", options.WorkingDirectory,
 	)
-	subscription, err := client.SubscribeSession(runContext, session.ID)
-	if err != nil {
-		return fmt.Errorf("tui: subscribe session: %w", err)
-	}
-	defer subscription.Close()
 
-	model := newModel(runContext, client, session, subscription, options)
+	model := newModel(runContext, client, domain.Session{}, nil, options)
+	defer model.close()
 	programOptions := []tea.ProgramOption{
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
@@ -97,9 +92,9 @@ func Run(ctx context.Context, client Client, options Options) error {
 		programOptions...,
 	)
 	if _, err := program.Run(); err != nil {
-		slog.Error("tui program failed", "session_id", session.ID, "error", err)
+		slog.Error("tui program failed", "session_id", model.sessionID, "error", err)
 		return fmt.Errorf("tui: run program: %w", err)
 	}
-	slog.Info("tui session ended", "session_id", session.ID)
+	slog.Info("tui ended", "session_id", model.sessionID)
 	return nil
 }

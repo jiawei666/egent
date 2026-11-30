@@ -17,6 +17,14 @@ type runtimeSession struct {
 	messages []domain.Message
 }
 
+// SessionSnapshot 是恢复界面历史所需的会话事实和原始消息。
+type SessionSnapshot struct {
+	// Session 是持久化的会话元数据。
+	Session domain.Session
+	// Messages 是按持久化序号排列的原始消息，不应用压缩后的可见范围。
+	Messages []domain.Message
+}
+
 // loadSession 优先返回内存缓存，未命中时从仓储加载可见消息。
 func (m *Manager) loadSession(
 	ctx context.Context,
@@ -276,6 +284,73 @@ func (m *Manager) CreateSession(
 	}
 	m.sessions[sessionID] = &runtimeSession{}
 	return session, nil
+}
+
+// ListSessions 按最近更新时间倒序返回可恢复的持久化会话。
+func (m *Manager) ListSessions(
+	ctx context.Context,
+	limit int,
+) ([]domain.Session, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.sessionRepo == nil {
+		return nil, fmt.Errorf("runtime: session repository is not configured")
+	}
+	sessions, err := m.sessionRepo.List(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("runtime: list sessions: %w", err)
+	}
+	return sessions, nil
+}
+
+// LoadSession 返回持久化会话及其全部原始消息，用于重绘历史界面。
+func (m *Manager) LoadSession(
+	ctx context.Context,
+	sessionID string,
+) (SessionSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return SessionSnapshot{}, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return SessionSnapshot{}, fmt.Errorf("runtime: session id is required")
+	}
+	if m.sessionRepo == nil {
+		return SessionSnapshot{}, fmt.Errorf(
+			"runtime: session repository is not configured",
+		)
+	}
+
+	session, err := m.sessionRepo.Get(ctx, sessionID)
+	if err != nil {
+		return SessionSnapshot{}, fmt.Errorf(
+			"runtime: load session %s: %w",
+			sessionID,
+			err,
+		)
+	}
+	var messages []domain.Message
+	if m.messageRepo != nil {
+		messages, err = m.messageRepo.List(ctx, sessionID)
+		if err != nil {
+			return SessionSnapshot{}, fmt.Errorf(
+				"runtime: list session messages %s: %w",
+				sessionID,
+				err,
+			)
+		}
+	}
+	return SessionSnapshot{
+		Session:  *session,
+		Messages: cloneRuntimeMessages(messages),
+	}, nil
 }
 
 // requireSession 确认会话存在，并同步持久化仓储中的轮次计数。

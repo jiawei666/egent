@@ -152,6 +152,51 @@ func TestSchemaHasNoForeignKeys(t *testing.T) {
 	}
 }
 
+// TestSessionStoreListsMostRecentSessions 验证会话列表按更新时间倒序并应用上限。
+func TestSessionStoreListsMostRecentSessions(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, session := range []domain.Session{
+		{
+			ID:        "session-old",
+			Title:     "old",
+			CreatedAt: now.Add(-3 * time.Hour),
+			UpdatedAt: now.Add(-2 * time.Hour),
+		},
+		{
+			ID:        "session-new",
+			Title:     "new",
+			CreatedAt: now.Add(-2 * time.Hour),
+			UpdatedAt: now,
+		},
+		{
+			ID:        "session-middle",
+			Title:     "middle",
+			CreatedAt: now.Add(-time.Hour),
+			UpdatedAt: now.Add(-time.Hour),
+		},
+	} {
+		session := session
+		if err := store.Create(ctx, &session); err != nil {
+			t.Fatalf("Create(%q) error = %v", session.ID, err)
+		}
+	}
+
+	sessions, err := store.List(ctx, 2)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("List() length = %d, want 2", len(sessions))
+	}
+	if sessions[0].ID != "session-new" || sessions[1].ID != "session-middle" {
+		t.Fatalf("List() = %#v, want newest sessions first", sessions)
+	}
+}
+
 // openPersistenceTestDB 创建并迁移仓储测试数据库。
 func openPersistenceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()

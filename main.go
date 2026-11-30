@@ -177,6 +177,7 @@ func run(ctx context.Context) (runErr error) {
 		CompactionRepository: db.Compactions,
 		MaxTokens:            cfg.LLM.MaxTokens,
 		Streaming:            true,
+		WebSearch:            cfg.LLM.WebSearch,
 		MaxParallelToolCalls: 8,
 		MaxSteps:             100,
 	})
@@ -198,6 +199,7 @@ func run(ctx context.Context) (runErr error) {
 		SessionTitle:       "New session",
 		InitialInstruction: systemPrompt,
 		ModelName:          cfg.LLM.Model,
+		ContextWindow:      cfg.LLM.ContextWindow,
 		WorkingDirectory:   workingDirectory,
 		LogPath:            logPath,
 	})

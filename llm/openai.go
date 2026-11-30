@@ -154,6 +154,12 @@ func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewPa
 	if err != nil {
 		return responses.ResponseNewParams{}, fmt.Errorf("openai: build tools: %w", err)
 	}
+	if request.WebSearch {
+		tools = append(
+			tools,
+			responses.ToolParamOfWebSearch(responses.WebSearchToolTypeWebSearch),
+		)
+	}
 
 	params := responses.ResponseNewParams{
 		Model: shared.ResponsesModel(model),
@@ -161,6 +167,12 @@ func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewPa
 			OfInputItemList: input,
 		},
 		Tools: tools,
+	}
+	if request.WebSearch {
+		params.Include = append(
+			params.Include,
+			responses.ResponseIncludableWebSearchCallActionSources,
+		)
 	}
 	if request.InitialInstruction != "" {
 		params.Instructions = openai.String(request.InitialInstruction)
@@ -367,6 +379,8 @@ func openAIInput(
 					if item != nil {
 						input = append(input, *item)
 					}
+				case domain.WebSearchPart, *domain.WebSearchPart:
+					// 服务端搜索已由提供商完成，回传时跳过，避免跨轮重复搜索。
 				case domain.ImagePart, *domain.ImagePart:
 					return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
 				case domain.FilePart, *domain.FilePart:
@@ -463,6 +477,8 @@ func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LL
 				Provider:     "openai",
 				ProviderData: append(json.RawMessage(nil), item.RawJSON()...),
 			})
+		case responses.ResponseFunctionWebSearch:
+			parts = append(parts, openAIWebSearchPart(value))
 		default:
 			return nil, "", fmt.Errorf("unsupported output item type %q", item.Type)
 		}
@@ -485,6 +501,36 @@ func openAIOutput(response *responses.Response) ([]domain.ContentPart, domain.LL
 		}
 	}
 	return parts, stopReason, nil
+}
+
+// openAIWebSearchPart 把 Responses API 的服务端搜索项转换为领域分段。
+func openAIWebSearchPart(
+	item responses.ResponseFunctionWebSearch,
+) domain.WebSearchPart {
+	query := item.Action.Query
+	if query == "" && len(item.Action.Queries) > 0 {
+		query = item.Action.Queries[0]
+	}
+	if query == "" {
+		query = item.Action.URL
+	}
+	if query == "" {
+		query = item.Action.Pattern
+	}
+	results := make([]domain.WebSearchResult, 0, len(item.Action.Sources))
+	for _, source := range item.Action.Sources {
+		if source.URL == "" {
+			continue
+		}
+		results = append(results, domain.WebSearchResult{URL: source.URL})
+	}
+	return domain.WebSearchPart{
+		CallID:   item.ID,
+		Query:    query,
+		Status:   string(item.Status),
+		Results:  results,
+		Provider: "openai",
+	}
 }
 
 // openAIReasoningText 合并推理摘要和正文内容。

@@ -53,6 +53,8 @@ type TurnEvent struct {
 	ToolCall *ToolCallPart
 	// ToolResult 是工具完成事件携带的执行结果。
 	ToolResult *ToolResult
+	// Usage 是模型完成事件携带的单次请求 token 用量。
+	Usage *LLMUsage
 	// Compaction 是上下文压缩事件携带的检查点。
 	Compaction *ContextCompaction
 	// Result 是轮次成功完成时携带的终态结果。

@@ -85,6 +85,34 @@ type partRecord struct {
 	Provider string `json:"provider,omitempty"`
 	// ProviderData 是推理分段的提供商原始 JSON。
 	ProviderData json.RawMessage `json:"provider_data,omitempty"`
+	// WebSearch 是服务端联网搜索分段的归一化数据。
+	WebSearch *webSearchRecord `json:"web_search,omitempty"`
+}
+
+// webSearchRecord 是联网搜索分段的 JSON 存储形态。
+type webSearchRecord struct {
+	// CallID 是提供商分配的服务端搜索调用标识。
+	CallID string `json:"call_id,omitempty"`
+	// Query 是本次搜索使用的查询。
+	Query string `json:"query,omitempty"`
+	// Status 是提供商报告的搜索状态。
+	Status string `json:"status,omitempty"`
+	// Results 是归一化后的搜索结果。
+	Results []webSearchResultRecord `json:"results,omitempty"`
+	// Provider 是执行搜索的提供商标识。
+	Provider string `json:"provider,omitempty"`
+}
+
+// webSearchResultRecord 是单条联网搜索结果的 JSON 存储形态。
+type webSearchResultRecord struct {
+	// URL 是结果链接。
+	URL string `json:"url,omitempty"`
+	// Title 是结果标题。
+	Title string `json:"title,omitempty"`
+	// Snippet 是结果摘要。
+	Snippet string `json:"snippet,omitempty"`
+	// PageAge 是结果页面的发布或更新时间描述。
+	PageAge string `json:"page_age,omitempty"`
 }
 
 // Append 在单个事务内为消息分配标识和会话内序号，然后批量写入。
@@ -347,6 +375,15 @@ func toPartRecord(part domain.ContentPart) (partRecord, error) {
 			Provider:     value.Provider,
 			ProviderData: value.ProviderData,
 		}, nil
+	case domain.WebSearchPart:
+		record := newWebSearchRecord(value)
+		return partRecord{Type: domain.PartTypeWebSearch, WebSearch: &record}, nil
+	case *domain.WebSearchPart:
+		if value == nil {
+			return partRecord{}, fmt.Errorf("content part is nil")
+		}
+		record := newWebSearchRecord(*value)
+		return partRecord{Type: domain.PartTypeWebSearch, WebSearch: &record}, nil
 	default:
 		return partRecord{}, fmt.Errorf("unsupported content part: %T", part)
 	}
@@ -389,7 +426,52 @@ func fromPartRecord(record partRecord) (domain.ContentPart, error) {
 			Provider:     record.Provider,
 			ProviderData: record.ProviderData,
 		}, nil
+	case domain.PartTypeWebSearch:
+		return webSearchPartFromRecord(record.WebSearch), nil
 	default:
 		return nil, fmt.Errorf("unsupported content part type: %q", record.Type)
 	}
+}
+
+// newWebSearchRecord 把领域搜索分段转换为持久化记录。
+func newWebSearchRecord(part domain.WebSearchPart) webSearchRecord {
+	record := webSearchRecord{
+		CallID:   part.CallID,
+		Query:    part.Query,
+		Status:   part.Status,
+		Results:  make([]webSearchResultRecord, 0, len(part.Results)),
+		Provider: part.Provider,
+	}
+	for _, result := range part.Results {
+		record.Results = append(record.Results, webSearchResultRecord{
+			URL:     result.URL,
+			Title:   result.Title,
+			Snippet: result.Snippet,
+			PageAge: result.PageAge,
+		})
+	}
+	return record
+}
+
+// webSearchPartFromRecord 把持久化记录恢复为领域搜索分段。
+func webSearchPartFromRecord(record *webSearchRecord) domain.WebSearchPart {
+	if record == nil {
+		return domain.WebSearchPart{}
+	}
+	part := domain.WebSearchPart{
+		CallID:   record.CallID,
+		Query:    record.Query,
+		Status:   record.Status,
+		Provider: record.Provider,
+		Results:  make([]domain.WebSearchResult, 0, len(record.Results)),
+	}
+	for _, result := range record.Results {
+		part.Results = append(part.Results, domain.WebSearchResult{
+			URL:     result.URL,
+			Title:   result.Title,
+			Snippet: result.Snippet,
+			PageAge: result.PageAge,
+		})
+	}
+	return part
 }

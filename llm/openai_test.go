@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jiawei666/egent/domain"
+	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 )
 
@@ -100,5 +101,107 @@ func TestOpenAIParamsSendsRuntimeContextAsUserMessage(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "system prompt") {
 		t.Fatal("system prompt leaked into Responses input items")
+	}
+}
+
+// TestOpenAIParamsEnablesWebSearch 验证开启联网搜索后会追加原生 web_search 工具
+// 并请求返回来源。
+func TestOpenAIParamsEnablesWebSearch(t *testing.T) {
+	client := &OpenAI{model: "test-model"}
+	params, err := client.params(domain.LLMRequest{
+		Messages: []domain.Message{{
+			Role:  domain.RoleUser,
+			Parts: []domain.ContentPart{domain.TextPart{Text: "hello"}},
+		}},
+		WebSearch: true,
+	})
+	if err != nil {
+		t.Fatalf("params() error = %v", err)
+	}
+
+	foundTool := false
+	for _, tool := range params.Tools {
+		if tool.OfWebSearch == nil {
+			continue
+		}
+		foundTool = true
+		if tool.OfWebSearch.Type != responses.WebSearchToolTypeWebSearch {
+			t.Fatalf("web search tool type = %q", tool.OfWebSearch.Type)
+		}
+		encoded, err := json.Marshal(tool)
+		if err != nil {
+			t.Fatalf("json.Marshal(web_search tool) error = %v", err)
+		}
+		if !strings.Contains(string(encoded), `"type":"web_search"`) {
+			t.Fatalf("web search tool = %s", encoded)
+		}
+	}
+	if !foundTool {
+		t.Fatal("params.Tools does not contain web_search")
+	}
+
+	foundInclude := false
+	for _, include := range params.Include {
+		if include == responses.ResponseIncludableWebSearchCallActionSources {
+			foundInclude = true
+		}
+	}
+	if !foundInclude {
+		t.Fatal("params.Include does not request web search sources")
+	}
+}
+
+// TestOpenAIOutputParsesWebSearchCall 验证 web_search_call 会归一化为领域搜索分段。
+func TestOpenAIOutputParsesWebSearchCall(t *testing.T) {
+	const payload = `{
+		"id": "resp_1",
+		"object": "response",
+		"created_at": 1,
+		"status": "completed",
+		"model": "test-model",
+		"output": [{
+			"id": "ws_1",
+			"type": "web_search_call",
+			"status": "completed",
+			"action": {
+				"type": "search",
+				"query": "egent web search",
+				"sources": [
+					{"type": "url", "url": "https://example.com/a"}
+				]
+			}
+		}]
+	}`
+	var response responses.Response
+	if err := json.Unmarshal([]byte(payload), &response); err != nil {
+		t.Fatalf("json.Unmarshal(response) error = %v", err)
+	}
+
+	parts, stopReason, err := openAIOutput(&response)
+	if err != nil {
+		t.Fatalf("openAIOutput() error = %v", err)
+	}
+	if stopReason != domain.LLMStopReasonEndTurn {
+		t.Fatalf("stop reason = %q", stopReason)
+	}
+
+	var search *domain.WebSearchPart
+	for _, part := range parts {
+		if value, ok := part.(domain.WebSearchPart); ok {
+			search = &value
+		}
+	}
+	if search == nil {
+		t.Fatal("web search part was not parsed")
+	}
+	if search.CallID != "ws_1" || search.Query != "egent web search" {
+		t.Fatalf("web search part = %+v", search)
+	}
+	if len(search.Results) != 1 ||
+		search.Results[0].URL != "https://example.com/a" {
+		t.Fatalf("web search results = %+v", search.Results)
+	}
+	if search.Provider != "openai" {
+		t.Fatalf("web search provider = %q", search.Provider)
 	}
 }

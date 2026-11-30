@@ -81,12 +81,49 @@ type block struct {
 
 // sessionEventMessage 是 Bubble Tea 收到的一批会话事件。
 type sessionEventMessage struct {
+	// generation 是事件所属的本地订阅代次，用于丢弃切换会话前的旧事件。
+	generation uint64
 	// events 是本次批量消费的会话事件，保持 Runtime 投递顺序。
 	events []runtime.SessionEvent
 }
 
 // sessionClosedMessage 表示会话事件订阅已经关闭。
-type sessionClosedMessage struct{}
+type sessionClosedMessage struct {
+	// generation 是关闭事件所属的本地订阅代次。
+	generation uint64
+}
+
+// sessionsLoadedMessage 是历史会话列表的异步加载结果。
+type sessionsLoadedMessage struct {
+	// sessions 是最近更新的历史会话。
+	sessions []domain.Session
+	// err 是加载失败原因。
+	err error
+}
+
+// sessionReadyMessage 是懒创建会话、建立订阅并启动首轮后的结果。
+type sessionReadyMessage struct {
+	// session 是已创建或已存在的会话。
+	session domain.Session
+	// subscription 是启动首轮后用于接收轮次事件的订阅。
+	subscription *runtime.SessionSubscription
+	// handle 是首轮启动成功后返回的轮次句柄。
+	handle *runtime.TurnHandle
+	// created 表示本次操作新建了会话。
+	created bool
+	// err 是创建、订阅或启动首轮的失败原因。
+	err error
+}
+
+// sessionResumedMessage 是历史会话恢复结果。
+type sessionResumedMessage struct {
+	// snapshot 是会话元数据和用于重绘的原始消息。
+	snapshot runtime.SessionSnapshot
+	// subscription 是恢复后的会话事件订阅。
+	subscription *runtime.SessionSubscription
+	// err 是恢复失败原因。
+	err error
+}
 
 // turnStartedMessage 是异步启动轮次的结果。
 type turnStartedMessage struct {

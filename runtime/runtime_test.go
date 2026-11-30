@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"sort"
 	"testing"
 	"time"
 
@@ -389,6 +390,61 @@ func TestManagerRequiresCreatedSessionWithRepositories(t *testing.T) {
 	}
 }
 
+// TestManagerListsAndLoadsSessions 验证恢复界面所需的会话列表和原始历史。
+func TestManagerListsAndLoadsSessions(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	sessions := &fakeSessionRepository{sessions: map[string]domain.Session{
+		"session-old": {
+			ID:        "session-old",
+			Title:     "older",
+			CreatedAt: now.Add(-2 * time.Hour),
+			UpdatedAt: now.Add(-time.Hour),
+		},
+		"session-new": {
+			ID:        "session-new",
+			Title:     "newer",
+			CreatedAt: now.Add(-time.Hour),
+			UpdatedAt: now,
+		},
+	}}
+	messages := &fakeMessageRepository{messages: []domain.Message{
+		{
+			ID:        "history-user",
+			SessionID: "session-new",
+			Sequence:  1,
+			Role:      domain.RoleUser,
+			Parts:     []domain.ContentPart{domain.TextPart{Text: "previous"}},
+		},
+	}}
+	manager := NewManagerWithRepositories(
+		sessions,
+		messages,
+		&fakeCompactionRepository{},
+	)
+
+	listed, err := manager.ListSessions(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != "session-new" {
+		t.Fatalf("ListSessions() = %#v, want newest session", listed)
+	}
+
+	snapshot, err := manager.LoadSession(context.Background(), "session-new")
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	if snapshot.Session.Title != "newer" {
+		t.Fatalf("snapshot title = %q, want newer", snapshot.Session.Title)
+	}
+	if len(snapshot.Messages) != 1 ||
+		messageText(snapshot.Messages[0]) != "previous" {
+		t.Fatalf("snapshot messages = %#v, want persisted history", snapshot.Messages)
+	}
+}
+
 // fakeSessionRepository 是内存会话仓储。
 type fakeSessionRepository struct {
 	// sessions 按标识保存会话。
@@ -420,6 +476,27 @@ func (s *fakeSessionRepository) Get(
 		return nil, apperrors.ErrStorageNotFound
 	}
 	return &session, nil
+}
+
+// List 按最近更新时间倒序返回会话。
+func (s *fakeSessionRepository) List(
+	_ context.Context,
+	limit int,
+) ([]domain.Session, error) {
+	sessions := make([]domain.Session, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		sessions = append(sessions, session)
+	}
+	sort.Slice(sessions, func(left, right int) bool {
+		if sessions[left].UpdatedAt.Equal(sessions[right].UpdatedAt) {
+			return sessions[left].CreatedAt.After(sessions[right].CreatedAt)
+		}
+		return sessions[left].UpdatedAt.After(sessions[right].UpdatedAt)
+	})
+	if limit > 0 && len(sessions) > limit {
+		sessions = sessions[:limit]
+	}
+	return sessions, nil
 }
 
 // NextTurnSequence 递增并返回会话轮次序号。

@@ -226,6 +226,12 @@ func newMessageTraceView(message domain.Message) messageTraceView {
 					toolCallID = value.CallID
 				}
 			}
+		case domain.WebSearchPart:
+			content.WriteString(webSearchTraceText(value))
+		case *domain.WebSearchPart:
+			if value != nil {
+				content.WriteString(webSearchTraceText(*value))
+			}
 		}
 	}
 	return messageTraceView{
@@ -259,6 +265,22 @@ func newToolResultTraceViews(message domain.Message) []messageTraceView {
 		}
 	}
 	return views
+}
+
+// webSearchTraceText 把联网搜索分段格式化为追踪视图文本。
+func webSearchTraceText(part domain.WebSearchPart) string {
+	var builder strings.Builder
+	if part.Query != "" {
+		builder.WriteString("web_search: ")
+		builder.WriteString(part.Query)
+	}
+	if sources := part.SourcesText(); sources != "" {
+		if builder.Len() > 0 {
+			builder.WriteString("\n")
+		}
+		builder.WriteString(sources)
+	}
+	return builder.String()
 }
 
 // newToolCallTraceView 转换一次工具调用。

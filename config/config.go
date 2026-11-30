@@ -41,6 +41,15 @@ func Load() (Config, error) {
 
 	contextWindow, _ := resolveContextWindow(model)
 
+	webSearch := false
+	if raw := env("EGENT_WEB_SEARCH_ENABLED", ""); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("EGENT_WEB_SEARCH_ENABLED must be a boolean")
+		}
+		webSearch = parsed
+	}
+
 	timeZone, err := loadTimeZone()
 	if err != nil {
 		return Config{}, err
@@ -64,6 +73,7 @@ func Load() (Config, error) {
 			ContextWindow:    contextWindow,
 			MaxTokens:        DefaultMaxTokens,
 			ReasoningSummary: DefaultReasoningSummary,
+			WebSearch:        webSearch,
 			APIKey:           apiKey,
 			BaseURL:          env("EGENT_LLM_BASE_URL", ""),
 		},

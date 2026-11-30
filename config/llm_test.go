@@ -38,6 +38,39 @@ func TestLoadLLMBuiltinContextWindow(t *testing.T) {
 	}
 }
 
+// TestLoadLLMWebSearchToggle 验证联网搜索开关的默认值、开启和非法值处理。
+func TestLoadLLMWebSearchToggle(t *testing.T) {
+	clearContextEnvironment(t)
+	clearObservabilityEnvironment(t)
+	t.Setenv("EGENT_TIMEZONE", "UTC")
+	t.Setenv("EGENT_LLM_PROVIDER", "openai")
+	t.Setenv("EGENT_LLM_MODEL", "test-model")
+	t.Setenv("EGENT_LLM_API_KEY", "test-key")
+
+	t.Setenv("EGENT_WEB_SEARCH_ENABLED", "")
+	loaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.LLM.WebSearch {
+		t.Fatal("WebSearch = true, want false by default")
+	}
+
+	t.Setenv("EGENT_WEB_SEARCH_ENABLED", "true")
+	loaded, err = Load()
+	if err != nil {
+		t.Fatalf("Load() enabled error = %v", err)
+	}
+	if !loaded.LLM.WebSearch {
+		t.Fatal("WebSearch = false, want true")
+	}
+
+	t.Setenv("EGENT_WEB_SEARCH_ENABLED", "not-a-bool")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() invalid error = nil, want boolean validation error")
+	}
+}
+
 // TestLoadLLMUnifiedConnection 验证两种协议共用同一组地址和密钥配置。
 func TestLoadLLMUnifiedConnection(t *testing.T) {
 	for _, provider := range []Provider{ProviderOpenAI, ProviderAnthropic} {

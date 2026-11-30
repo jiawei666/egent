@@ -201,6 +201,7 @@ func (m *model) helpView() string {
 		"",
 		keyHelpLine("enter", textHelpSend),
 		keyHelpLine("alt+enter", textHelpNewline),
+		keyHelpLine("/", textHelpSlash),
 		keyHelpLine("esc", textHelpStop),
 		keyHelpLine("tab", textHelpQueue),
 		keyHelpLine("home / end", textHelpJump),
@@ -304,15 +305,21 @@ func tailTruncate(value string, width int) string {
 func (m *model) composerDock() string {
 	width := max(1, m.width)
 	indent, cardWidth, contentWidth := composerLayout(width)
+	parts := make([]string, 0, 2)
+	if menu := m.slashMenuView(width); menu != "" {
+		parts = append(parts, menu)
+	}
 	frame := m.composerFrame()
 	if cardWidth < 6 {
-		return frame + "\n" + m.footerViewAt(width)
+		parts = append(parts, frame+"\n"+m.footerViewAt(width))
+		return lipgloss.JoinVertical(lipgloss.Left, parts...)
 	}
 	footer := prefixLines(
 		m.footerViewAt(contentWidth),
 		strings.Repeat(" ", indent+2),
 	)
-	return frame + "\n" + footer
+	parts = append(parts, frame+"\n"+footer)
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 // composerFrame 渲染内缩的圆角输入卡片。
@@ -570,13 +577,30 @@ func (m *model) footerLine(width int) string {
 	return m.theme.faint.Render(ansi.Truncate(fallback, width, "…"))
 }
 
-// footerDirectoryLine 在模型信息下方渲染工作目录。
+// footerDirectoryLine 在模型信息下方渲染工作目录和上下文占用。
 func (m *model) footerDirectoryLine(width int) string {
-	location := strings.TrimSpace(m.workingDirectory)
-	if location == "" {
-		return ""
-	}
 	width = max(1, width)
+	location := strings.TrimSpace(m.workingDirectory)
+	contextLabels := m.contextUsageLabels()
+	if location == "" {
+		if len(contextLabels) == 0 {
+			return ""
+		}
+		return m.theme.faint.Render(ansi.Truncate(contextLabels[0], width, "…"))
+	}
+	for _, contextLabel := range contextLabels {
+		if line, ok := m.directoryLineWithContext(location, contextLabel, width); ok {
+			return line
+		}
+	}
+	if len(contextLabels) > 0 {
+		for _, contextLabel := range contextLabels {
+			if ansi.StringWidth(contextLabel) <= width {
+				return m.theme.faint.Render(contextLabel)
+			}
+		}
+	}
+
 	prefix := "└─ "
 	if ansi.StringWidth(prefix) >= width {
 		prefix = ""
@@ -584,6 +608,82 @@ func (m *model) footerDirectoryLine(width int) string {
 	available := max(1, width-ansi.StringWidth(prefix))
 	path := ansi.Truncate(location, available, "…")
 	return m.theme.directory.Render(prefix + path)
+}
+
+// directoryLineWithContext 在同一行渲染工作目录和右对齐的上下文标签。
+func (m *model) directoryLineWithContext(
+	location string,
+	contextLabel string,
+	width int,
+) (string, bool) {
+	const (
+		// directoryPrefix 是工作目录行开头的树形前缀。
+		directoryPrefix = "└─ "
+		// minimumPathWidth 是保留目录可读性所需的最少字符宽度。
+		minimumPathWidth = 4
+		// statusGap 是目录和右侧上下文标签之间的最少空白。
+		statusGap = 2
+	)
+	prefixWidth := ansi.StringWidth(directoryPrefix)
+	contextWidth := ansi.StringWidth(contextLabel)
+	availablePath := width - prefixWidth - statusGap - contextWidth
+	if availablePath < minimumPathWidth {
+		return "", false
+	}
+	path := ansi.Truncate(location, availablePath, "…")
+	pathWidth := ansi.StringWidth(path)
+	gap := width - prefixWidth - pathWidth - contextWidth
+	if gap < statusGap {
+		return "", false
+	}
+	left := m.theme.directory.Render(directoryPrefix + path)
+	right := m.theme.faint.Render(contextLabel)
+	return left + strings.Repeat(" ", gap) + right, true
+}
+
+// contextUsageLabels 返回从完整到紧凑的上下文占用标签。
+func (m *model) contextUsageLabels() []string {
+	if m.contextWindow <= 0 {
+		return nil
+	}
+	if m.contextUsedTokens <= 0 {
+		return []string{textContextUsagePending}
+	}
+	percent := (m.contextUsedTokens*100 + m.contextWindow/2) / m.contextWindow
+	full := fmt.Sprintf(
+		textContextUsageFormat,
+		percent,
+		formatTokenCount(m.contextUsedTokens),
+		formatTokenCount(m.contextWindow),
+	)
+	compact := fmt.Sprintf(textContextUsagePercentFormat, percent)
+	if full == compact {
+		return []string{full}
+	}
+	return []string{full, compact}
+}
+
+// formatTokenCount 把 token 数格式化为带 k 或 M 单位的紧凑文本。
+func formatTokenCount(tokens int) string {
+	if tokens < 0 {
+		tokens = 0
+	}
+	unit := 1.0
+	suffix := ""
+	switch {
+	case tokens >= 1_000_000:
+		unit = 1_000_000
+		suffix = "M"
+	case tokens >= 1_000:
+		unit = 1_000
+		suffix = "k"
+	}
+	label := fmt.Sprintf("%.1f", float64(tokens)/unit)
+	label = strings.TrimSuffix(label, ".0")
+	if suffix == "" {
+		return label
+	}
+	return label + suffix
 }
 
 // justifyStatus 在左右状态文本之间填满空格，放不下时返回 false。

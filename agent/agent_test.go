@@ -102,6 +102,7 @@ func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 		turnID          string
 		eventTypes      []domain.TurnEventType
 		stepIndexes     []int
+		modelUsage      *domain.LLMUsage
 	)
 	for {
 		event, err := stream.Recv(context.Background())
@@ -125,6 +126,12 @@ func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 		switch event.Type {
 		case domain.EventModelDelta:
 			deltas = append(deltas, event.Delta.Text)
+		case domain.EventModelCompleted:
+			if event.Usage == nil {
+				t.Fatal("model completed event has nil usage")
+			}
+			usage := *event.Usage
+			modelUsage = &usage
 		case domain.EventTurnCompleted:
 			completedEvents++
 			if event.Result == nil {
@@ -155,6 +162,14 @@ func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 	}
 	if want := []int{0, 1, 1, 1, 1, 1, 0}; !reflect.DeepEqual(stepIndexes, want) {
 		t.Fatalf("step indexes = %#v, want %#v", stepIndexes, want)
+	}
+	wantUsage := domain.LLMUsage{
+		InputTokens:  3,
+		OutputTokens: 2,
+		TotalTokens:  5,
+	}
+	if modelUsage == nil || *modelUsage != wantUsage {
+		t.Fatalf("model completed usage = %#v, want %#v", modelUsage, wantUsage)
 	}
 }
 

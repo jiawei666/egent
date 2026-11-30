@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,29 +15,41 @@ const (
 	sessionEventBatchSize = 64
 )
 
-// waitForSessionEvents 等待会话事件，并尽可能批量取走已经排队的事件。
-func waitForSessionEvents(events <-chan runtime.SessionEvent) tea.Cmd {
+// waitForSessionEvents 等待当前代次的会话事件，并尽可能批量取走已排队事件。
+func waitForSessionEvents(
+	events <-chan runtime.SessionEvent,
+	generation uint64,
+) tea.Cmd {
 	if events == nil {
 		return nil
 	}
 	return func() tea.Msg {
 		event, ok := <-events
 		if !ok {
-			return sessionClosedMessage{}
+			return sessionClosedMessage{generation: generation}
 		}
 		batch := []runtime.SessionEvent{event}
 		for len(batch) < sessionEventBatchSize {
 			select {
 			case next, open := <-events:
 				if !open {
-					return sessionEventMessage{events: batch}
+					return sessionEventMessage{
+						generation: generation,
+						events:     batch,
+					}
 				}
 				batch = append(batch, next)
 			default:
-				return sessionEventMessage{events: batch}
+				return sessionEventMessage{
+					generation: generation,
+					events:     batch,
+				}
 			}
 		}
-		return sessionEventMessage{events: batch}
+		return sessionEventMessage{
+			generation: generation,
+			events:     batch,
+		}
 	}
 }
 
@@ -55,6 +68,75 @@ func (m *model) startTurnCommand(text string) tea.Cmd {
 			},
 		})
 		return turnStartedMessage{handle: handle, err: err}
+	}
+}
+
+// startSessionTurnCommand 按需创建会话和订阅，再启动首轮。
+//
+// 调用方必须保证当前没有运行中的轮次，并且已经记录用户输入。
+func (m *model) startSessionTurnCommand(text string) tea.Cmd {
+	ctx := m.ctx
+	client := m.client
+	sessionID := m.sessionID
+	sessionTitle := m.sessionTitle
+	initialInstruction := m.initialInstruction
+	needsCreate := sessionID == ""
+	needsSubscription := m.subscription == nil
+	agentName := m.agentName
+
+	return func() tea.Msg {
+		session := domain.Session{
+			ID:                 sessionID,
+			Title:              sessionTitle,
+			InitialInstruction: initialInstruction,
+		}
+		if needsCreate {
+			created, err := client.CreateSession(ctx, runtime.CreateSessionRequest{
+				Title:              sessionTitle,
+				InitialInstruction: initialInstruction,
+			})
+			if err != nil {
+				return sessionReadyMessage{
+					err: fmt.Errorf("create session: %w", err),
+				}
+			}
+			session = created
+		}
+
+		var subscription *runtime.SessionSubscription
+		if needsSubscription {
+			createdSubscription, err := client.SubscribeSession(ctx, session.ID)
+			if err != nil {
+				return sessionReadyMessage{
+					session: session,
+					created: needsCreate,
+					err:     fmt.Errorf("subscribe session: %w", err),
+				}
+			}
+			subscription = createdSubscription
+		}
+
+		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
+			SessionID: session.ID,
+			AgentName: agentName,
+			Input: domain.TurnInput{
+				Messages: []domain.Message{userMessage(text)},
+			},
+		})
+		if err != nil {
+			return sessionReadyMessage{
+				session:      session,
+				subscription: subscription,
+				created:      needsCreate,
+				err:          fmt.Errorf("start turn: %w", err),
+			}
+		}
+		return sessionReadyMessage{
+			session:      session,
+			subscription: subscription,
+			handle:       handle,
+			created:      needsCreate,
+		}
 	}
 }
 
