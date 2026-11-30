@@ -1,6 +1,8 @@
 package llm
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jiawei666/egent/domain"
@@ -54,5 +56,49 @@ func TestOpenAIParamsCanDisableReasoningSummary(t *testing.T) {
 			"reasoning summary = %q, want empty",
 			params.Reasoning.Summary,
 		)
+	}
+}
+
+// TestOpenAIParamsSendsRuntimeContextAsUserMessage 验证稳定系统指令和运行时上下文
+// 分别进入 Instructions 与首个 user 输入项。
+func TestOpenAIParamsSendsRuntimeContextAsUserMessage(t *testing.T) {
+	client := &OpenAI{model: "test-model"}
+	params, err := client.params(domain.LLMRequest{
+		InitialInstruction: "system prompt",
+		RuntimeContext:     "runtime context",
+		Messages: []domain.Message{{
+			Role:  domain.RoleUser,
+			Parts: []domain.ContentPart{domain.TextPart{Text: "hello"}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("params() error = %v", err)
+	}
+	if params.Instructions.Value != "system prompt" {
+		t.Fatalf("instructions = %q", params.Instructions.Value)
+	}
+
+	encoded, err := json.Marshal(params.Input.OfInputItemList)
+	if err != nil {
+		t.Fatalf("json.Marshal(input) error = %v", err)
+	}
+	var items []struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(encoded, &items); err != nil {
+		t.Fatalf("json.Unmarshal(input) error = %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("input item count = %d, want 2: %s", len(items), encoded)
+	}
+	if items[0].Role != "user" || items[0].Content != "runtime context" {
+		t.Fatalf("first input item = %+v", items[0])
+	}
+	if items[1].Role != "user" || items[1].Content != "hello" {
+		t.Fatalf("second input item = %+v", items[1])
+	}
+	if strings.Contains(string(encoded), "system prompt") {
+		t.Fatal("system prompt leaked into Responses input items")
 	}
 }

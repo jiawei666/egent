@@ -128,7 +128,11 @@ func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNew
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: model is required")
 	}
 
-	system, messages, err := anthropicInput(request.InitialInstruction, request.Messages)
+	system, messages, err := anthropicInput(
+		request.InitialInstruction,
+		request.RuntimeContext,
+		request.Messages,
+	)
 	if err != nil {
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: build input: %w", err)
 	}
@@ -255,9 +259,10 @@ func anthropicTools(definitions []domain.ToolDefinition) ([]anthropic.ToolUnionP
 	return tools, nil
 }
 
-// anthropicInput 把系统指令和消息转换为 Anthropic 系统块与会话消息。
+// anthropicInput 把系统指令、运行时上下文和消息转换为 Anthropic 请求。
 func anthropicInput(
 	initialInstruction string,
+	runtimeContext string,
 	messages []domain.Message,
 ) ([]anthropic.TextBlockParam, []anthropic.MessageParam, error) {
 	system := make([]anthropic.TextBlockParam, 0)
@@ -281,6 +286,15 @@ func anthropicInput(
 			Role:    role,
 			Content: blocks,
 		})
+	}
+
+	if runtimeContext != "" {
+		appendMessage(
+			anthropic.MessageParamRoleUser,
+			[]anthropic.ContentBlockParamUnion{
+				anthropic.NewTextBlock(runtimeContext),
+			},
+		)
 	}
 
 	for _, message := range messages {

@@ -143,7 +143,7 @@ func (client *OpenAI) params(request domain.LLMRequest) (responses.ResponseNewPa
 		return responses.ResponseNewParams{}, fmt.Errorf("openai: model is required")
 	}
 
-	input, err := openAIInput(request.Messages)
+	input, err := openAIInput(request.RuntimeContext, request.Messages)
 	if err != nil {
 		return responses.ResponseNewParams{}, fmt.Errorf("openai: build input: %w", err)
 	}
@@ -263,9 +263,18 @@ func openAITools(definitions []domain.ToolDefinition) ([]responses.ToolUnionPara
 	return tools, nil
 }
 
-// openAIInput 把领域消息转换为 OpenAI Responses 输入项。
-func openAIInput(messages []domain.Message) (responses.ResponseInputParam, error) {
-	input := make(responses.ResponseInputParam, 0, len(messages))
+// openAIInput 把运行时上下文和领域消息转换为 OpenAI Responses 输入项。
+func openAIInput(
+	runtimeContext string,
+	messages []domain.Message,
+) (responses.ResponseInputParam, error) {
+	input := make(responses.ResponseInputParam, 0, len(messages)+1)
+	if runtimeContext != "" {
+		input = append(input, responses.ResponseInputItemParamOfMessage(
+			runtimeContext,
+			responses.EasyInputMessageRoleUser,
+		))
+	}
 	for _, message := range messages {
 		if !message.Role.Valid() {
 			return nil, fmt.Errorf("message %q has invalid role %q", message.ID, message.Role)

@@ -110,6 +110,25 @@ func TestNewRequestTraceViewUsesChatMLForPlayground(t *testing.T) {
 	}
 }
 
+// TestNewRequestTraceViewSeparatesSystemAndRuntimeContext 验证 trace 视图按实际
+// 请求顺序区分 system 指令和 user 运行时上下文。
+func TestNewRequestTraceViewSeparatesSystemAndRuntimeContext(t *testing.T) {
+	view := newRequestTraceView(domain.LLMRequest{
+		InitialInstruction: "system prompt",
+		RuntimeContext:     "runtime context",
+		Messages: []domain.Message{{
+			Role:  domain.RoleUser,
+			Parts: []domain.ContentPart{domain.TextPart{Text: "hello"}},
+		}},
+	})
+	if len(view.Messages) != 3 {
+		t.Fatalf("message count = %d, want 3", len(view.Messages))
+	}
+	requireTextMessage(t, view.Messages[0], domain.RoleSystem, "system prompt")
+	requireTextMessage(t, view.Messages[1], domain.RoleUser, "runtime context")
+	requireTextMessage(t, view.Messages[2], domain.RoleUser, "hello")
+}
+
 // requireTextMessage 验证一条普通文本消息。
 func requireTextMessage(
 	t *testing.T,

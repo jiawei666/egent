@@ -183,6 +183,57 @@ func TestReActAgentRequiresTurnID(t *testing.T) {
 	}
 }
 
+// TestReActAgentPassesRuntimeContextToModel 验证运行时上下文进入模型请求但不进入
+// 会话消息。
+func TestReActAgentPassesRuntimeContextToModel(t *testing.T) {
+	t.Parallel()
+
+	var captured domain.LLMRequest
+	model := &fakeLLM{
+		generate: func(
+			_ context.Context,
+			request domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			captured = request
+			return textResponse("done"), nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Name:           "writer",
+		Instruction:    "system prompt",
+		RuntimeContext: "runtime context",
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-context",
+		Messages: []domain.Message{userMessage("hello")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	for {
+		_, err := stream.Recv(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv() error = %v", err)
+		}
+	}
+
+	if captured.InitialInstruction != "system prompt" {
+		t.Fatalf("initial instruction = %q", captured.InitialInstruction)
+	}
+	if captured.RuntimeContext != "runtime context" {
+		t.Fatalf("runtime context = %q", captured.RuntimeContext)
+	}
+}
+
 // TestReActAgentNonStreamingUsesGenerate 验证关闭流式后使用 Generate 接口。
 func TestReActAgentNonStreamingUsesGenerate(t *testing.T) {
 	t.Parallel()

@@ -66,8 +66,8 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
 - **ReAct 循环**：轮次（Turn）→ 步骤（Step）→ 模型调用与工具执行。单轮最大
   步骤数可配置，默认 20，当前 TUI 装配为 100。
 - **工具并行**：并发安全的工具按批次并行执行（默认上限 10，TUI 装配为 8）。
-  `bash`、`edit`、`write` 独占执行并打断并行批次；返回给模型的结果始终按模型
-  发起调用的顺序排列。
+  `bash`、`edit`、`write`、`update_plan` 独占执行并打断并行批次；返回给模型
+  的结果始终按模型发起调用的顺序排列。
 - **四类中间件**：轮次、步骤、模型、工具中间件都实现同一个 `agent.Middleware`
   接口，嵌入 `agent.BaseMiddleware` 即可只覆盖需要的钩子。
 
@@ -91,7 +91,7 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
 **终端与可观测性**
 
 - **终端界面**：流式输出、Markdown 渲染、工具结果折叠、文件 diff 预览，以及
-  覆盖整个界面的鼠标拖选复制。
+  覆盖整个界面的鼠标拖选复制；`update_plan` 按轮次显示结构化计划清单。
 - **链路追踪**：通过 OTLP/HTTP 把 agent、step、generation、tool 层级 trace
   发送到 Langfuse。
 
@@ -201,19 +201,22 @@ go build -o egent .
 | `?` | 显示快捷键帮助和 session/turn/log 标识（输入框为空时生效） |
 | `Ctrl+C` | 退出 |
 
-界面自上而下分为三部分：
+界面由一块持续增长的 transcript 组成：
 
-- **transcript**：欢迎字标作为首块保留在会话中，和用户输入、助手回复一起
-  滚动；字标随终端宽度切换，助手正文以 Markdown 渲染，工具调用以折叠块
-  展示，普通结果只保留固定行数预览，`edit`、`write` 完成后显示一次结构化
-  diff 预览；新增和删除行使用整行绿色、红色底纹，不展示 `@@` hunk 头。
+- **对话内容**：欢迎字标作为首块保留在会话顶部，和用户输入、助手回复一起
+  滚动；首次输入只向下方追加内容，不会推动字标。字标随终端宽度切换，助手
+  正文以 Markdown 渲染，工具调用以折叠块展示，普通结果只保留固定行数预览，
+  `edit`、`write` 完成后显示一次结构化 diff 预览；新增和删除行使用整行绿色、
+  红色底纹，不展示 `@@` hunk 头。
 - **运行状态行**：灰色状态文字（启动中 / 运行中 + 耗时）；运行中会把最新一段
   推理摘要压成单行显示在这里；没有摘要时改为展示原始思考的最新一行。
-  轮次结束后若有排队草稿，该行显示排队数量。
+  成功完成轮次后在同一位置显示本轮总耗时；若有排队草稿，则显示排队数量。
 - **底部输入组件**：无底色圆角输入框，最多显示 10 行；超出时首行显示
   `...`，底部保留最新内容。模型、session ID 和随状态变化的快捷键提示位于
   输入框下方第一行；工作目录位于下一行，并使用独立强调色。两行都与输入框
-  同宽对齐，但不放进输入框边框内部。
+  同宽对齐，但不放进输入框边框内部。状态行和输入组件位于 transcript 尾部，
+  与上方对话之间保留一行间隔，向上翻历史时会一起滚出视口；在历史位置开始
+  输入会先回到底部。
 
 上下文压缩发生时，界面会插入一条 “Context compacted” 通知；压缩失败同样会显式
 提示，不会静默丢弃历史。
@@ -231,10 +234,12 @@ go build -o egent .
 | `bash` | 执行 shell 命令，合并返回 stdout 与 stderr | 独占 |
 | `edit` | 对单个文件做精确文本替换，每处 `oldText` 必须唯一匹配 | 独占 |
 | `write` | 创建或覆盖文件，自动创建父目录 | 独占 |
+| `update_plan` | 更新当前轮次的结构化任务计划 | 独占 |
 
 `read` 单次输出限制为 2000 行或 50KB（从头读取，超出时提示用 `offset` 继续）；
 `bash` 保留末尾 2000 行或 50KB，并支持可选的 `timeout` 秒数。独占工具会打断并行
 批次，安全工具可以并发，但最终返回给模型的结果仍按模型发起调用的顺序排列。
+`update_plan` 的参数由 TUI 从普通工具事件中解析并原地更新，不建立独立数据表。
 
 ## 架构
 
@@ -246,7 +251,8 @@ main.go                 启动、配置加载与依赖装配
 ├── contextmgr/         token 预算、工具结果裁剪、历史投影与摘要压缩
 ├── runtime/            会话与轮次生命周期、事件广播、输入注入、子 Agent
 ├── llm/                OpenAI Responses / Anthropic Messages 适配
-├── tools/              read、ls、find、grep、bash、edit、write
+├── prompts/            系统提示词模板、运行时上下文和 AGENTS.md 注入
+├── tools/              read、ls、find、grep、bash、edit、write、update_plan
 ├── storage/sqlite/     SQLite 连接、Goose 迁移、实体仓储
 ├── observability/      OTLP / Langfuse 导出与观测中间件
 ├── ui/tui/             Bubble Tea 终端界面
@@ -254,10 +260,21 @@ main.go                 启动、配置加载与依赖装配
 ```
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用 `domain`
-与 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools`、SQLite、`observability`
+与 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`llm`、`tools`、SQLite、`observability`
 与 `ui/tui` 都是具体实现，通过 `main.go` 装配注入，核心执行层只依赖领域接口，
 不直接引入提供商 SDK、OTel、GORM 或终端 UI。子 Agent 工具放在
 `runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
+
+### 系统指令与运行时上下文
+
+`prompts` 在启动时生成稳定的系统提示词，并且只在 `update_plan` 已经注册时加入
+Planning 说明。每次模型请求还会把运行时上下文作为独立 `user` 消息放在会话消息
+之前，内容包括当前工作目录、操作系统与架构、`bash`、启动时间、时区，以及从仓库
+根目录到当前目录的 `AGENTS.md`；更具体的文件排在后面。
+
+稳定系统指令通过 OpenAI `Instructions` 或 Anthropic 顶层 `System` 发送，运行时
+上下文不会进入消息日志、SQLite 消息表或 TUI transcript。当前进程启动后不会自动
+刷新工作目录或 `AGENTS.md` 的变化。
 
 领域模型要点：
 
@@ -399,6 +416,10 @@ go test -race ./agent ./runtime ./tools
 ## 当前边界
 
 - TUI 每次启动创建新会话，暂不支持从 SQLite 恢复既有 transcript。
+- 系统提示词和运行时上下文在启动时生成；运行中修改 `AGENTS.md` 或切换工作目录
+  不会自动刷新当前进程的上下文。
+- `update_plan` 的计划视图只保留在当前 TUI 内存中，工具调用和 `Plan updated`
+  仍写入消息日志；当前不单独持久化计划状态。
 - `runtime.ResumeTurn`、中断轮次恢复和真实审批协议尚未实现，界面不提供审批视图。
 - 界面只在灰色运行状态行展示思考：有推理摘要时显示摘要，没有摘要时显示
   原始 reasoning 的最新一行；两者都不进入 transcript。流式正文按事件批次

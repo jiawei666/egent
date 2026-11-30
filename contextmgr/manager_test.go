@@ -48,6 +48,49 @@ func TestPrepareRequestUsesModelWindowAndOutputReserve(t *testing.T) {
 	}
 }
 
+// TestPrepareRequestCountsRuntimeContext 验证运行时上下文会计入固定输入预算。
+func TestPrepareRequestCountsRuntimeContext(t *testing.T) {
+	t.Parallel()
+
+	manager := newTestManager(t, domain.ModelLimits{
+		ContextWindow:   10_000,
+		MaxOutputTokens: 2_000,
+	})
+	request := domain.LLMRequest{
+		InitialInstruction: "system",
+		Messages:           []domain.Message{userMessage("hello")},
+		MaxTokens:          512,
+	}
+	withoutContext, err := manager.PrepareRequestWithCompaction(
+		context.Background(),
+		request,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("PrepareRequestWithCompaction() error = %v", err)
+	}
+
+	request.RuntimeContext = strings.Repeat("运行上下文", 200)
+	withContext, err := manager.PrepareRequestWithCompaction(
+		context.Background(),
+		request,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("PrepareRequestWithCompaction() with context error = %v", err)
+	}
+	if withContext.EstimatedInputTokens <= withoutContext.EstimatedInputTokens {
+		t.Fatalf(
+			"runtime context was not counted: without=%d with=%d",
+			withoutContext.EstimatedInputTokens,
+			withContext.EstimatedInputTokens,
+		)
+	}
+	if withContext.Request.RuntimeContext != request.RuntimeContext {
+		t.Fatal("runtime context was not preserved in the prepared request")
+	}
+}
+
 // TestPrepareRequestUsesModelMaximumWhenOutputIsUnset 验证未指定输出 token 时使用模型最大值。
 func TestPrepareRequestUsesModelMaximumWhenOutputIsUnset(t *testing.T) {
 	t.Parallel()

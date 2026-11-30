@@ -134,6 +134,15 @@ func (r *ToolRegistry) Definitions() []ToolDefinition {
 	return definitions
 }
 
+// Has 报告指定名称的工具是否已经注册。
+func (r *ToolRegistry) Has(name string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.byName[name]
+	return ok
+}
+
 // IsConcurrencySafe 判断一次工具调用能否并发执行；未知工具、空注册表以及发生
 // panic 的判断都按独占执行处理。
 func (r *ToolRegistry) IsConcurrencySafe(

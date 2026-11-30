@@ -136,6 +136,15 @@ func newRequestTraceView(request domain.LLMRequest) requestTraceView {
 		})
 	}
 	messages := newMessagesTraceView(request.Messages)
+	if request.RuntimeContext != "" {
+		messages = append(
+			[]messageTraceView{{
+				Role:    domain.RoleUser,
+				Content: request.RuntimeContext,
+			}},
+			messages...,
+		)
+	}
 	if request.InitialInstruction != "" {
 		messages = append(
 			[]messageTraceView{{

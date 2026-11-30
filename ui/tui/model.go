@@ -94,6 +94,8 @@ type model struct {
 	lastTurnID string
 	// startedAt 是当前轮次开始时间。
 	startedAt time.Time
+	// completedElapsed 是最近一次成功轮次的耗时，0 表示不展示完成状态。
+	completedElapsed time.Duration
 	// reasoningSummary 是当前步骤可供展示的推理摘要。
 	reasoningSummary string
 	// reasoningRaw 是当前步骤的原始思考，用于没有摘要时兜底展示。
@@ -239,6 +241,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.historyIndex >= 0 {
 			m.resetInputHistoryNavigation()
 		}
+		if !m.viewport.AtBottom() {
+			m.scrollTranscriptToBottom()
+		}
 	}
 	m.relayout()
 	return m, command
@@ -287,12 +292,22 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		if m.recallNextInput() {
 			return nil, true
 		}
-	case "home":
+	case "home", "ctrl+home", "shift+home", "ctrl+shift+home":
 		m.viewport.GotoTop()
 		return nil, true
-	case "end":
+	case "end", "ctrl+end", "shift+end", "ctrl+shift+end":
 		m.viewport.GotoBottom()
 		return nil, true
+	case "ctrl+a":
+		if strings.TrimSpace(m.composer.Value()) == "" {
+			m.viewport.GotoTop()
+			return nil, true
+		}
+	case "ctrl+e":
+		if strings.TrimSpace(m.composer.Value()) == "" {
+			m.viewport.GotoBottom()
+			return nil, true
+		}
 	case "pgup":
 		m.viewport.PageUp()
 		return nil, true
@@ -324,6 +339,7 @@ func (m *model) submit() tea.Cmd {
 		return nil
 	}
 
+	m.completedElapsed = 0
 	m.rememberInput(text)
 	m.composer.Reset()
 	if m.running {
@@ -471,6 +487,7 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		m.starting = false
 		m.activeTurnID = turnID
 		m.startedAt = event.OccurredAt
+		m.completedElapsed = 0
 		m.resetReasoning()
 		if m.startedAt.IsZero() {
 			m.startedAt = time.Now()
@@ -515,6 +532,9 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			return
 		}
 		call := *event.ToolCall
+		if call.Name == domain.PlanToolName {
+			return
+		}
 		toolBlock := m.ensureToolBlock(turnID, call)
 		toolBlock.running = true
 		toolBlock.startedAt = event.OccurredAt
@@ -530,6 +550,10 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		call := *event.ToolCall
 		result := *event.ToolResult
 		result.FileChanges = append([]domain.FileChange(nil), result.FileChanges...)
+		if call.Name == domain.PlanToolName {
+			m.applyPlanToolResult(turnID, call, result)
+			return
+		}
 		toolBlock := m.ensureToolBlock(turnID, call)
 		toolBlock.running = false
 		toolBlock.finishedAt = event.OccurredAt
@@ -564,13 +588,13 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		}
 
 	case domain.EventTurnCompleted:
-		m.finishTurn(turnID)
+		m.finishTurn(turnID, event.OccurredAt, true)
 		if event.Result != nil {
 			m.completeAssistantMessage(turnID, event.Result.Message, true)
 		}
 
 	case domain.EventTurnFailed:
-		m.finishTurn(turnID)
+		m.finishTurn(turnID, event.OccurredAt, false)
 		m.abandonQueuedBlocks("not sent")
 		if event.Err != nil {
 			m.addError(event.Err, "error:turn:"+turnID, turnID)
@@ -582,6 +606,35 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			)
 		}
 	}
+}
+
+// applyPlanToolResult 从 update_plan 调用参数更新当前轮次的结构化计划。
+func (m *model) applyPlanToolResult(
+	turnID string,
+	call domain.ToolCallPart,
+	result domain.ToolResult,
+) {
+	if result.IsError {
+		m.addError(
+			fmt.Errorf(textPlanUpdateFailed+"%s", result.Content),
+			"plan-error:"+call.CallID,
+			turnID,
+		)
+		return
+	}
+	update, err := domain.ParsePlanUpdate(call.Arguments)
+	if err != nil {
+		m.addError(
+			fmt.Errorf(textPlanInvalid+"%w", err),
+			"plan-error:"+call.CallID,
+			turnID,
+		)
+		return
+	}
+
+	planBlock := m.ensurePlanBlock(turnID)
+	planBlock.plan = &update
+	planBlock.revision++
 }
 
 // resetReasoning 清空当前步骤的推理摘要和原始思考。
@@ -639,8 +692,12 @@ func (m *model) finishStepBlocks(turnID string, stepIndex int) {
 	}
 }
 
-// finishTurn 清理轮次级的运行状态。
-func (m *model) finishTurn(turnID string) {
+// finishTurn 清理轮次级的运行状态，并在成功完成时保留总耗时。
+func (m *model) finishTurn(
+	turnID string,
+	finishedAt time.Time,
+	completed bool,
+) {
 	for _, current := range m.blocks {
 		if current.turnID == turnID && current.streaming {
 			current.streaming = false
@@ -651,6 +708,18 @@ func (m *model) finishTurn(turnID string) {
 		m.running = false
 		m.starting = false
 		m.activeTurnID = ""
+		if completed && !m.startedAt.IsZero() {
+			if finishedAt.IsZero() {
+				finishedAt = time.Now()
+			}
+			if finishedAt.After(m.startedAt) {
+				m.completedElapsed = finishedAt.Sub(m.startedAt)
+			} else {
+				m.completedElapsed = 0
+			}
+		} else {
+			m.completedElapsed = 0
+		}
 		m.resetReasoning()
 	}
 }
@@ -678,6 +747,7 @@ func (m *model) handleSessionClosed() {
 	m.activeTurnID = ""
 	m.resetReasoning()
 	m.startedAt = time.Time{}
+	m.completedElapsed = 0
 	m.abandonQueuedBlocks("not sent")
 }
 
@@ -877,6 +947,21 @@ func (m *model) ensureToolBlock(
 	return current
 }
 
+// ensurePlanBlock 查找或创建当前轮次唯一的计划块。
+func (m *model) ensurePlanBlock(turnID string) *block {
+	key := "plan:" + turnID
+	current := m.findBlock(key)
+	if current == nil {
+		current = &block{
+			key:    key,
+			kind:   blockPlan,
+			turnID: turnID,
+		}
+		m.addBlock(current)
+	}
+	return current
+}
+
 // findBlock 按 key 查找 transcript 块。
 func (m *model) findBlock(key string) *block {
 	if m.blockIndex == nil {
@@ -920,46 +1005,22 @@ func (m *model) relayout() {
 		m.invalidateBlocks()
 	}
 
-	chromeHeight := lipgloss.Height(m.composerDock())
-	if status := m.statusView(); status != "" {
-		chromeHeight += lipgloss.Height(status)
-	}
-	if help := m.helpView(); help != "" {
-		chromeHeight += lipgloss.Height(help)
-	}
+	chromeHeight := lipgloss.Height(m.helpView())
 	m.viewport.Width = m.width
 	m.viewport.Height = max(1, m.height-chromeHeight)
 	m.refreshViewport()
 }
 
-// refreshViewport 更新 transcript，并在原本位于底部时继续跟随。
+// refreshViewport 更新可滚动内容，并在原本位于底部时继续跟随。
 func (m *model) refreshViewport() {
 	forceBottom := m.scrollToBottom
 	atBottom := m.viewport.AtBottom()
-	m.transcript = m.transcriptView()
-	if len(m.blocks) > 0 {
-		m.transcript = alignTranscriptBottom(
-			m.transcript,
-			m.viewport.Height,
-		)
-	}
+	m.transcript = m.scrollContentView()
 	m.viewport.SetContent(m.transcript)
 	if atBottom || forceBottom || m.viewport.TotalLineCount() == 0 {
 		m.viewport.GotoBottom()
 	}
 	m.scrollToBottom = false
-}
-
-// alignTranscriptBottom 在内容不足一屏时用顶部空白把内容贴近底部。
-func alignTranscriptBottom(content string, height int) string {
-	if content == "" || height <= 0 {
-		return content
-	}
-	lineCount := strings.Count(content, "\n") + 1
-	if lineCount >= height {
-		return content
-	}
-	return strings.Repeat("\n", height-lineCount) + content
 }
 
 // messageText 拼接一条消息中的文本分段。

@@ -46,6 +46,8 @@ type LLMRequest struct {
 	Model string
 	// InitialInstruction 是模型请求使用的基础系统指令。
 	InitialInstruction string
+	// RuntimeContext 是模型可见但不持久化的 user 角色运行时上下文。
+	RuntimeContext string
 	// Messages 是按顺序发送给模型的可见消息。
 	Messages []Message
 	// Tools 是本次请求允许模型调用的工具定义。

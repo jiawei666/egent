@@ -29,10 +29,11 @@ const (
 
 // 动态状态和折叠提示格式。
 const (
-	textStatusElapsedFormat = "（%s · Esc 停止）"
-	textQueuedStatusFormat  = "%d 条排队 · 等待下一轮"
-	textToolMoreLinesFormat = "… %d more lines"
-	textDiffMoreLinesFormat = "… %d more diff lines"
+	textStatusElapsedFormat   = "（%s · Esc 停止）"
+	textStatusCompletedFormat = "完成 · 耗时 %s"
+	textQueuedStatusFormat    = "%d 条排队 · 等待下一轮"
+	textToolMoreLinesFormat   = "… %d more lines"
+	textDiffMoreLinesFormat   = "… %d more diff lines"
 )
 
 // A3 快捷键帮助文案，保持英文界面骨架。
@@ -73,6 +74,16 @@ const (
 	textToolSubagent        = "启动子代理"
 	textToolMessageSubagent = "通知子代理"
 	textToolFallback        = "工具"
+)
+
+// B5 计划块文案。
+const (
+	textPlanTitle          = "计划"
+	textPlanProgressFormat = "%d/%d 完成"
+	textPlanExplanation    = "说明："
+	textPlanEmpty          = "暂无步骤"
+	textPlanUpdateFailed   = "计划更新失败："
+	textPlanInvalid        = "计划参数无效："
 )
 
 // toolActivityTitle 把工具名和参数转换为中文活动标题及副标题。

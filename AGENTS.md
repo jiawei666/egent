@@ -25,7 +25,8 @@
 | `runtime/` | Agent 注册、会话生命周期、轮次启动和取消、输入注入、子 Agent 编排、会话事件广播。 |
 | `contextmgr/` | 模型上下文预算、token 估算、工具结果裁剪、历史投影与摘要压缩。 |
 | `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
-| `tools/` | 文件、搜索、命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
+| `prompts/` | 稳定系统提示词模板、运行时上下文构建和 `AGENTS.md` 加载；只依赖标准库。 |
+| `tools/` | 文件、搜索、命令和计划更新等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
 | `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer 和运行状态；只依赖 Runtime/领域接口消费事件。 |
 | `config/` | 环境变量加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责读取，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
@@ -42,7 +43,7 @@
 测试文件放在被测包内，沿用 `*_test.go` 命名。
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用
-`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`llm`、`tools`、SQLite
+`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`llm`、`tools`、SQLite
 、`observability` 和 `ui/tui` 提供具体实现，通过装配注入。核心执行层通过
 领域接口访问模型、工具和仓储，不直接引入提供商 SDK、OTel、GORM 或终端 UI。
 依赖 Runtime 的子 Agent 工具放在
@@ -111,7 +112,8 @@
 - 工具是否可以并发由 `IsConcurrencySafe(arguments)` 明确声明；判断本身
   必须同步且无副作用。相邻的安全调用可组成有上限的并行批次，独占调用保持顺序，
   返回给模型的结果保持原工具调用顺序。
-- 内置读取、搜索、列表工具允许并发，`bash`、`edit`、`write` 独占执行。
+- 内置读取、搜索、列表工具允许并发，`bash`、`edit`、`write` 和
+  `update_plan` 独占执行。
   新增工具默认按独占设计，有依据并验证后再声明并发安全。
 - 中间件按注册顺序由外向内包装。`WrapStep` 每次 ReAct 步骤调用一次并包住
   该步骤的模型和工具调用；派生 context 必须向步骤内部传播。`WrapTool` 可能
@@ -180,6 +182,8 @@
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、工具长输出、文件 diff 和窄屏布局。 |
+| 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`main.go`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
+| 修改计划工具或 TUI 计划展示 | `domain/plan.go`、`tools/update_plan.go`、`ui/tui/model.go`、`ui/tui/plan.go`；计划更新仍使用普通工具事件，不新增事件类型。 |
 
 ## 验证与交付
 
@@ -224,10 +228,12 @@ go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
   thinking 内容。
 - 底部输入组件使用无底色圆角输入卡片，最多显示 10 行；超出时首行显示 `...`，
   底部保留最新内容。模型、session 和快捷键信息显示在卡片下方并与输入内容
-  同宽对齐，不放进输入框边框内部。输入框固定在界面底部，普通输入不会改变
-  transcript 的滚动位置；历史回填、发送和排队会回到底部。`Home` / `End`
-  跳到 transcript 顶部 / 底部，`PgUp` / `PgDn` 和滚轮用于逐步滚动。运行状态行
-  紧贴 transcript 末行与输入卡片，不再额外插入空行。
+  同宽对齐，不放进输入框边框内部。状态行、输入卡片和底部信息作为 transcript
+  尾部随历史一起滚动，向上查看时全部隐藏，不固定在终端底部。在历史位置开始
+  输入、历史回填、发送和排队会回到底部；处于底部时继续跟随新输出。`Home` /
+  `End` 跳到 transcript 顶部 / 底部，`PgUp` / `PgDn` 和滚轮用于逐步滚动。
+  状态行与输入卡片作为一组，和上方对话之间保留一行空白；状态行紧贴输入卡片。
+  轮次运行中显示动态耗时，成功完成后在同一位置保留本轮总耗时，直到下一轮开始。
 - 文件 diff 来自工具完成事件中的结构化 `ToolResult.FileChanges`，在工具完成后
   一次性显示，不解析流式工具参数；新增和删除行使用整行红绿底纹，不展示
   `@@` hunk 头。该观察数据目前不随工具结果消息持久化，重启后不能从旧
@@ -236,8 +242,16 @@ go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
   命令，并已在本机 Langfuse 4.88.0 验证真实 OTLP 入库、层级、完整 prompt、
   工具输入输出、token 用量、耗时和 TTFT；根 `main.go` 已按配置接入，异步
   子 Agent 的实际 waterfall 展示仍需在完整 Runtime 场景下验收。
-- ReAct 的系统指令来自 `ReActConfig.Instruction`；当前 Runtime 不会自动把
-  `Session.InitialInstruction` 注入其中，装配 Agent 时需要显式设置。
+- ReAct 的系统指令来自 `ReActConfig.Instruction`，运行时上下文来自
+  `ReActConfig.RuntimeContext`。后者作为独立 `user` 请求消息发送，不进入消息
+  日志；当前 Runtime 仍不会自动把 `Session.InitialInstruction` 注入 Agent，
+  装配时需要显式设置。
+- `prompts` 在启动时从仓库根目录到当前工作目录收集 `AGENTS.md`，总量限制约
+  32 KiB，并根据工具注册情况决定系统提示词是否包含 `update_plan` 说明。
+  当前进程启动后不会自动刷新工作目录或已加载的 `AGENTS.md`。
+- `update_plan` 是普通独占工具，只校验计划并返回 `Plan updated`。TUI 从现有的
+  `ToolStarted` / `ToolCompleted` 事件中读取工具参数，原地更新当前轮次的计划块；
+  没有新增事件类型、计划表或独立持久化状态。
 - `runtime.ResumeTurn` 尚未实现；压缩检查点恢复历史不等于恢复中断的执行轮次。
 - 图片和文件已有领域引用及元数据存储，但 LLM 适配器尚无附件内容解析链路，
   不能据此宣称支持完整的多模态请求。

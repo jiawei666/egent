@@ -86,6 +86,7 @@ func TestPrepareRequestWithCompactionReplacesOldMessages(t *testing.T) {
 		context.Background(),
 		domain.LLMRequest{
 			InitialInstruction: "You are a coding assistant.",
+			RuntimeContext:     "runtime context",
 			Messages:           messages,
 		},
 		summarizer,
@@ -134,6 +135,12 @@ func TestPrepareRequestWithCompactionReplacesOldMessages(t *testing.T) {
 	}
 	if model.requests[0].InitialInstruction != "You are a coding assistant." {
 		t.Fatalf("summary initial instruction = %q", model.requests[0].InitialInstruction)
+	}
+	if model.requests[0].RuntimeContext != "" {
+		t.Fatalf(
+			"summary runtime context = %q, want empty",
+			model.requests[0].RuntimeContext,
+		)
 	}
 	if len(model.requests[0].Tools) != 0 {
 		t.Fatalf("summary tools = %d, want none", len(model.requests[0].Tools))

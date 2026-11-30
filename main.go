@@ -19,6 +19,7 @@ import (
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/llm"
 	"github.com/jiawei666/egent/observability"
+	"github.com/jiawei666/egent/prompts"
 	"github.com/jiawei666/egent/runtime"
 	"github.com/jiawei666/egent/storage/sqlite/database"
 	"github.com/jiawei666/egent/tools"
@@ -28,13 +29,6 @@ import (
 const (
 	// agentName 是主 Agent 在 Runtime 中的稳定注册名称。
 	agentName = "main"
-	// agentInstruction 是编码 Agent 的主系统指令。
-	agentInstruction = `You are egent, a coding agent working inside a terminal.
-Inspect the repository before changing it, use the available tools for real work,
-and keep changes focused on the user's request. Prefer showing progress through
-tool use instead of unsupported claims. When code changes are needed, use edit or
-write so the interface can show the resulting file diff. Finish with a concise
-summary of what changed, what was verified, and any remaining limitation.`
 )
 
 // main 建立可取消的应用生命周期并运行 TUI。
@@ -58,10 +52,15 @@ func run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
+	startedAt := time.Now()
 
 	logPath, err := filepath.Abs(cfg.Logging.Path)
 	if err != nil {
 		return fmt.Errorf("resolve log path: %w", err)
+	}
+	workingDirectory, err := filepath.Abs(cfg.Tools.WorkingDirectory)
+	if err != nil {
+		return fmt.Errorf("resolve working directory: %w", err)
 	}
 	closeLog, err := setupProcessLog(logPath)
 	if err != nil {
@@ -104,6 +103,20 @@ func run(ctx context.Context) (runErr error) {
 	registry, err := tools.New()
 	if err != nil {
 		return fmt.Errorf("create tools: %w", err)
+	}
+	systemPrompt, err := prompts.BuildSystemPrompt(prompts.SystemOptions{
+		UpdatePlan: registry.Has(domain.PlanToolName),
+	})
+	if err != nil {
+		return err
+	}
+	runtimeContext, err := prompts.BuildRuntimeContext(prompts.RuntimeOptions{
+		WorkingDirectory: workingDirectory,
+		Shell:            "bash",
+		StartedAt:        startedAt,
+	})
+	if err != nil {
+		return err
 	}
 	contextManager, err := contextmgr.NewManager(contextmgr.Config{
 		Model: domain.ModelLimits{
@@ -152,7 +165,8 @@ func run(ctx context.Context) (runErr error) {
 	worker, err := agent.NewReActAgent(agent.ReActConfig{
 		Name:                 agentName,
 		Description:          "egent terminal coding agent",
-		Instruction:          agentInstruction,
+		Instruction:          systemPrompt,
+		RuntimeContext:       runtimeContext,
 		ModelName:            cfg.LLM.Model,
 		Model:                model,
 		Tools:                registry,
@@ -179,14 +193,10 @@ func run(ctx context.Context) (runErr error) {
 		return fmt.Errorf("register agent: %w", err)
 	}
 
-	workingDirectory, err := filepath.Abs(cfg.Tools.WorkingDirectory)
-	if err != nil {
-		return fmt.Errorf("resolve working directory: %w", err)
-	}
 	uiErr := tui.Run(ctx, manager, tui.Options{
 		AgentName:          agentName,
 		SessionTitle:       "New session",
-		InitialInstruction: agentInstruction,
+		InitialInstruction: systemPrompt,
 		ModelName:          cfg.LLM.Model,
 		WorkingDirectory:   workingDirectory,
 		LogPath:            logPath,

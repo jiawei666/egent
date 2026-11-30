@@ -23,6 +23,26 @@ func TestToolRegistryTreatsUnknownAndPanickingToolsAsExclusive(t *testing.T) {
 	}
 }
 
+// TestToolRegistryHas 验证工具存在性查询和 nil 注册表处理。
+func TestToolRegistryHas(t *testing.T) {
+	t.Parallel()
+
+	registry, err := NewToolRegistry(panickingConcurrencyTool{})
+	if err != nil {
+		t.Fatalf("NewToolRegistry() error = %v", err)
+	}
+	if !registry.Has("panics") {
+		t.Fatal("registered tool was not found")
+	}
+	if registry.Has("missing") {
+		t.Fatal("missing tool was reported as registered")
+	}
+	var nilRegistry *ToolRegistry
+	if nilRegistry.Has("panics") {
+		t.Fatal("nil registry reported a registered tool")
+	}
+}
+
 // panickingConcurrencyTool 是并发分类时故意 panic 的测试工具。
 type panickingConcurrencyTool struct{}
 

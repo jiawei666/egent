@@ -114,13 +114,18 @@ func TestMouseSelectionUsesViewportOffset(t *testing.T) {
 	}
 }
 
-// TestMouseSelectionCoversComposerAndFooter 验证跨区拖选可以复制 transcript、
+// TestMouseSelectionCoversComposerAndFooter 验证跨区拖选可以复制对话、
 // 输入框和底部栏中的文本。
 func TestMouseSelectionCoversComposerAndFooter(t *testing.T) {
 	current := testModel(t)
+	current.addBlock(&block{
+		key:  "selected-transcript",
+		kind: blockAssistant,
+		text: "selected transcript",
+	})
 	current.composer.SetValue("draft value")
 	current.relayout()
-	setSelectableTranscript(current, "selected transcript")
+	current.viewport.GotoBottom()
 
 	transcriptLine := screenLineContaining(t, current, "selected transcript")
 	inputLine := screenLineContaining(t, current, "draft value")

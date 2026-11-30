@@ -26,15 +26,10 @@ func (m *model) View() string {
 
 // viewBase 渲染不包含鼠标选择高亮的完整终端界面。
 func (m *model) viewBase() string {
-	visibleTranscript := m.viewport.View()
-	parts := []string{visibleTranscript}
+	parts := []string{m.viewport.View()}
 	if help := m.helpView(); help != "" {
 		parts = append(parts, help)
 	}
-	if status := m.statusView(); status != "" {
-		parts = append(parts, status)
-	}
-	parts = append(parts, m.composerDock())
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
@@ -52,6 +47,17 @@ func (m *model) transcriptView() string {
 		previous = current.kind
 	}
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+// scrollContentView 在对话末尾留出间隔后追加状态行和输入组件，
+// 使它们随历史一起滚动。
+func (m *model) scrollContentView() string {
+	parts := []string{m.transcriptView(), ""}
+	if status := m.statusView(); status != "" {
+		parts = append(parts, status)
+	}
+	parts = append(parts, m.composerDock())
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 // welcomeView 渲染 transcript 顶部常驻的品牌和操作提示。
@@ -83,8 +89,8 @@ func (m *model) welcomeView(width int) string {
 
 // needsBlockGap 报告两类相邻 transcript 块之间是否需要空行。
 func needsBlockGap(previous blockKind, current blockKind) bool {
-	previousActivity := previous == blockTool
-	currentActivity := current == blockTool
+	previousActivity := previous == blockTool || previous == blockPlan
+	currentActivity := current == blockTool || current == blockPlan
 	return !(previousActivity && currentActivity)
 }
 
@@ -104,6 +110,8 @@ func (m *model) renderBlock(current *block, width int) string {
 		rendered = m.renderAssistantBlock(current, width)
 	case blockTool:
 		rendered = m.renderToolBlock(current, width)
+	case blockPlan:
+		rendered = m.renderPlanBlock(current, width)
 	case blockNotice:
 		rendered = m.renderNoticeBlock(current, width)
 	case blockError:
@@ -253,6 +261,13 @@ func (m *model) statusView() string {
 	case m.queuedCount > 0:
 		return "  " + m.theme.faint.Render(
 			fmt.Sprintf(textQueuedStatusFormat, m.queuedCount),
+		)
+	case m.completedElapsed > 0:
+		return "  " + m.theme.faint.Render(
+			fmt.Sprintf(
+				textStatusCompletedFormat,
+				formatElapsed(m.completedElapsed),
+			),
 		)
 	default:
 		return ""

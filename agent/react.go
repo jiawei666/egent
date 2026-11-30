@@ -35,6 +35,8 @@ type ReActConfig struct {
 	Description string
 	// Instruction 是每次模型请求使用的系统指令。
 	Instruction string
+	// RuntimeContext 是作为独立 user 消息发送的宿主环境和 AGENTS.md 上下文。
+	RuntimeContext string
 	// ModelName 是请求模型时使用的标识。
 	ModelName string
 	// Model 是执行模型请求的语言模型实现。
@@ -215,6 +217,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				domain.LLMRequest{
 					Model:              a.config.ModelName,
 					InitialInstruction: a.config.Instruction,
+					RuntimeContext:     a.config.RuntimeContext,
 					Messages:           cloneMessages(messages),
 					Tools:              tools,
 					MaxTokens:          a.config.MaxTokens,

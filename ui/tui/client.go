@@ -84,11 +84,17 @@ func Run(ctx context.Context, client Client, options Options) error {
 	defer subscription.Close()
 
 	model := newModel(runContext, client, session, subscription, options)
-	program := tea.NewProgram(
-		model,
+	programOptions := []tea.ProgramOption{
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 		tea.WithContext(runContext),
+	}
+	if input := newTerminalInput(); input != nil {
+		programOptions = append(programOptions, tea.WithInput(input))
+	}
+	program := tea.NewProgram(
+		model,
+		programOptions...,
 	)
 	if _, err := program.Run(); err != nil {
 		slog.Error("tui program failed", "session_id", session.ID, "error", err)

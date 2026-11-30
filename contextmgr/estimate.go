@@ -33,9 +33,10 @@ func newTokenEstimator() *tokenEstimator {
 	return &tokenEstimator{scale: 1}
 }
 
-// estimateRequest 估算指令、消息和工具定义共同构成的请求输入 token 数。
+// estimateRequest 估算指令、运行时上下文、消息和工具定义共同构成的请求输入 token 数。
 func (e *tokenEstimator) estimateRequest(
 	instruction string,
+	runtimeContext string,
 	messages []domain.Message,
 	tools []domain.ToolDefinition,
 ) int {
@@ -43,6 +44,10 @@ func (e *tokenEstimator) estimateRequest(
 	raw += estimateText(instruction)
 	if instruction != "" {
 		raw += contentPartOverhead
+	}
+	raw += estimateText(runtimeContext)
+	if runtimeContext != "" {
+		raw += messageOverhead + contentPartOverhead
 	}
 	raw += estimateMessagesRaw(messages)
 	for _, tool := range tools {

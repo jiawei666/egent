@@ -2,17 +2,11 @@
 package tui
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
-)
-
-// trailingANSIPattern 匹配文本末尾的 CSI 或 OSC 控制序列。
-var trailingANSIPattern = regexp.MustCompile(
-	`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\))$`,
 )
 
 const (
@@ -380,10 +374,9 @@ func trimRendered(value string) string {
 func trimStyledRight(value string) string {
 	suffix := ""
 	for {
-		location := trailingANSIPattern.FindStringIndex(value)
-		if location != nil {
-			suffix = value[location[0]:] + suffix
-			value = value[:location[0]]
+		if start := trailingANSIStart(value); start >= 0 {
+			suffix = value[start:] + suffix
+			value = value[:start]
 			continue
 		}
 
@@ -394,4 +387,52 @@ func trimStyledRight(value string) string {
 		value = trimmed
 	}
 	return value + suffix
+}
+
+// trailingANSIStart 返回文本末尾 CSI 或 OSC 序列的起始字节位置。
+func trailingANSIStart(value string) int {
+	if value == "" {
+		return -1
+	}
+
+	last := len(value) - 1
+	if value[last] == '\x07' {
+		if start := strings.LastIndex(value[:last], "\x1b]"); start >= 0 {
+			if !strings.ContainsRune(value[start:last], '\x07') {
+				return start
+			}
+		}
+	}
+	if strings.HasSuffix(value, "\x1b\\") {
+		terminator := len(value) - 2
+		if start := strings.LastIndex(value[:terminator], "\x1b]"); start >= 0 {
+			if !strings.ContainsRune(value[start:terminator], '\x07') {
+				return start
+			}
+		}
+	}
+
+	final := value[last]
+	if final < 0x40 || final > 0x7e {
+		return -1
+	}
+	start := strings.LastIndexByte(value, '\x1b')
+	if start < 0 ||
+		start+2 > last ||
+		value[start+1] != '[' {
+		return -1
+	}
+
+	seenIntermediate := false
+	for index := start + 2; index < last; index++ {
+		current := value[index]
+		switch {
+		case current >= 0x30 && current <= 0x3f && !seenIntermediate:
+		case current >= 0x20 && current <= 0x2f:
+			seenIntermediate = true
+		default:
+			return -1
+		}
+	}
+	return start
 }

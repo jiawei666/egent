@@ -339,9 +339,9 @@ func scrolledHistoryModel(t *testing.T) *model {
 	return current
 }
 
-// TestTypingKeepsTranscriptPosition 验证普通打字不会改变 transcript 的滚动位置，
-// 因为输入框已经固定在底部。
-func TestTypingKeepsTranscriptPosition(t *testing.T) {
+// TestTypingRevealsComposerWhenScrolledUp 验证输入框随历史滚出视口后，
+// 开始打字会回到 transcript 底部，让输入内容重新可见。
+func TestTypingRevealsComposerWhenScrolledUp(t *testing.T) {
 	current := scrolledHistoryModel(t)
 	before := current.viewport.YOffset
 	updated, _ := current.Update(tea.KeyMsg{
@@ -352,15 +352,57 @@ func TestTypingKeepsTranscriptPosition(t *testing.T) {
 	if !ok {
 		t.Fatalf("updated model type = %T, want *model", updated)
 	}
-	if next.viewport.AtBottom() || next.viewport.YOffset != before {
+	if !next.viewport.AtBottom() {
 		t.Fatalf(
-			"typing moved transcript position: before=%d after=%d",
+			"typing did not reveal the composer: before=%d after=%d",
 			before,
 			next.viewport.YOffset,
 		)
 	}
 	if next.composer.Value() != "draft" {
 		t.Fatalf("composer value = %q, want draft", next.composer.Value())
+	}
+}
+
+// TestStatusAndComposerScrollAwayWithHistory 验证状态行和输入组件属于
+// 可滚动内容，向上查看历史时会一起离开视口。
+func TestStatusAndComposerScrollAwayWithHistory(t *testing.T) {
+	current := testModel(t)
+	current.addBlock(&block{
+		key:  "scroll-layout-history",
+		kind: blockAssistant,
+		text: strings.Repeat("history line\n", 80),
+	})
+	current.running = true
+	current.startedAt = time.Now()
+	current.relayout()
+	current.viewport.GotoBottom()
+
+	bottom := ansi.Strip(current.View())
+	if !strings.Contains(bottom, textStatusWorking) ||
+		!strings.Contains(bottom, textComposerPlaceholder) {
+		t.Fatalf("bottom view is missing status or composer:\n%s", bottom)
+	}
+
+	current.viewport.GotoTop()
+	top := ansi.Strip(current.View())
+	if strings.Contains(top, textStatusWorking) ||
+		strings.Contains(top, textComposerPlaceholder) {
+		t.Fatalf("history view still contains fixed chrome:\n%s", top)
+	}
+}
+
+// TestWelcomeStaysAnchoredAfterFirstInput 验证添加第一条用户消息时，
+// 欢迎 logo 不会被底部对齐逻辑推下来。
+func TestWelcomeStaysAnchoredAfterFirstInput(t *testing.T) {
+	current := testModel(t)
+	before := screenLineContaining(t, current, welcomeWideLogo[0])
+
+	current.addUserBlock("first request", "")
+	current.relayout()
+	after := screenLineContaining(t, current, welcomeWideLogo[0])
+	if after != before {
+		t.Fatalf("welcome line moved after first input: before=%d after=%d", before, after)
 	}
 }
 
@@ -406,21 +448,45 @@ func TestHistoryNavigationScrollsTranscriptToBottom(t *testing.T) {
 // TestHomeAndEndJumpToTranscriptBoundaries 验证 Home 和 End 可以直接跳到
 // transcript 顶部和底部。
 func TestHomeAndEndJumpToTranscriptBoundaries(t *testing.T) {
-	current := scrolledHistoryModel(t)
-
-	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyHome})
-	current = updated.(*model)
-	if current.viewport.YOffset != 0 {
-		t.Fatalf(
-			"home offset = %d, want transcript top",
-			current.viewport.YOffset,
-		)
+	homeKeys := []tea.KeyMsg{
+		{Type: tea.KeyHome},
+		{Type: tea.KeyCtrlHome},
+		{Type: tea.KeyShiftHome},
+		{Type: tea.KeyCtrlShiftHome},
+		{Type: tea.KeyCtrlA},
+	}
+	for _, key := range homeKeys {
+		current := scrolledHistoryModel(t)
+		updated, _ := current.Update(key)
+		current = updated.(*model)
+		if current.viewport.YOffset != 0 {
+			t.Fatalf(
+				"home key %q offset = %d, want transcript top",
+				key.String(),
+				current.viewport.YOffset,
+			)
+		}
 	}
 
-	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyEnd})
-	current = updated.(*model)
-	if !current.viewport.AtBottom() {
-		t.Fatal("end did not move the transcript to the bottom")
+	endKeys := []tea.KeyMsg{
+		{Type: tea.KeyEnd},
+		{Type: tea.KeyCtrlEnd},
+		{Type: tea.KeyShiftEnd},
+		{Type: tea.KeyCtrlShiftEnd},
+		{Type: tea.KeyCtrlE},
+	}
+	for _, key := range endKeys {
+		current := scrolledHistoryModel(t)
+		updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyHome})
+		current = updated.(*model)
+		updated, _ = current.Update(key)
+		current = updated.(*model)
+		if !current.viewport.AtBottom() {
+			t.Fatalf(
+				"end key %q did not move the transcript to the bottom",
+				key.String(),
+			)
+		}
 	}
 }
 
@@ -442,9 +508,9 @@ func TestSubmitScrollsTranscriptToBottom(t *testing.T) {
 	}
 }
 
-// TestStatusSitsFlushBetweenTranscriptAndComposer 验证运行状态直接贴在
-// transcript 末尾和输入卡片上方，不再保留额外的空白行。
-func TestStatusSitsFlushBetweenTranscriptAndComposer(t *testing.T) {
+// TestStatusGroupHasGapAboveTranscript 验证状态行和输入卡片作为一组，
+// 与上方对话之间保留一行间隔，状态行仍紧贴输入卡片。
+func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	current := testModel(t)
 	current.addBlock(&block{
 		key:  "layout-history",
@@ -463,16 +529,16 @@ func TestStatusSitsFlushBetweenTranscriptAndComposer(t *testing.T) {
 			break
 		}
 	}
-	if statusIndex <= 0 || statusIndex+1 >= len(lines) {
+	if statusIndex < 2 || statusIndex+1 >= len(lines) {
 		t.Fatalf("status line index = %d, lines = %d", statusIndex, len(lines))
 	}
-	if strings.TrimSpace(lines[statusIndex-1]) == "" {
-		t.Fatalf("transcript has a blank gap before status: %q", lines[statusIndex-1])
+	if strings.TrimSpace(lines[statusIndex-1]) != "" {
+		t.Fatalf("status group has no blank gap above it: %q", lines[statusIndex-1])
 	}
-	if !strings.Contains(lines[statusIndex-1], "short layout line") {
+	if !strings.Contains(lines[statusIndex-2], "short layout line") {
 		t.Fatalf(
-			"last transcript line before status = %q, want short content",
-			lines[statusIndex-1],
+			"last transcript line before status group = %q, want short content",
+			lines[statusIndex-2],
 		)
 	}
 	if !strings.HasPrefix(lines[statusIndex+1], " ╭") {
@@ -480,6 +546,72 @@ func TestStatusSitsFlushBetweenTranscriptAndComposer(t *testing.T) {
 			"status is not flush with composer: %q",
 			lines[statusIndex+1],
 		)
+	}
+}
+
+// TestCompletedTurnShowsElapsedAboveComposer 验证成功轮次结束后在对话与
+// 输入卡片之间展示总耗时，并在下一次提交时清除。
+func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
+	current := testModel(t)
+	startedAt := time.Now().Add(-4 * time.Second)
+	turnID := "turn-completed-elapsed"
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnStarted,
+			OccurredAt: startedAt,
+		},
+	))
+	current.handleSessionEvent(sessionEvent(
+		turnID,
+		0,
+		domain.TurnEvent{
+			Type:       domain.EventTurnCompleted,
+			OccurredAt: startedAt.Add(3200 * time.Millisecond),
+		},
+	))
+	current.relayout()
+
+	if current.completedElapsed != 3200*time.Millisecond {
+		t.Fatalf(
+			"completed elapsed = %s, want 3.2s",
+			current.completedElapsed,
+		)
+	}
+	status := ansi.Strip(current.statusView())
+	if !strings.Contains(
+		status,
+		"完成 · 耗时 "+formatElapsed(current.completedElapsed),
+	) {
+		t.Fatalf("completed status = %q, want elapsed time", status)
+	}
+
+	lines := strings.Split(ansi.Strip(current.View()), "\n")
+	statusIndex := -1
+	for index, line := range lines {
+		if strings.Contains(line, "完成 · 耗时") {
+			statusIndex = index
+			break
+		}
+	}
+	if statusIndex < 1 || statusIndex+1 >= len(lines) {
+		t.Fatalf("completed status line index = %d, lines = %d", statusIndex, len(lines))
+	}
+	if strings.TrimSpace(lines[statusIndex-1]) != "" {
+		t.Fatalf("completed status has no gap above it: %q", lines[statusIndex-1])
+	}
+	if !strings.HasPrefix(lines[statusIndex+1], " ╭") {
+		t.Fatalf(
+			"completed status is not directly above composer: %q",
+			lines[statusIndex+1],
+		)
+	}
+
+	current.composer.SetValue("next request")
+	_ = current.submit()
+	if current.completedElapsed != 0 {
+		t.Fatalf("completed elapsed was not cleared: %s", current.completedElapsed)
 	}
 }
 

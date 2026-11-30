@@ -29,6 +29,8 @@ const (
 	blockAssistant
 	// blockTool 表示一次工具活动。
 	blockTool
+	// blockPlan 表示当前轮次的结构化计划。
+	blockPlan
 	// blockNotice 表示系统提示或上下文压缩事件。
 	blockNotice
 	// blockError 表示错误信息。
@@ -63,6 +65,8 @@ type block struct {
 	toolArguments json.RawMessage
 	// toolResult 是工具执行结果。
 	toolResult *domain.ToolResult
+	// plan 是 update_plan 工具产生的最新结构化计划。
+	plan *domain.PlanUpdate
 	// running 表示工具仍在执行。
 	running bool
 	// revision 在内容变化时递增，用于渲染缓存。

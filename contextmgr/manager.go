@@ -130,6 +130,7 @@ func (m *Manager) prepareRequest(
 	)
 	fixedTokens := m.estimator.estimateRequest(
 		request.InitialInstruction,
+		request.RuntimeContext,
 		nil,
 		request.Tools,
 	)

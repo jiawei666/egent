@@ -24,10 +24,11 @@ Langfuse Session = 根 egent Session
 - 子 Agent 复用根 Langfuse Session；子 Agent 自己的 egent Session ID 和父
   Turn ID 写入 observation metadata。
 
-`generation.input` 使用 Langfuse Playground 可识别的 ChatML 兼容结构：系统
-指令作为首条 `system` 消息，正文写入 `content`，工具调用写入 `tool_calls`，
-工具结果使用独立的 `tool` 消息和 `tool_call_id`，工具定义使用 `parameters`。
-因此可以从具体 `generation` 通过 `Add to Playground` 导入完整请求。
+`generation.input` 使用 Langfuse Playground 可识别的 ChatML 兼容结构：稳定
+系统指令作为首条 `system` 消息，运行时上下文作为随后的 `user` 消息，正文写入
+`content`，工具调用写入 `tool_calls`，工具结果使用独立的 `tool` 消息和
+`tool_call_id`，工具定义使用 `parameters`。因此可以从具体 `generation`
+通过 `Add to Playground` 导入完整请求。
 
 ## 启动 Langfuse
 
