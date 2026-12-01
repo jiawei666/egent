@@ -32,6 +32,7 @@ const (
 // 动态状态和折叠提示格式。
 const (
 	textStatusElapsedFormat    = "%s · Esc 停止"
+	textStatusWorkedFormat     = "Worked for %s • %s"
 	textQueuedStatusFormat     = "%d 条排队 · 等待下一轮"
 	textToolMoreLinesFormat    = "… %d more lines"
 	textDiffMoreLinesFormat    = "… %d hidden diff lines"
@@ -56,8 +57,6 @@ const (
 const (
 	// textContextUsageLabel 是底部上下文占用标签。
 	textContextUsageLabel = "CTX"
-	// textElapsedIcon 是完成耗时前的时钟图标。
-	textElapsedIcon = "◷"
 )
 
 // 输入框斜杠命令和会话文案。

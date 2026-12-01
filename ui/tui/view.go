@@ -77,7 +77,7 @@ func (m *model) statusLineView() string {
 	if m.helpVisible {
 		return ""
 	}
-	if !(m.starting || m.running || m.queuedCount > 0) {
+	if !(m.starting || m.running || m.queuedCount > 0 || m.completedElapsed > 0) {
 		return ""
 	}
 	leftInset, rightInset := composerContentInsets(m.width)
@@ -325,17 +325,19 @@ func (m *model) statusText(width int) string {
 		return m.theme.faint.Render(
 			fmt.Sprintf(textQueuedStatusFormat, m.queuedCount),
 		)
+	case m.completedElapsed > 0:
+		completedAt := m.completedAt
+		if completedAt.IsZero() {
+			completedAt = time.Now()
+		}
+		return m.theme.faint.Render(fmt.Sprintf(
+			textStatusWorkedFormat,
+			formatElapsedShort(m.completedElapsed),
+			completedAt.Format("15:04"),
+		))
 	default:
 		return ""
 	}
-}
-
-// composerElapsedLabel 返回输入框上边框左侧展示的完成耗时。
-func (m *model) composerElapsedLabel() string {
-	if m.completedElapsed <= 0 {
-		return ""
-	}
-	return m.theme.faint.Render(formatElapsedShort(m.completedElapsed))
 }
 
 // latestReasoningLine 提取推理摘要最后一个非空行，并压缩为单行文本。
@@ -431,18 +433,9 @@ func (m *model) composerFrame() string {
 		"\n" + bottom
 }
 
-// composerTopLine 渲染带完成耗时的输入框上边框。
-//
-// 耗时从左圆角后开始左对齐，剩余宽度用横线补到右上角；没有完成耗时
-// 时退回普通的上边框。
+// composerTopLine 渲染输入框的上边框。
 func (m *model) composerTopLine(cardWidth int, edge lipgloss.Style) string {
-	label := m.composerElapsedLabel()
-	if label == "" {
-		return edge.Render("╭" + strings.Repeat("─", cardWidth-2) + "╮")
-	}
-	fill := max(1, cardWidth-4-ansi.StringWidth(label))
-	return edge.Render("╭ ") + label +
-		edge.Render(" "+strings.Repeat("─", fill)+"╮")
+	return edge.Render("╭" + strings.Repeat("─", cardWidth-2) + "╮")
 }
 
 // composerLayout 返回输入卡片的缩进、外框宽度和正文可用宽度。
@@ -751,9 +744,9 @@ func formatElapsedShort(duration time.Duration) string {
 	case totalSeconds < 60:
 		return fmt.Sprintf("%ds", totalSeconds)
 	case totalSeconds < 60*60:
-		return fmt.Sprintf("%dm %02ds", totalSeconds/60, totalSeconds%60)
+		return fmt.Sprintf("%dm %ds", totalSeconds/60, totalSeconds%60)
 	default:
-		return fmt.Sprintf("%dh %02dm", totalSeconds/3600, totalSeconds%3600/60)
+		return fmt.Sprintf("%dh %dm", totalSeconds/3600, totalSeconds%3600/60)
 	}
 }
 

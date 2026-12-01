@@ -110,6 +110,8 @@ type model struct {
 	startedAt time.Time
 	// completedElapsed 是最近一次成功轮次的耗时，0 表示不展示完成状态。
 	completedElapsed time.Duration
+	// completedAt 是最近一次成功轮次的完成时刻，用于展示完成时间。
+	completedAt time.Time
 	// reasoningSummary 是当前步骤可供展示的推理摘要。
 	reasoningSummary string
 	// reasoningRaw 是当前步骤的原始思考，用于没有摘要时兜底展示。
@@ -429,7 +431,7 @@ func (m *model) submit() tea.Cmd {
 		return nil
 	}
 
-	m.completedElapsed = 0
+	m.clearCompletedElapsed()
 	m.rememberInput(text)
 	m.composer.Reset()
 	if m.running {
@@ -586,7 +588,7 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		m.starting = false
 		m.activeTurnID = turnID
 		m.startedAt = event.OccurredAt
-		m.completedElapsed = 0
+		m.clearCompletedElapsed()
 		m.resetReasoning()
 		if m.startedAt.IsZero() {
 			m.startedAt = time.Now()
@@ -778,6 +780,12 @@ func (m *model) finishStepBlocks(turnID string, stepIndex int) {
 	}
 }
 
+// clearCompletedElapsed 清除最近一次完成耗时和完成时刻。
+func (m *model) clearCompletedElapsed() {
+	m.completedElapsed = 0
+	m.completedAt = time.Time{}
+}
+
 // finishTurn 清理轮次级的运行状态，并在成功完成时保留总耗时。
 func (m *model) finishTurn(
 	turnID string,
@@ -800,11 +808,12 @@ func (m *model) finishTurn(
 			}
 			if finishedAt.After(m.startedAt) {
 				m.completedElapsed = finishedAt.Sub(m.startedAt)
+				m.completedAt = finishedAt
 			} else {
-				m.completedElapsed = 0
+				m.clearCompletedElapsed()
 			}
 		} else {
-			m.completedElapsed = 0
+			m.clearCompletedElapsed()
 		}
 		m.resetReasoning()
 	}
@@ -844,7 +853,7 @@ func (m *model) handleSessionReady(message sessionReadyMessage) tea.Cmd {
 		m.starting = false
 		m.activeTurnID = ""
 		m.startedAt = time.Time{}
-		m.completedElapsed = 0
+		m.clearCompletedElapsed()
 		m.resetReasoning()
 		m.addError(message.err, "error:start-session-turn", m.debugTurnID())
 		m.scrollTranscriptToBottom()
@@ -889,7 +898,7 @@ func (m *model) handleSessionClosed() {
 	m.subscription = nil
 	m.resetReasoning()
 	m.startedAt = time.Time{}
-	m.completedElapsed = 0
+	m.clearCompletedElapsed()
 	m.abandonQueuedBlocks("not sent")
 }
 

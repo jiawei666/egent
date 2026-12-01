@@ -587,15 +587,21 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 			current.completedElapsed,
 		)
 	}
-	wantElapsed := formatElapsedShort(current.completedElapsed)
-	if got := ansi.Strip(current.composerElapsedLabel()); got != wantElapsed {
-		t.Fatalf("completed elapsed = %q, want %q", got, wantElapsed)
+	completedAt := startedAt.Add(3200 * time.Millisecond).Format("15:04")
+	wantStatus := fmt.Sprintf(
+		"Worked for %s • %s",
+		formatElapsedShort(current.completedElapsed),
+		completedAt,
+	)
+	status := ansi.Strip(current.statusLineView())
+	if !strings.Contains(status, wantStatus) {
+		t.Fatalf("completed status = %q, want %q", status, wantStatus)
 	}
 
 	lines := strings.Split(ansi.Strip(current.View()), "\n")
 	statusIndex := -1
 	for index, line := range lines {
-		if strings.Contains(line, wantElapsed) {
+		if strings.Contains(line, "Worked for") {
 			statusIndex = index
 			break
 		}
@@ -603,20 +609,27 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 	if statusIndex < 2 || statusIndex+1 >= len(lines) {
 		t.Fatalf("completed status line index = %d, lines = %d", statusIndex, len(lines))
 	}
-	if !strings.Contains(lines[statusIndex], "╭ ") {
+	if strings.Contains(lines[statusIndex], "╭") {
 		t.Fatalf(
-			"completed status = %q, want elapsed in the top border",
+			"completed status = %q, want a separate row above the composer",
 			lines[statusIndex],
 		)
 	}
 	if strings.TrimSpace(lines[statusIndex-1]) != "" {
 		t.Fatalf("completed status has no gap above it: %q", lines[statusIndex-1])
 	}
-	if !strings.Contains(lines[statusIndex+1], "│") {
+	indent, _, _ := composerLayout(current.width)
+	if !strings.HasPrefix(lines[statusIndex+1], strings.Repeat(" ", indent)+"╭") {
 		t.Fatalf(
 			"completed status is not directly above composer: %q",
 			lines[statusIndex+1],
 		)
+	}
+	if top := strings.Split(ansi.Strip(current.composerFrame()), "\n")[0]; strings.Contains(
+		top,
+		"Worked for",
+	) {
+		t.Fatalf("top border = %q, want no elapsed text", top)
 	}
 
 	current.composer.SetValue("next request")
@@ -1282,30 +1295,6 @@ func TestStatusLineShowsRunningStateWithoutContext(t *testing.T) {
 	}
 	if footer := ansi.Strip(current.footerView()); !strings.Contains(footer, "CTX ") {
 		t.Fatalf("footer = %q, want context usage while running", footer)
-	}
-}
-
-// TestComposerTopLineShowsElapsedOnTheLeft 验证完成耗时左对齐在输入框上边框，
-// 且不再使用时钟图标。
-func TestComposerTopLineShowsElapsedOnTheLeft(t *testing.T) {
-	current := testModel(t)
-	current.width = 80
-	current.completedElapsed = 3200 * time.Millisecond
-	current.relayout()
-
-	wantElapsed := formatElapsedShort(current.completedElapsed)
-	if strings.Contains(wantElapsed, textElapsedIcon) {
-		t.Fatalf("elapsed label = %q, want no clock icon", wantElapsed)
-	}
-	topLine := strings.TrimLeft(
-		strings.Split(ansi.Strip(current.composerFrame()), "\n")[0],
-		" ",
-	)
-	if !strings.HasPrefix(topLine, "╭ "+wantElapsed+" ─") {
-		t.Fatalf("top border = %q, want elapsed after the corner", topLine)
-	}
-	if strings.Contains(topLine, textElapsedIcon) {
-		t.Fatalf("top border = %q, want no clock icon", topLine)
 	}
 }
 
