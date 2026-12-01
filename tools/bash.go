@@ -12,17 +12,26 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
+const (
+	// defaultBashTimeout 是 bash 工具未指定 timeout 时的默认执行时间。
+	defaultBashTimeout = 3 * time.Minute
+	// maxBashToolTimeout 是 bash 工具允许的最大执行时间。
+	maxBashToolTimeout = time.Hour
+)
+
 // bashTool 在配置的工作目录中执行 shell 命令。
 type bashTool struct {
 	// baseTool 提供工作区根目录路径解析。
 	baseTool
+	// timeout 是命令允许的最大执行时间；零值使用 bash 工具的默认上限。
+	timeout time.Duration
 }
 
 // bashInput 是 bash 工具的参数。
 type bashInput struct {
 	// Command 是要执行的 shell 命令。
 	Command string `json:"command"`
-	// Timeout 是命令超时秒数，零值表示不额外限制。
+	// Timeout 是命令超时秒数，零值使用默认的 3 分钟，最大 1 小时。
 	Timeout int `json:"timeout"`
 }
 
@@ -34,7 +43,7 @@ func (t *bashTool) Definition() domain.ToolDefinition {
 			"Output keeps the last 2000 lines or 50KB, whichever is reached first.",
 		InputSchema: objectSchema(map[string]any{
 			"command": stringProperty("Bash command to execute."),
-			"timeout": integerProperty("Optional timeout in seconds.", 1),
+			"timeout": integerProperty("Optional timeout in seconds. Defaults to 180 and is capped at 3600.", 1),
 		}, "command"),
 	}
 }
@@ -61,12 +70,14 @@ func (t *bashTool) Execute(
 		return errorf("timeout must be at least 1 second")
 	}
 
-	ctx := parent
-	cancel := func() {}
-	if input.Timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(input.Timeout)*time.Second)
-	}
+	timeout := t.resolveTimeout(input.Timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	startedAt := time.Now()
+	effectiveTimeout := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		effectiveTimeout = deadline.Sub(startedAt)
+	}
 
 	command := exec.CommandContext(ctx, "bash", "-lc", input.Command)
 	command.Dir = t.root
@@ -81,8 +92,15 @@ func (t *bashTool) Execute(
 	}
 
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		message := "command timed out"
+		if effectiveTimeout > 0 {
+			message += fmt.Sprintf(
+				" after %s",
+				effectiveTimeout.Round(time.Millisecond),
+			)
+		}
 		return domain.ToolResult{
-			Content: withCommandOutput(fmt.Sprintf("command timed out after %d seconds", input.Timeout), content),
+			Content: withCommandOutput(message, content),
 			IsError: true,
 		}
 	}
@@ -110,6 +128,22 @@ func (t *bashTool) Execute(
 		content = "(no output)"
 	}
 	return domain.ToolResult{Content: content}
+}
+
+// resolveTimeout 返回本次命令实际使用的超时。
+func (t *bashTool) resolveTimeout(seconds int) time.Duration {
+	maximum := t.timeout
+	if maximum <= 0 {
+		maximum = maxBashToolTimeout
+	}
+	timeout := defaultBashTimeout
+	if seconds > 0 {
+		timeout = time.Duration(seconds) * time.Second
+	}
+	if timeout > maximum {
+		timeout = maximum
+	}
+	return timeout
 }
 
 // withCommandOutput 把命令状态说明与已捕获输出拼接。

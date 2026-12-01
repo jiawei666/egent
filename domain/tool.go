@@ -71,7 +71,7 @@ type FileChange struct {
 type Tool interface {
 	// Definition 返回提供给模型的工具描述。
 	Definition() ToolDefinition
-	// Execute 使用给定参数执行工具。
+	// Execute 使用给定参数执行工具；实现必须响应 ctx 的取消和截止时间。
 	Execute(ctx context.Context, execution ToolExecutionContext, arguments json.RawMessage) ToolResult
 	// IsConcurrencySafe 报告这次具体调用能否与同一模型步骤中的其他工具并发。
 	// 该判断必须同步、无副作用且能在执行前安全调用；只有返回 true 才允许并发。

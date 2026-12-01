@@ -534,6 +534,7 @@ func (a *ReActAgent) executeToolCall(
 		ToolCall:  &callCopy,
 	})
 
+	// 工具执行策略由具体工具处理，Agent 只负责传递 context。
 	result := toolCall(ctx, call)
 	resultCopy := result
 	writer.emit(domain.TurnEvent{

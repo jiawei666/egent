@@ -36,7 +36,7 @@ func New() (*domain.ToolRegistry, error) {
 	base := baseTool{root: absoluteRoot}
 	return domain.NewToolRegistry(
 		&readTool{baseTool: base},
-		&bashTool{baseTool: base},
+		&bashTool{baseTool: base, timeout: maxBashToolTimeout},
 		&editTool{baseTool: base},
 		&writeTool{baseTool: base},
 		&grepTool{baseTool: base},
