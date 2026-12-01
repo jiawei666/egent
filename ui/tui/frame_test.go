@@ -66,9 +66,14 @@ func frameModel(t *testing.T, width int, height int) *model {
 		text: "## Plan\n\n" +
 			"- read `agent/react.go`\n" +
 			"- run `go test ./agent`\n\n" +
-			"中间件按注册顺序由外向内包装，**每次步骤**调用一次。",
+			"中间件按注册顺序由外向内包装，**每次步骤**调用一次。\n\n" +
+			"| 层 | 作用 |\n" +
+			"| --- | --- |\n" +
+			"| Step | 包住模型与工具调用 |\n" +
+			"| Model | 统一重试与重试事件 |\n",
 		revision: 1,
 	})
+	current.addPendingSteer("Run the retry tests again once this step ends.", "Run the retry tests again once this step ends.", nil)
 	current.addNotice("Context compacted", "notice:1")
 	current.addUserBlock("Show the diff for the retry path.", "")
 	current.relayout()

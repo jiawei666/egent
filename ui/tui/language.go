@@ -41,6 +41,16 @@ const (
 	textDiffContextLinesFormat = "… %d context lines"
 )
 
+// 输入框上方待插入输入（steer）文案。
+const (
+	// textPendingSteerLabel 是待插入输入的类型标识。
+	textPendingSteerLabel = "steer"
+	// textPendingSteerFailed 表示插话没有被注入。
+	textPendingSteerFailed = "未插入"
+	// textPendingSteerMoreFormat 是待插入输入超出展示上限时的折叠提示。
+	textPendingSteerMoreFormat = "… 另有 %d 条待插入"
+)
+
 // A3 快捷键帮助文案，保持英文界面骨架。
 const (
 	textHelpTitle   = "Keyboard"

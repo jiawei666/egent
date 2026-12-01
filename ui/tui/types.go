@@ -75,6 +75,23 @@ type block struct {
 	cachedWidth int
 }
 
+// maxPendingSteerLines 是输入框上方最多展示的待插入输入条数。
+const maxPendingSteerLines = 3
+
+// pendingSteer 是一条已发送但尚未确认插入的用户输入。
+type pendingSteer struct {
+	// display 是恢复成普通用户块时展示的原始输入。
+	display string
+	// text 是发送给模型的正文。
+	text string
+	// images 是随消息发送的图片。
+	images []domain.ImagePart
+	// turnID 是发送时所属的轮次标识。
+	turnID string
+	// failed 表示注入失败，需要重新发送。
+	failed bool
+}
+
 // sessionEventMessage 是 Bubble Tea 收到的一批会话事件。
 type sessionEventMessage struct {
 	// generation 是事件所属的本地订阅代次，用于丢弃切换会话前的旧事件。

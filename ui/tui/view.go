@@ -63,6 +63,10 @@ func (m *model) transcriptView() string {
 // 使它们随历史一起滚动。
 func (m *model) scrollContentView() string {
 	parts := []string{m.transcriptView(), ""}
+	if pending := m.pendingSteerView(); pending != "" {
+		// 待插入输入和运行状态行之间留一行空白，避免两段元信息粘在一起。
+		parts = append(parts, pending, "")
+	}
 	if status := m.statusLineView(); status != "" {
 		parts = append(parts, status)
 	}
@@ -87,6 +91,50 @@ func (m *model) statusLineView() string {
 		return ""
 	}
 	return strings.Repeat(" ", leftInset) + text
+}
+
+// pendingSteerView 渲染运行状态行上方尚未确认插入的输入。
+//
+// 插话要等 Runtime 真正把它写进消息日志后才换成普通用户块，期间先用一条
+// 主色竖线加暗色正文停在状态行上方：比正文轻，比状态行重，不铺底色也不加
+// 文字标签，避免和刚提交的用户块混在一起。
+func (m *model) pendingSteerView() string {
+	if len(m.pendingSteers) == 0 {
+		return ""
+	}
+	leftInset, rightInset := composerContentInsets(m.width)
+	width := max(8, m.width-leftInset-rightInset)
+	limit := min(len(m.pendingSteers), maxPendingSteerLines)
+	lines := make([]string, 0, limit+1)
+	for index := 0; index < limit; index++ {
+		lines = append(lines, m.pendingSteerLine(m.pendingSteers[index], width))
+	}
+	if rest := len(m.pendingSteers) - limit; rest > 0 {
+		lines = append(lines, m.theme.pendingText.Render(fmt.Sprintf(
+			textPendingSteerMoreFormat, rest,
+		)))
+	}
+	padding := strings.Repeat(" ", leftInset)
+	return padding + strings.Join(lines, "\n"+padding)
+}
+
+// pendingSteerLine 渲染一条待插入输入。
+func (m *model) pendingSteerLine(pending pendingSteer, width int) string {
+	label := m.theme.pendingLabel
+	text := m.theme.pendingText
+	suffix := ""
+	if pending.failed {
+		label = m.theme.pendingFailedLabel
+		text = m.theme.pendingFailedText
+		suffix = "  " + textPendingSteerFailed
+	}
+	prefix := "[" + textPendingSteerLabel + "] "
+	available := max(
+		4,
+		width-ansi.StringWidth(prefix)-ansi.StringWidth(suffix),
+	)
+	body := ansi.Truncate(oneLine(pending.display), available, "…")
+	return label.Render(prefix) + text.Render(body+suffix)
 }
 
 // welcomeView 渲染 transcript 顶部常驻的品牌和操作提示。

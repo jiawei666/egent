@@ -299,6 +299,14 @@ type theme struct {
 	diffAdd lipgloss.Style
 	// diffRemove 是删除行样式。
 	diffRemove lipgloss.Style
+	// pendingLabel 是待插入输入的 [steer] 标识样式。
+	pendingLabel lipgloss.Style
+	// pendingText 是待插入输入正文的样式。
+	pendingText lipgloss.Style
+	// pendingFailedLabel 是未插入输入的 [steer] 标识样式。
+	pendingFailedLabel lipgloss.Style
+	// pendingFailedText 是未插入输入正文的样式。
+	pendingFailedText lipgloss.Style
 	// diffContext 是 diff 上下文行样式；不铺底色，直接透出终端背景。
 	diffContext lipgloss.Style
 	// diffLineNumber 是 diff 行号样式。
@@ -350,6 +358,16 @@ func newTheme() theme {
 			Foreground(lipgloss.Color(colors.border)),
 		composerEdge: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.composerBorder)),
+		pendingLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.primary)).
+			Bold(true),
+		pendingText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.muted)),
+		pendingFailedLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.error)).
+			Bold(true),
+		pendingFailedText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.error)),
 		diffAdd: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.text)).
 			Background(lipgloss.Color(colors.diffAddSurface)),

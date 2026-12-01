@@ -123,3 +123,156 @@ func TestMarkdownTablesAllRenderBorders(t *testing.T) {
 		t.Fatalf("rendered content lost paragraph between tables:\n%s", plain)
 	}
 }
+
+// TestMarkdownTableWrapsAndKeepsColumnsAligned 验证窄终端上表格按列宽折行，
+// 所有行的列分隔线仍在同一显示列，且单元格内容不被截断。
+func TestMarkdownTableWrapsAndKeepsColumnsAligned(t *testing.T) {
+	forceTrueColor(t)
+	source := strings.Join([]string{
+		"| 方案 | 何时转成正常样式 | 代价 |",
+		"| --- | --- | --- |",
+		"| A. 只等 ack | 收到 `actionDoneMessage` 成功 | 改动小，但确认是毫秒级，样式基本一闪而过 |",
+		"| B. 等真正消费 | 收到当前轮次的下一个 `step_started` | 纯 TUI 改动，最长要等一个工具批次 |",
+	}, "\n")
+
+	rendered := newMarkdownRenderer(56, newTheme()).render(source)
+	plain := ansi.Strip(rendered)
+	lines := strings.Split(plain, "\n")
+	top, bottom := -1, -1
+	for index, line := range lines {
+		if strings.HasPrefix(line, "╭") {
+			top = index
+		}
+		if strings.HasPrefix(line, "╰") {
+			bottom = index
+		}
+	}
+	if top < 0 || bottom <= top {
+		t.Fatalf("rendered table has no outer border:\n%s", plain)
+	}
+
+	table := lines[top : bottom+1]
+	width := ansi.StringWidth(table[0])
+	columns := separatorColumns(table[1])
+	for index, line := range table {
+		if got := ansi.StringWidth(line); got != width {
+			t.Fatalf("table line %d width = %d, want %d: %q", index, got, width, line)
+		}
+		if index == 0 || index == len(table)-1 || strings.HasPrefix(line, "├") {
+			continue
+		}
+		if got := separatorColumns(line); !equalInts(got, columns) {
+			t.Fatalf(
+				"table line %d separators = %v, want %v: %q",
+				index, got, columns, line,
+			)
+		}
+	}
+
+	joined := strings.Join(table, "")
+	for _, fragment := range []string{"方案", "何时转成正常样式", "代价", "工具批次", "一闪而过"} {
+		if !strings.Contains(joined, fragment) {
+			t.Fatalf("wrapped table lost %q:\n%s", fragment, plain)
+		}
+	}
+}
+
+// TestMarkdownTableCellLinesKeepsContent 验证折行不丢字、不超宽。
+func TestMarkdownTableCellLinesKeepsContent(t *testing.T) {
+	tests := []struct {
+		// name 是子测试名称。
+		name string
+		// value 是单元格内容。
+		value string
+		// width 是列宽。
+		width int
+	}{
+		{"long token", "actionDoneMessage 成功", 17},
+		{"chinese sentence", "改动小但确认是毫秒级样式基本一闪而过", 12},
+		{"mixed", "纯 TUI 改动，最长要等一个工具批次", 9},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lines := markdownTableCellLines(test.value, test.width)
+			if len(lines) < 2 {
+				t.Fatalf("lines = %#v, want the content wrapped", lines)
+			}
+			for index, line := range lines {
+				if width := ansi.StringWidth(line); width > test.width {
+					t.Fatalf("line %d width = %d, want at most %d: %q",
+						index, width, test.width, line)
+				}
+			}
+			joined := strings.NewReplacer(" ", "").Replace(strings.Join(lines, ""))
+			want := strings.NewReplacer(" ", "").Replace(test.value)
+			if joined != want {
+				t.Fatalf("wrapped content = %q, want %q", joined, want)
+			}
+		})
+	}
+}
+
+// TestMarkdownTableKeepsSingleLineWhenWide 验证宽度足够时表格仍按单行渲染。
+func TestMarkdownTableKeepsSingleLineWhenWide(t *testing.T) {
+	forceTrueColor(t)
+	source := strings.Join([]string{
+		"| 名称 | 说明 |",
+		"| --- | --- |",
+		"| A | first |",
+	}, "\n")
+
+	plain := ansi.Strip(newMarkdownRenderer(120, newTheme()).render(source))
+	rows := 0
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.HasPrefix(line, "│") {
+			rows++
+		}
+	}
+	if rows != 2 {
+		t.Fatalf("table rows = %d, want header plus one body row:\n%s", rows, plain)
+	}
+}
+
+// TestMarkdownTableInsideCodeFenceIsUntouched 验证代码块里的表格写法不被重排。
+func TestMarkdownTableInsideCodeFenceIsUntouched(t *testing.T) {
+	forceTrueColor(t)
+	source := strings.Join([]string{
+		"```",
+		"| a | b |",
+		"| --- | --- |",
+		"| 1 | 2 |",
+		"```",
+	}, "\n")
+
+	plain := ansi.Strip(newMarkdownRenderer(30, newTheme()).render(source))
+	if strings.Contains(plain, "╭") {
+		t.Fatalf("fenced code block was rendered as a table:\n%s", plain)
+	}
+}
+
+// separatorColumns 返回一行中列分隔符的显示列位置。
+func separatorColumns(line string) []int {
+	positions := make([]int, 0, 4)
+	column := 0
+	for _, current := range line {
+		switch current {
+		case '│', '┬', '┼', '┴':
+			positions = append(positions, column)
+		}
+		column += ansi.StringWidth(string(current))
+	}
+	return positions
+}
+
+// equalInts 报告两个整数切片是否相等。
+func equalInts(left []int, right []int) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}

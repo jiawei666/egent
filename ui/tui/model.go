@@ -132,6 +132,8 @@ type model struct {
 
 	// helpVisible 表示是否显示快捷键帮助。
 	helpVisible bool
+	// pendingSteers 是已发送但尚未确认插入当前轮次的输入。
+	pendingSteers []pendingSteer
 	// queuedCount 是已排队但尚未开始的用户输入数量。
 	queuedCount int
 	// sessionClosed 表示会话事件订阅已经关闭。
@@ -255,11 +257,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if message.generation != m.eventGeneration {
 			return m, nil
 		}
+		commands := make([]tea.Cmd, 0, len(message.events)+1)
 		for _, event := range message.events {
-			m.handleSessionEvent(event)
+			if command := m.handleSessionEvent(event); command != nil {
+				commands = append(commands, command)
+			}
 		}
 		m.relayout()
-		return m, waitForSessionEvents(m.events, m.eventGeneration)
+		commands = append(commands, waitForSessionEvents(m.events, m.eventGeneration))
+		return m, tea.Batch(commands...)
 
 	case sessionClosedMessage:
 		if message.generation != m.eventGeneration {
@@ -293,9 +299,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case actionDoneMessage:
-		m.handleActionDone(message)
+		command := m.handleActionDone(message)
 		m.relayout()
-		return m, nil
+		return m, command
 
 	case imagePastedMessage:
 		m.handleImagePasted(message)
@@ -481,8 +487,8 @@ func (m *model) submit() tea.Cmd {
 	m.composer.Reset()
 	m.pendingImages = nil
 	if m.running {
-		// 插话内容直接作为普通用户输入展示，不额外标注来源。
-		m.addUserBlock(display, "")
+		// 插话先停在输入框上方，等注入事件确认后才落成普通用户块。
+		m.addPendingSteer(display, text, images)
 		m.scrollTranscriptToBottom()
 		return m.interjectCommand(
 			text,
@@ -631,11 +637,11 @@ func (m *model) cancelTurnCommand() tea.Cmd {
 }
 
 // handleSessionEvent 将 Runtime 轮次事件应用到 transcript。
-func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
+func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 	if sessionEvent.SessionID != "" &&
 		m.sessionID != "" &&
 		sessionEvent.SessionID != m.sessionID {
-		return
+		return nil
 	}
 	event := sessionEvent.Event
 	turnID := sessionEvent.Info.TurnID
@@ -659,6 +665,11 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			m.startedAt = time.Now()
 		}
 		m.activateQueuedBlocks()
+		// 上一轮遗留的插话会被 Runtime 升级进这一轮，此时才算真正送达。
+		m.commitPendingSteersExcept(turnID)
+
+	case domain.EventInputInjected:
+		m.commitPendingSteer(turnID)
 
 	case domain.EventStepStarted:
 		if !m.running {
@@ -669,7 +680,7 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 
 	case domain.EventModelDelta:
 		if event.Delta == nil {
-			return
+			return nil
 		}
 		m.modelRetry = nil
 		if event.Delta.ReasoningSummary != "" {
@@ -690,7 +701,7 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 
 	case domain.EventModelRetry:
 		if event.Retry == nil {
-			return
+			return nil
 		}
 		retry := *event.Retry
 		m.modelRetry = &retry
@@ -703,13 +714,13 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			}
 		}
 		if event.Message == nil {
-			return
+			return nil
 		}
 		m.completeAssistantMessage(turnID, *event.Message, false)
 
 	case domain.EventToolStarted:
 		if event.ToolCall == nil {
-			return
+			return nil
 		}
 		call := *event.ToolCall
 		toolBlock := m.ensureToolBlock(turnID, call)
@@ -722,7 +733,7 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 
 	case domain.EventToolCompleted:
 		if event.ToolCall == nil || event.ToolResult == nil {
-			return
+			return nil
 		}
 		call := *event.ToolCall
 		result := *event.ToolResult
@@ -769,6 +780,8 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 	case domain.EventTurnFailed:
 		m.finishTurn(turnID, event.OccurredAt, false)
 		m.abandonQueuedBlocks("not sent")
+		// 轮次失败时收件箱里的插话会被丢弃，用它们重新开一轮。
+		resubmit := m.resubmitPendingSteers()
 		if event.Err != nil {
 			m.addError(event.Err, "error:turn:"+turnID, turnID)
 		} else {
@@ -778,7 +791,9 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 				turnID,
 			)
 		}
+		return resubmit
 	}
+	return nil
 }
 
 // contextUsageTokens 返回一次模型调用用于展示上下文占用的 token 数。
@@ -1001,7 +1016,9 @@ func (m *model) handleTurnStarted(message turnStartedMessage) {
 }
 
 // handleActionDone 处理注入、排队或取消动作的结果。
-func (m *model) handleActionDone(message actionDoneMessage) {
+//
+// 返回非空命令表示动作结束后需要顺带启动的新轮次。
+func (m *model) handleActionDone(message actionDoneMessage) tea.Cmd {
 	if message.err != nil {
 		slog.Error(
 			"tui turn action failed",
@@ -1014,12 +1031,15 @@ func (m *model) handleActionDone(message actionDoneMessage) {
 			m.queuedCount--
 			m.markLastQueuedBlock("queue failed")
 		}
+		if message.kind == actionInterject {
+			m.failPendingSteers(message.turnID)
+		}
 		m.addError(message.err, fmt.Sprintf(
 			"error:action:%s:%d",
 			message.turnID,
 			time.Now().UnixNano(),
 		), message.turnID)
-		return
+		return nil
 	}
 	if message.kind == actionCancel {
 		m.running = false
@@ -1028,7 +1048,102 @@ func (m *model) handleActionDone(message actionDoneMessage) {
 		m.resetReasoning()
 		m.abandonQueuedBlocks("not sent")
 		m.addNotice(textInterrupted, "notice:cancel:"+message.turnID)
+		// 取消后收件箱里的插话会被丢弃，直接顺着开一个新轮次。
+		return m.resubmitPendingSteers()
 	}
+	return nil
+}
+
+// addPendingSteer 记录一条已发送但尚未确认插入的输入。
+func (m *model) addPendingSteer(
+	display string,
+	text string,
+	images []domain.ImagePart,
+) {
+	m.pendingSteers = append(m.pendingSteers, pendingSteer{
+		display: display,
+		text:    text,
+		images:  append([]domain.ImagePart(nil), images...),
+		turnID:  m.activeTurnID,
+	})
+}
+
+// commitPendingSteer 把指定轮次最早的一条待插入输入落成普通用户块。
+func (m *model) commitPendingSteer(turnID string) {
+	for index, pending := range m.pendingSteers {
+		if pending.failed {
+			continue
+		}
+		// 标识缺失时按先入先出认领，避免启动瞬间的插话永远停在待插入。
+		if turnID != "" && pending.turnID != "" && pending.turnID != turnID {
+			continue
+		}
+		m.pendingSteers = append(
+			m.pendingSteers[:index], m.pendingSteers[index+1:]...,
+		)
+		m.addUserBlock(pending.display, "")
+		m.scrollTranscriptToBottom()
+		return
+	}
+}
+
+// commitPendingSteersExcept 在轮次开始时提交属于更早轮次的待插入输入。
+func (m *model) commitPendingSteersExcept(turnID string) {
+	remaining := make([]pendingSteer, 0, len(m.pendingSteers))
+	committed := false
+	for _, pending := range m.pendingSteers {
+		if pending.failed || pending.turnID == turnID {
+			remaining = append(remaining, pending)
+			continue
+		}
+		m.addUserBlock(pending.display, "")
+		committed = true
+	}
+	m.pendingSteers = remaining
+	if committed {
+		m.scrollTranscriptToBottom()
+	}
+}
+
+// failPendingSteers 把指定轮次的待插入输入标记为未插入。
+func (m *model) failPendingSteers(turnID string) {
+	for index := range m.pendingSteers {
+		if turnID == "" || m.pendingSteers[index].turnID == turnID {
+			m.pendingSteers[index].failed = true
+		}
+	}
+}
+
+// resubmitPendingSteers 在没有运行中轮次时用未插入的输入开启新轮次。
+func (m *model) resubmitPendingSteers() tea.Cmd {
+	if len(m.pendingSteers) == 0 || m.running || m.starting {
+		return nil
+	}
+	texts := make([]string, 0, len(m.pendingSteers))
+	images := make([]domain.ImagePart, 0, len(m.pendingSteers))
+	for _, pending := range m.pendingSteers {
+		if pending.text != "" {
+			texts = append(texts, pending.text)
+		}
+		images = append(images, pending.images...)
+	}
+	if len(texts) == 0 && len(images) == 0 {
+		m.pendingSteers = nil
+		return nil
+	}
+
+	text := strings.Join(texts, "\n\n")
+	m.running = true
+	m.starting = true
+	m.startedAt = time.Now()
+	m.resetReasoning()
+	if !m.sessionReady {
+		return m.startSessionTurnCommand(text, images)
+	}
+	return tea.Batch(
+		m.startTurnCommand(text, images),
+		m.spinner.Tick,
+	)
 }
 
 // handleImagePasted 应用剪贴板图片处理结果。

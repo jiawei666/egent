@@ -1,19 +1,19 @@
-  Summarize how the middleware chain wraps a
-   step.
 
-
-  ▌ Plan
-
-  • read  agent/react.go
-  • run  go test ./agent
-
-  中间件按注册顺序由外向内包装，每次步骤调用
+  ╭─────────────────┬────────────────────╮
+  │ 层              │ 作用               │
+  ├─────────────────┼────────────────────┤
+  │ Step            │ 包住模型与工具调用 │
+  ├─────────────────┼────────────────────┤
+  │ Model           │ 统一重试与重试事件 │
+  ╰─────────────────┴────────────────────╯
 
   • Context compacted
 
 
   Show the diff for the retry path.
 
+
+   [steer] Run the retry tests again onc…
 
    Worked for 5s • 23:31
  ╭────────────────────────────────────────╮

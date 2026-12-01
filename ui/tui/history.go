@@ -10,6 +10,7 @@ import (
 // restoreHistory 根据持久化消息重建当前会话的 transcript。
 func (m *model) restoreHistory(messages []domain.Message) {
 	m.blocks = nil
+	m.pendingSteers = nil
 	m.blockIndex = make(map[string]*block)
 	m.nextBlockID = 0
 	m.lastTurnID = ""

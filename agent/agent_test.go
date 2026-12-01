@@ -1366,3 +1366,100 @@ func newTestContextManager(t *testing.T) *contextmgr.Manager {
 	}
 	return manager
 }
+
+// TestReActAgentEmitsInputInjectedEvent 验证收件箱输入被消费后先发布注入事件，
+// 并把消息写进模型可见的请求。
+func TestReActAgentEmitsInputInjectedEvent(t *testing.T) {
+	t.Parallel()
+
+	var requestTexts []string
+	model := &fakeLLM{
+		stream: func(
+			_ context.Context,
+			request domain.LLMRequest,
+			_ domain.LLMStreamHandler,
+		) (domain.LLMResponse, error) {
+			requestTexts = append(requestTexts, joinMessageTexts(request.Messages))
+			return domain.LLMResponse{
+				Message: domain.Message{
+					ID:   "assistant-injected",
+					Role: domain.RoleAssistant,
+					Parts: []domain.ContentPart{
+						domain.TextPart{Text: "done"},
+					},
+				},
+				StopReason: domain.LLMStopReasonEndTurn,
+			}, nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+		Streaming:      true,
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	inbox := domain.NewMessageInbox()
+	inbox.Push(domain.InboxNextStep, userMessage("interjected instruction"))
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-inject",
+		Messages: []domain.Message{userMessage("start")},
+		Inbox:    inbox,
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+
+	injected := -1
+	stepStarted := -1
+	index := 0
+	for {
+		event, recvErr := stream.Recv(context.Background())
+		if recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				break
+			}
+			t.Fatalf("Recv() error = %v", recvErr)
+		}
+		switch event.Type {
+		case domain.EventInputInjected:
+			if event.Message == nil {
+				t.Fatal("injected event has no message")
+			}
+			if got := messageText(*event.Message); got != "interjected instruction" {
+				t.Fatalf("injected text = %q, want the inbox message", got)
+			}
+			if event.StepIndex != 1 {
+				t.Fatalf("injected step = %d, want 1", event.StepIndex)
+			}
+			injected = index
+		case domain.EventStepStarted:
+			if stepStarted < 0 {
+				stepStarted = index
+			}
+		}
+		index++
+	}
+	if injected < 0 {
+		t.Fatal("turn did not publish an input injected event")
+	}
+	if stepStarted < 0 || injected > stepStarted {
+		t.Fatalf("injected event index = %d, want before step started %d",
+			injected, stepStarted)
+	}
+	if len(requestTexts) == 0 || !strings.Contains(requestTexts[0], "interjected instruction") {
+		t.Fatalf("model request = %#v, want the injected message", requestTexts)
+	}
+}
+
+// joinMessageTexts 把消息切片中的文本拼接成一行，用于断言请求内容。
+func joinMessageTexts(messages []domain.Message) string {
+	var builder strings.Builder
+	for _, message := range messages {
+		builder.WriteString(messageText(message))
+		builder.WriteString("\n")
+	}
+	return builder.String()
+}

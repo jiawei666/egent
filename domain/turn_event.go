@@ -10,6 +10,8 @@ const (
 	EventTurnStarted TurnEventType = "turn_started"
 	// EventStepStarted 表示一个模型步骤开始。
 	EventStepStarted TurnEventType = "step_started"
+	// EventInputInjected 表示投递到收件箱的输入已被 Agent 消费并写入消息日志。
+	EventInputInjected TurnEventType = "input_injected"
 	// EventModelDelta 表示模型产生了一段流式增量。
 	EventModelDelta TurnEventType = "model_delta"
 	// EventModelRetry 表示模型请求失败后即将重试。

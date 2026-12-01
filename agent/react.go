@@ -203,6 +203,14 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					return StepResult{}, callErr
 				}
 				messages = append(messages, persisted...)
+				for index := range persisted {
+					injected := persisted[index]
+					writer.emit(domain.TurnEvent{
+						Type:      domain.EventInputInjected,
+						StepIndex: step,
+						Message:   &injected,
+					})
+				}
 			}
 
 			writer.emit(domain.TurnEvent{
