@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -36,7 +37,10 @@ func NewAnthropic() (*Anthropic, error) {
 		return nil, fmt.Errorf("anthropic: API key is required")
 	}
 
-	options := []option.RequestOption{option.WithAPIKey(apiKey)}
+	options := []option.RequestOption{
+		option.WithAPIKey(apiKey),
+		option.WithMaxRetries(0),
+	}
 	if baseURL := strings.TrimSpace(config.Default.LLM.BaseURL); baseURL != "" {
 		options = append(options, option.WithBaseURL(strings.TrimRight(baseURL, "/")))
 	}
@@ -56,7 +60,12 @@ func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest
 	}
 	response, err := client.client.Messages.New(ctx, params)
 	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: generate response: %w", err)
+		requestErr := fmt.Errorf("anthropic: generate response: %w", err)
+		return domain.LLMResponse{}, classifyLLMRequestError(
+			ctx,
+			requestErr,
+			anthropicStatusCode(err),
+		)
 	}
 	return anthropicDomainResponse(response, client.location)
 }
@@ -108,14 +117,28 @@ func (client *Anthropic) Stream(
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("anthropic: stream response: %w", err)
-	}
-	if !completed {
-		return domain.LLMResponse{}, fmt.Errorf(
-			"anthropic: stream ended before message_stop",
+		requestErr := fmt.Errorf("anthropic: stream response: %w", err)
+		return domain.LLMResponse{}, classifyLLMRequestError(
+			ctx,
+			requestErr,
+			anthropicStatusCode(err),
 		)
 	}
+	if !completed {
+		return domain.LLMResponse{}, markRetryableLLMError(fmt.Errorf(
+			"anthropic: stream ended before message_stop",
+		))
+	}
 	return anthropicDomainResponse(&message, client.location)
+}
+
+// anthropicStatusCode 提取 Anthropic SDK 错误中的 HTTP 状态码。
+func anthropicStatusCode(err error) int {
+	var apiError *anthropic.Error
+	if errors.As(err, &apiError) {
+		return apiError.StatusCode
+	}
+	return 0
 }
 
 // params 把领域请求转换为 Anthropic Messages 参数。

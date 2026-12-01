@@ -12,6 +12,8 @@ const (
 	EventStepStarted TurnEventType = "step_started"
 	// EventModelDelta 表示模型产生了一段流式增量。
 	EventModelDelta TurnEventType = "model_delta"
+	// EventModelRetry 表示模型请求失败后即将重试。
+	EventModelRetry TurnEventType = "model_retry"
 	// EventModelCompleted 表示模型完成一次响应。
 	EventModelCompleted TurnEventType = "model_completed"
 	// EventToolStarted 表示工具开始执行。
@@ -47,6 +49,8 @@ type TurnEvent struct {
 
 	// Delta 是模型流式增量事件携带的数据。
 	Delta *LLMDelta
+	// Retry 是模型重试事件携带的数据。
+	Retry *ModelRetry
 	// Message 是消息相关事件携带的数据。
 	Message *Message
 	// ToolCall 是工具开始事件携带的调用信息。
@@ -60,5 +64,17 @@ type TurnEvent struct {
 	// Result 是轮次成功完成时携带的终态结果。
 	Result *TurnResult
 	// Err 是失败事件携带的错误。
+	Err error
+}
+
+// ModelRetry 描述一次即将执行的模型请求重试。
+type ModelRetry struct {
+	// Attempt 是即将尝试的序号，首次失败后的重试从 2 开始。
+	Attempt int
+	// MaxAttempts 是单次模型请求允许的最大尝试次数。
+	MaxAttempts int
+	// Delay 是本次重试前的等待时间。
+	Delay time.Duration
+	// Err 是上一次尝试返回的错误。
 	Err error
 }

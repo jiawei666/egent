@@ -281,6 +281,19 @@ func (m *Manager) drainTurn(handle *TurnHandle) {
 				"step", event.StepIndex,
 				"error", event.Err,
 			)
+		case domain.EventModelRetry:
+			if event.Retry != nil {
+				slog.Warn(
+					"model request retry",
+					"session_id", handle.info.SessionID,
+					"turn_id", handle.info.TurnID,
+					"step", event.StepIndex,
+					"attempt", event.Retry.Attempt,
+					"max_attempts", event.Retry.MaxAttempts,
+					"delay", event.Retry.Delay,
+					"error", event.Retry.Err,
+				)
+			}
 		case domain.EventStepFailed:
 			slog.Error(
 				"step failed",

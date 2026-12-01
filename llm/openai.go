@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -37,7 +38,10 @@ func NewOpenAI() (*OpenAI, error) {
 		return nil, fmt.Errorf("openai: API key is required")
 	}
 
-	options := []option.RequestOption{option.WithAPIKey(apiKey)}
+	options := []option.RequestOption{
+		option.WithAPIKey(apiKey),
+		option.WithMaxRetries(0),
+	}
 	if baseURL := strings.TrimSpace(config.Default.LLM.BaseURL); baseURL != "" {
 		options = append(options, option.WithBaseURL(strings.TrimRight(baseURL, "/")))
 	}
@@ -59,7 +63,12 @@ func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (
 
 	response, err := client.client.Responses.New(ctx, params)
 	if err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("openai: generate response: %w", err)
+		requestErr := fmt.Errorf("openai: generate response: %w", err)
+		return domain.LLMResponse{}, classifyLLMRequestError(
+			ctx,
+			requestErr,
+			openAIStatusCode(err),
+		)
 	}
 	return openAIDomainResponse(response, client.location)
 }
@@ -110,22 +119,33 @@ func (client *OpenAI) Stream(
 			if err := openAIResponseError(value.Response); err != nil {
 				return domain.LLMResponse{}, err
 			}
-			return domain.LLMResponse{}, fmt.Errorf("openai: response failed")
+			return domain.LLMResponse{}, markRetryableLLMError(
+				fmt.Errorf("openai: response failed"),
+			)
 		case responses.ResponseErrorEvent:
-			return domain.LLMResponse{}, fmt.Errorf(
+			streamErr := fmt.Errorf(
 				"openai: stream error %s: %s",
 				value.Code,
 				value.Message,
 			)
+			if isRetryableOpenAIErrorCode(value.Code) {
+				streamErr = markRetryableLLMError(streamErr)
+			}
+			return domain.LLMResponse{}, streamErr
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return domain.LLMResponse{}, fmt.Errorf("openai: stream response: %w", err)
+		requestErr := fmt.Errorf("openai: stream response: %w", err)
+		return domain.LLMResponse{}, classifyLLMRequestError(
+			ctx,
+			requestErr,
+			openAIStatusCode(err),
+		)
 	}
 	if final == nil {
-		return domain.LLMResponse{}, fmt.Errorf(
+		return domain.LLMResponse{}, markRetryableLLMError(fmt.Errorf(
 			"openai: stream ended before response.completed",
-		)
+		))
 	}
 	if err := openAIResponseError(*final); err != nil {
 		return domain.LLMResponse{}, err
@@ -208,11 +228,36 @@ func openAIResponseError(response responses.Response) error {
 	if !response.JSON.Error.Valid() {
 		return nil
 	}
-	return fmt.Errorf(
+	responseErr := fmt.Errorf(
 		"openai: %s: %s",
 		response.Error.Code,
 		response.Error.Message,
 	)
+	if isRetryableOpenAIErrorCode(string(response.Error.Code)) {
+		return markRetryableLLMError(responseErr)
+	}
+	return responseErr
+}
+
+// isRetryableOpenAIErrorCode 报告 Responses 错误码是否属于临时故障。
+func isRetryableOpenAIErrorCode(code string) bool {
+	switch code {
+	case string(responses.ResponseErrorCodeServerError),
+		string(responses.ResponseErrorCodeRateLimitExceeded),
+		string(responses.ResponseErrorCodeVectorStoreTimeout):
+		return true
+	default:
+		return false
+	}
+}
+
+// openAIStatusCode 提取 OpenAI SDK 错误中的 HTTP 状态码。
+func openAIStatusCode(err error) int {
+	var apiError *openai.Error
+	if errors.As(err, &apiError) {
+		return apiError.StatusCode
+	}
+	return 0
 }
 
 // openAIDomainResponse 把 OpenAI 完整响应转换为领域响应。

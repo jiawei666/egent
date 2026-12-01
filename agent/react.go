@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/jiawei666/egent/contextmgr"
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
 const (
@@ -17,6 +19,10 @@ const (
 	defaultMaxSteps = 20
 	// defaultMaxParallelToolCalls 是一组并发安全工具调用的默认并发上限。
 	defaultMaxParallelToolCalls = 10
+	// defaultModelMaxAttempts 是单次模型请求允许的最大尝试次数。
+	defaultModelMaxAttempts = 3
+	// defaultModelRetryDelay 是首次重试前的等待时间，后续按指数增长。
+	defaultModelRetryDelay = 100 * time.Millisecond
 )
 
 // executedToolCall 关联一次工具调用及其执行结果。
@@ -291,7 +297,20 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				}
 				return context.Canceled
 			})
-			response, err := modelCall(ctx, prepared.Request, deltas.add)
+			response, err := callModelWithRetry(
+				ctx,
+				modelCall,
+				prepared.Request,
+				deltas.add,
+				func(retry domain.ModelRetry) {
+					retryCopy := retry
+					writer.emit(domain.TurnEvent{
+						Type:      domain.EventModelRetry,
+						StepIndex: step,
+						Retry:     &retryCopy,
+					})
+				},
+			)
 			if flushErr := deltas.flush(); err == nil && flushErr != nil {
 				err = flushErr
 			}
@@ -567,6 +586,81 @@ func (a *ReActAgent) modelCall(writer *eventWriter) ModelFunc {
 			return a.config.Model.Stream(ctx, request, onDelta)
 		}
 		return a.config.Model.Generate(ctx, request)
+	}
+}
+
+// callModelWithRetry 在模型调用外层执行有限重试。
+//
+// 仅重试提供商标记为临时的错误；一旦流式响应已经产生增量，就不再重试，
+// 避免把相同内容重复输出给用户。最多执行三次总尝试。
+func callModelWithRetry(
+	ctx context.Context,
+	call ModelFunc,
+	request domain.LLMRequest,
+	onDelta domain.LLMStreamHandler,
+	onRetry func(domain.ModelRetry),
+) (domain.LLMResponse, error) {
+	if onDelta == nil {
+		onDelta = func(domain.LLMDelta) error { return nil }
+	}
+
+	for attempt := 1; attempt <= defaultModelMaxAttempts; attempt++ {
+		emitted := false
+		response, err := call(
+			ctx,
+			request,
+			func(delta domain.LLMDelta) error {
+				if err := onDelta(delta); err != nil {
+					return err
+				}
+				if !deltaIsEmpty(delta) {
+					emitted = true
+				}
+				return nil
+			},
+		)
+		if err == nil {
+			return response, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return domain.LLMResponse{}, ctxErr
+		}
+		if attempt == defaultModelMaxAttempts ||
+			emitted ||
+			!errors.Is(err, apperrors.ErrLLMRetryable) {
+			return response, err
+		}
+		delay := modelRetryDelay(attempt)
+		if onRetry != nil {
+			onRetry(domain.ModelRetry{
+				Attempt:     attempt + 1,
+				MaxAttempts: defaultModelMaxAttempts,
+				Delay:       delay,
+				Err:         err,
+			})
+		}
+		if err := waitModelRetry(ctx, delay); err != nil {
+			return domain.LLMResponse{}, err
+		}
+	}
+	return domain.LLMResponse{}, fmt.Errorf("agent: model retry loop ended unexpectedly")
+}
+
+// modelRetryDelay 返回指定失败尝试之后的下一次重试等待时间。
+func modelRetryDelay(attempt int) time.Duration {
+	return defaultModelRetryDelay * time.Duration(1<<(attempt-1))
+}
+
+// waitModelRetry 等待指数退避，并在轮次取消时立即返回。
+func waitModelRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
