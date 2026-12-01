@@ -549,7 +549,10 @@ export EGENT_NPM_USERCONFIG="$HOME/.npmrc-egent-publish"  # 内含 registry toke
 ```
 
 发布凭证不写入全局 `~/.npmrc`；`publish-npm.sh` 会把 `--userconfig` 传给所有
-npm 命令，缺少登录时直接失败。
+npm 命令，缺少登录时直接失败。真实发布成功结束后脚本会删除本轮交叉编译的
+平台二进制（`npm/packages/*/bin/`，6 个平台共约 360MB），dry-run 保留产物
+便于检查包内容；手工发布或脚本中途失败时需自己执行
+`rm -rf npm/packages/*/bin npm/*.tgz`。
 
 ## 当前边界
 

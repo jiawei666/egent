@@ -98,9 +98,9 @@ node -p "require('./npm/package.json').optionalDependencies"
 ./scripts/publish-npm.sh --publish
 ```
 
-脚本行为：构建 → 校验登录 → 依次发布 6 个平台子包 → 发布主包；真实发布时会
-跳过 registry 上已存在的同版本，失败后可以直接重跑，不会因半途失败而卡住。
-不要用 `--force`，也不要手工覆盖已发布版本。
+脚本行为：构建 → 校验登录 → 依次发布 6 个平台子包 → 发布主包 → 删除本轮
+构建产物；真实发布时会跳过 registry 上已存在的同版本，失败后可以直接重跑，
+不会因半途失败而卡住。不要用 `--force`，也不要手工覆盖已发布版本。
 
 ## 5. 发布后验证
 
@@ -135,7 +135,32 @@ npm install -g --prefix /tmp/egent-verify @jiawei666/egent \
 “Temporary package placeholder for staged publishing”），属于正常现象，不要
 当成发布失败。
 
-## 6. Git tag 与 GitHub Release
+## 6. 清理构建产物
+
+每轮发布结束后必须把构建产物删干净：6 个平台二进制各约 60MB，共约 360MB，
+且都在 `.gitignore` 的 `/npm/packages/*/bin/` 下，留在工作区只会占磁盘。
+
+`./scripts/publish-npm.sh --publish` 全部发布成功后会自动删除
+`npm/packages/*/bin/` 和残留的 `npm/*.tgz`；dry-run 不清理，方便继续检查
+包内容。以下情况需要自己清理：手工执行 `npm publish`、脚本中途失败退出、
+只跑了 dry-run 之后决定不再发布。
+
+```sh
+rm -rf npm/packages/*/bin npm/*.tgz
+```
+
+清理后确认：
+
+```sh
+git status --short    # 不应出现 npm/packages 下的二进制
+ls npm/packages/*/     # 每个子包只剩 package.json
+du -sh npm/packages    # 应只有几十 KB
+```
+
+清理只删本地生成文件，不影响已发布内容；下次发布会重新交叉编译，所以不要在
+清理前删除 `npm/packages/*/package.json` 或改动版本号。
+
+## 7. Git tag 与 GitHub Release
 
 用户要求完整发布时执行：
 

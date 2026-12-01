@@ -42,7 +42,8 @@ if [ "$dry_run" = 1 ]; then
   args+=(--dry-run)
 else
   echo "==> check npm auth"
-  if ! npm whoami --registry "$registry" "${auth_args[@]}" >/dev/null 2>&1; then
+  # bash 3.2 在 set -u 下展开空数组会报 unbound，用 + 形式兼容。
+  if ! npm whoami --registry "$registry" ${auth_args[@]+"${auth_args[@]}"} >/dev/null 2>&1; then
     echo "npm 未登录 $registry；请设置 EGENT_NPM_USERCONFIG 指向含 token 的 .npmrc" >&2
     exit 1
   fi
@@ -61,7 +62,7 @@ publish_package() {
   fi
 
   echo "==> publish ${name}@${version}"
-  npm publish "$dir" "${args[@]}" "${auth_args[@]}"
+  npm publish "$dir" "${args[@]}" ${auth_args[@]+"${auth_args[@]}"}
 }
 
 for dir in "${root}"/npm/packages/*/; do
@@ -69,3 +70,15 @@ for dir in "${root}"/npm/packages/*/; do
 done
 
 publish_package "${root}/npm/"
+
+# 真实发布结束后删除构建产物：平台子包二进制每个约 60MB，留在本地没有用途，
+# 只会占磁盘；dry-run 保留，方便继续检查包内容。下次发布会重新构建。
+if [ "$dry_run" = 0 ]; then
+  echo "==> clean build output"
+  for bin_dir in "${root}"/npm/packages/*/bin; do
+    if [ -d "$bin_dir" ]; then
+      rm -rf "$bin_dir"
+    fi
+  done
+  find "${root}/npm" -maxdepth 1 -name '*.tgz' -delete
+fi
