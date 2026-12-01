@@ -8,9 +8,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// TestUserBlockUsesReverseSurface 验证用户输入块用反色底色块渲染，不再有
-// 箭头和上下横线，每行补齐到整块宽度。
-func TestUserBlockUsesReverseSurface(t *testing.T) {
+// TestUserBlockUsesTranslucentSurface 验证用户输入块用半透明底色渲染，
+// 内边距和文字共用同一块底色，每行补齐到整块宽度。
+func TestUserBlockUsesTranslucentSurface(t *testing.T) {
 	forceTrueColor(t)
 	current := testModel(t)
 	rendered := current.renderUserBlock(&block{
@@ -19,21 +19,35 @@ func TestUserBlockUsesReverseSurface(t *testing.T) {
 	}, 40)
 	plain := ansi.Strip(rendered)
 	lines := strings.Split(plain, "\n")
-	if len(lines) != 1 {
-		t.Fatalf("user block lines = %d, want one row:\n%s", len(lines), plain)
+	if len(lines) != 3 {
+		t.Fatalf("user block lines = %d, want padding rows inside the block:\n%s", len(lines), plain)
 	}
-	if !strings.Contains(lines[0], "first request") {
-		t.Fatalf("user block = %q, want the message text", lines[0])
+	if strings.TrimSpace(lines[0]) != "" || strings.TrimSpace(lines[2]) != "" {
+		t.Fatalf("user block = %q, want blank padding rows inside the block", plain)
 	}
-	if width := ansi.StringWidth(lines[0]); width != 40 {
-		t.Fatalf("user block width = %d, want full block width 40", width)
+	if !strings.Contains(lines[1], "first request") {
+		t.Fatalf("user block = %q, want the message text", lines[1])
+	}
+	for _, line := range lines {
+		if width := ansi.StringWidth(line); width != 40 {
+			t.Fatalf("row width = %d, want full block width 40", width)
+		}
 	}
 	if strings.Contains(plain, "─") || strings.Contains(plain, "❯") {
 		t.Fatalf("user block = %q, want no rule or arrow", plain)
 	}
-	reverse := lastSGRBefore(rendered, "first request")
-	if want := lastSGRBefore(current.theme.userBlock.Render("x"), "x"); reverse != want {
-		t.Fatalf("user block style = %q, want reverse surface %q", reverse, want)
+	style := lastSGRBefore(rendered, "first request")
+	if want := lastSGRBefore(current.theme.userBlock.Render("x"), "x"); style != want {
+		t.Fatalf("user block style = %q, want translucent surface %q", style, want)
+	}
+	if !strings.Contains(style, "48;") {
+		t.Fatalf("user block style = %q, want a surface background", style)
+	}
+	if strings.Contains(rendered, "\x1b[7m") {
+		t.Fatalf("user block = %q, want no reverse video", rendered)
+	}
+	if count := strings.Count(rendered, "48;"); count != 3 {
+		t.Fatalf("surface segments = %d, want padding and text rows", count)
 	}
 }
 
@@ -46,16 +60,16 @@ func TestUserBlockWrapsAndFillsEveryLine(t *testing.T) {
 		text: "first line\nsecond line",
 	}, 40)
 	lines := strings.Split(ansi.Strip(rendered), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("user block lines = %d, want two body rows:\n%s", len(lines), rendered)
+	if len(lines) != 4 {
+		t.Fatalf("user block lines = %d, want blank rows plus two body rows:\n%s", len(lines), rendered)
 	}
-	for index, line := range lines {
-		if width := ansi.StringWidth(line); width != 40 {
+	for _, index := range []int{1, 2} {
+		if width := ansi.StringWidth(lines[index]); width != 40 {
 			t.Fatalf("row %d width = %d, want full block width", index, width)
 		}
 	}
-	if !strings.Contains(lines[0], "first line") ||
-		!strings.Contains(lines[1], "second line") {
+	if !strings.Contains(lines[1], "first line") ||
+		!strings.Contains(lines[2], "second line") {
 		t.Fatalf("user block rows = %q, want both lines", lines)
 	}
 }
@@ -148,5 +162,29 @@ func TestUserBlockDropsArrowOnNarrowTerminal(t *testing.T) {
 		if strings.Contains(line, userArrow) {
 			t.Fatalf("user block line = %q, want no arrow at narrow width", line)
 		}
+	}
+}
+
+// TestTranscriptUserBlockFillsTerminalWidth 验证 transcript 中的用户底色块
+// 铺满终端宽度，左右都贴住边界。
+func TestTranscriptUserBlockFillsTerminalWidth(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.addUserBlock("fill the width", "")
+	current.relayout()
+
+	transcript := current.transcriptView()
+	found := 0
+	for _, line := range strings.Split(transcript, "\n") {
+		if !strings.Contains(line, "48;") {
+			continue
+		}
+		found++
+		if width := ansi.StringWidth(line); width != current.width {
+			t.Fatalf("user block width = %d, want terminal width %d", width, current.width)
+		}
+	}
+	if found == 0 {
+		t.Fatal("user block not found in transcript")
 	}
 }

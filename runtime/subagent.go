@@ -114,30 +114,38 @@ func (t *SubagentTool) Execute(
 }
 
 // StartSubagent 创建子会话并启动子 Agent 轮次，同时建立结果回传监听。
+//
+// caller 是发起工具调用的轮次上下文：caller.TurnID 就是当前正在执行的
+// 父轮次，所以用它查找父轮次句柄；caller.ParentTurnID 指的是父轮次
+// 自己的上层轮次，这里不能使用。
 func (m *Manager) StartSubagent(
 	ctx context.Context,
-	parent domain.ToolExecutionContext,
+	caller domain.ToolExecutionContext,
 	config SubagentToolConfig,
 	prompt string,
 ) (*TurnHandle, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(parent.TurnID) == "" {
+	if strings.TrimSpace(caller.TurnID) == "" {
 		return nil, fmt.Errorf("runtime: subagent caller turn is required")
 	}
 	m.mu.RLock()
-	parentHandle, exists := m.turnHandles[parent.TurnID]
+	callerHandle, exists := m.turnHandles[caller.TurnID]
 	m.mu.RUnlock()
 	if !exists {
-		return nil, fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, parent.TurnID)
+		return nil, fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, caller.TurnID)
 	}
-	parentInfo := parentHandle.Info()
+	callerInfo := callerHandle.Info()
 
 	childSessionID := newSessionID()
 	if _, err := m.CreateSession(
 		context.WithoutCancel(ctx),
-		CreateSessionRequest{ID: childSessionID},
+		CreateSessionRequest{
+			ID:              childSessionID,
+			Title:           subagentSessionTitle(prompt),
+			ParentSessionID: callerInfo.SessionID,
+		},
 	); err != nil {
 		return nil, err
 	}
@@ -147,7 +155,7 @@ func (m *Manager) StartSubagent(
 		Role:      domain.RoleUser,
 		Source: domain.MessageSource{
 			Kind:         domain.MessageSourceAgent,
-			ParentTurnID: parentInfo.TurnID,
+			ParentTurnID: callerInfo.TurnID,
 		},
 		Parts:     []domain.ContentPart{domain.TextPart{Text: prompt}},
 		CreatedAt: time.Now(),
@@ -157,7 +165,7 @@ func (m *Manager) StartSubagent(
 		StartTurnRequest{
 			SessionID:    childSessionID,
 			AgentName:    config.AgentName,
-			ParentTurnID: parentInfo.TurnID,
+			ParentTurnID: callerInfo.TurnID,
 			Input: domain.TurnInput{
 				Messages: []domain.Message{message},
 			},
@@ -169,6 +177,24 @@ func (m *Manager) StartSubagent(
 
 	go m.watchSubagent(childHandle)
 	return childHandle, nil
+}
+
+// subagentSessionTitle 用子任务提示生成子会话标题。
+//
+// 标题保留 sub_ 前缀便于在会话列表里识别子代理，提示折叠为单行并按字符
+// 截断，避免一条长任务占满列表。
+func subagentSessionTitle(prompt string) string {
+	const maxRunes = 40
+	text := strings.Join(strings.Fields(prompt), " ")
+	if text == "" {
+		return "subagent"
+	}
+	title := "sub_" + text
+	runes := []rune(title)
+	if len(runes) <= maxRunes {
+		return title
+	}
+	return string(runes[:maxRunes]) + "…"
 }
 
 // watchSubagent 等待 Runtime 完成对子事件流的消费与结算，再回传子轮次结果。

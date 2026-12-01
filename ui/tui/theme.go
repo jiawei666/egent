@@ -79,6 +79,10 @@ type palette struct {
 	warning string
 	// border 是分割线和边框颜色。
 	border string
+	// userBlockForeground 是用户输入块的前景色，取终端背景的近似色。
+	userBlockForeground string
+	// userBlockBackground 是用户输入块的底色，由前景色混入少量背景得到。
+	userBlockBackground string
 	// composerBorder 是输入框卡片边框颜色。
 	composerBorder string
 	// diffAddSurface 是新增行的底色。
@@ -109,53 +113,57 @@ type palette struct {
 func currentPalette() palette {
 	if lipgloss.HasDarkBackground() {
 		return palette{
-			primary:           colorCharple,
-			secondary:         colorDolly,
-			accent:            colorBok,
-			text:              "#ECEBF0",
-			muted:             "#BFBCC8",
-			faint:             "#8D8996",
-			success:           colorJulep,
-			error:             colorSriracha,
-			warning:           colorMustard,
-			border:            "#3A3943",
-			composerBorder:    "#4A4658",
-			diffAddSurface:    "#3A6F59",
-			diffRemoveSurface: "#7A3F4B",
-			selectionSurface:  "#2C2549",
-			codeSurface:       draculaBackground,
-			markdownHeading1:  draculaPink,
-			markdownHeading2:  draculaPurple,
-			markdownHeading3:  draculaCyan,
-			markdownStrong:    draculaOrange,
-			markdownCode:      draculaGreen,
-			markdownLink:      draculaCyan,
-			markdownQuote:     draculaYellow,
+			primary:             colorCharple,
+			secondary:           colorDolly,
+			accent:              colorBok,
+			text:                "#ECEBF0",
+			muted:               "#BFBCC8",
+			faint:               "#8D8996",
+			success:             colorJulep,
+			error:               colorSriracha,
+			warning:             colorMustard,
+			border:              "#3A3943",
+			userBlockForeground: "#282A36",
+			userBlockBackground: "#D5D4DA",
+			composerBorder:      "#4A4658",
+			diffAddSurface:      "#3A6F59",
+			diffRemoveSurface:   "#7A3F4B",
+			selectionSurface:    "#2C2549",
+			codeSurface:         draculaBackground,
+			markdownHeading1:    draculaPink,
+			markdownHeading2:    draculaPurple,
+			markdownHeading3:    draculaCyan,
+			markdownStrong:      draculaOrange,
+			markdownCode:        draculaGreen,
+			markdownLink:        draculaCyan,
+			markdownQuote:       draculaYellow,
 		}
 	}
 	return palette{
-		primary:           "#5438E8",
-		secondary:         "#C026C4",
-		accent:            "#007A69",
-		text:              "#24232B",
-		muted:             "#676471",
-		faint:             "#8B8794",
-		success:           "#007A4D",
-		error:             "#B52342",
-		warning:           "#8A6500",
-		border:            "#D5D2DC",
-		composerBorder:    "#D6D1DF",
-		diffAddSurface:    "#CDEEDB",
-		diffRemoveSurface: "#F7D1D7",
-		selectionSurface:  "#EFEBFF",
-		codeSurface:       alucardBackground,
-		markdownHeading1:  alucardPink,
-		markdownHeading2:  alucardPurple,
-		markdownHeading3:  alucardCyan,
-		markdownStrong:    alucardOrange,
-		markdownCode:      alucardGreen,
-		markdownLink:      alucardCyan,
-		markdownQuote:     alucardYellow,
+		primary:             "#5438E8",
+		secondary:           "#C026C4",
+		accent:              "#007A69",
+		text:                "#24232B",
+		muted:               "#676471",
+		faint:               "#8B8794",
+		success:             "#007A4D",
+		error:               "#B52342",
+		warning:             "#8A6500",
+		border:              "#D5D2DC",
+		userBlockForeground: "#FFFFFF",
+		userBlockBackground: "#3E3D44",
+		composerBorder:      "#D6D1DF",
+		diffAddSurface:      "#CDEEDB",
+		diffRemoveSurface:   "#F7D1D7",
+		selectionSurface:    "#EFEBFF",
+		codeSurface:         alucardBackground,
+		markdownHeading1:    alucardPink,
+		markdownHeading2:    alucardPurple,
+		markdownHeading3:    alucardCyan,
+		markdownStrong:      alucardOrange,
+		markdownCode:        alucardGreen,
+		markdownLink:        alucardCyan,
+		markdownQuote:       alucardYellow,
 	}
 }
 
@@ -167,7 +175,7 @@ type theme struct {
 	title lipgloss.Style
 	// prompt 是用户输入提示符样式。
 	prompt lipgloss.Style
-	// userBlock 是用户输入块的反色底色样式。
+	// userBlock 是用户输入块的半透明底色样式。
 	userBlock lipgloss.Style
 	// text 是正文样式。
 	text lipgloss.Style
@@ -191,8 +199,6 @@ type theme struct {
 	border lipgloss.Style
 	// composerEdge 是输入框卡片边框样式。
 	composerEdge lipgloss.Style
-	// composerEdgeFocused 是输入框聚焦时的卡片边框样式。
-	composerEdgeFocused lipgloss.Style
 	// diffAdd 是新增行样式。
 	diffAdd lipgloss.Style
 	// diffRemove 是删除行样式。
@@ -223,7 +229,8 @@ func newTheme() theme {
 			Foreground(lipgloss.Color(colors.primary)).
 			Bold(true),
 		userBlock: lipgloss.NewStyle().
-			Reverse(true),
+			Foreground(lipgloss.Color(colors.userBlockForeground)).
+			Background(lipgloss.Color(colors.userBlockBackground)),
 		text: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.text)),
 		muted: lipgloss.NewStyle().
@@ -247,8 +254,6 @@ func newTheme() theme {
 			Foreground(lipgloss.Color(colors.border)),
 		composerEdge: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.composerBorder)),
-		composerEdgeFocused: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(colors.primary)),
 		diffAdd: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.text)).
 			Background(lipgloss.Color(colors.diffAddSurface)),

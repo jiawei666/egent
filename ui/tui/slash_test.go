@@ -625,17 +625,21 @@ func TestSlashCommandsMarkedUnavailableWhileRunning(t *testing.T) {
 
 	menu := ansi.Strip(current.slashMenuView(current.width))
 	for _, command := range current.slashCommands {
+		if command.allowRunning {
+			want := "› /" + command.name + "  " + command.description
+			if !strings.Contains(menu, want) {
+				t.Fatalf("slash menu = %q, want runnable command %q", menu, want)
+			}
+			continue
+		}
 		want := "/" + command.name + "  " + command.description +
 			" " + textSlashCommandBusySuffix
 		if !strings.Contains(menu, want) {
 			t.Fatalf("slash menu = %q, want %q", menu, want)
 		}
 	}
-	if strings.Contains(menu, "›") {
-		t.Fatalf("slash menu = %q, want no highlighted command while running", menu)
-	}
-	if !strings.Contains(menu, textSlashCommandsBusyHint) {
-		t.Fatalf("slash menu = %q, want busy hint", menu)
+	if !strings.Contains(menu, textSlashCommandsHint) {
+		t.Fatalf("slash menu = %q, want normal hint", menu)
 	}
 }
 
@@ -731,5 +735,157 @@ func TestSlashUnavailableCommandShowsOwnNotice(t *testing.T) {
 		textSlashBusy,
 	) {
 		t.Fatalf("transcript = %q, want resume busy notice", transcript)
+	}
+}
+
+// TestSlashSubagentListsChildSessions 验证 /subagent 只列出挂载在当前会话下的
+// 子代理会话。
+func TestSlashSubagentListsChildSessions(t *testing.T) {
+	client := &slashTestClient{
+		sessions: []domain.Session{
+			{ID: "session-test", Title: "current", TurnCount: 3},
+			{
+				ID:              "child-a",
+				Title:           "sub_read login",
+				TurnCount:       1,
+				ParentSessionID: "session-test",
+			},
+			{
+				ID:              "child-b",
+				Title:           "sub_other session",
+				TurnCount:       1,
+				ParentSessionID: "other-session",
+			},
+			{ID: "unrelated", Title: "old work", TurnCount: 2},
+		},
+	}
+	current := testModel(t)
+	current.client = client
+
+	current.composer.SetValue("/subagent")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("/subagent returned nil load command")
+	}
+	if current.slashMode != slashMenuSubagentsLoading {
+		t.Fatalf("slash mode = %d, want subagents loading", current.slashMode)
+	}
+
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if current.slashMode != slashMenuSubagents {
+		t.Fatalf("slash mode = %d, want subagents list", current.slashMode)
+	}
+	if len(current.sessionChoices) != 1 ||
+		current.sessionChoices[0].ID != "child-a" {
+		t.Fatalf("subagent choices = %#v, want only the current child", current.sessionChoices)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, textSlashSubagentTitle) ||
+		!strings.Contains(menu, "sub_read login") {
+		t.Fatalf("subagent menu = %q, want child session", menu)
+	}
+}
+
+// TestSlashResumeFiltersSubagentSessions 验证 /resume 不再列出子代理会话。
+func TestSlashResumeFiltersSubagentSessions(t *testing.T) {
+	client := &slashTestClient{
+		sessions: []domain.Session{
+			{
+				ID:              "child-a",
+				Title:           "sub_read login",
+				TurnCount:       1,
+				ParentSessionID: "session-test",
+			},
+			{ID: "normal", Title: "old work", TurnCount: 2},
+		},
+	}
+	current := testModel(t)
+	current.client = client
+
+	current.composer.SetValue("/resume")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("/resume returned nil load command")
+	}
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if len(current.sessionChoices) != 1 ||
+		current.sessionChoices[0].ID != "normal" {
+		t.Fatalf("resume choices = %#v, want child sessions filtered", current.sessionChoices)
+	}
+}
+
+// TestSlashSubagentResumesChildSession 验证 /subagent 列表可以选中并进入
+// 子代理会话，和 /resume 行为一致。
+func TestSlashSubagentResumesChildSession(t *testing.T) {
+	client := &slashTestClient{
+		sessions: []domain.Session{
+			{
+				ID:              "child-a",
+				Title:           "sub_read login",
+				TurnCount:       1,
+				ParentSessionID: "session-test",
+			},
+		},
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{
+				ID:    "child-a",
+				Title: "sub_read login",
+			},
+			Messages: []domain.Message{
+				{
+					ID:        "child-message",
+					Role:      domain.RoleUser,
+					Parts:     []domain.ContentPart{domain.TextPart{Text: "child question"}},
+					CreatedAt: time.Now(),
+				},
+			},
+		},
+		manager: runtime.NewManager(),
+	}
+	current := testModel(t)
+	current.client = client
+	t.Cleanup(current.close)
+
+	current.composer.SetValue("/subagent")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("/subagent returned nil load command")
+	}
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if len(current.sessionChoices) != 1 {
+		t.Fatalf("subagent choices = %#v, want one child session", current.sessionChoices)
+	}
+
+	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil || current.slashMode != slashMenuResuming {
+		t.Fatalf(
+			"subagent enter command = %v mode = %d, want resuming",
+			command,
+			current.slashMode,
+		)
+	}
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if current.sessionID != "child-a" {
+		t.Fatalf("session = %q, want child session", current.sessionID)
+	}
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want closed after resume", current.slashMode)
+	}
+	if transcript := plainTranscript(current); !strings.Contains(transcript, "child question") {
+		t.Fatalf("transcript = %q, want child history", transcript)
 	}
 }

@@ -31,6 +31,10 @@ const (
 	slashMenuSessions
 	// slashMenuResuming 表示正在恢复选中的历史会话。
 	slashMenuResuming
+	// slashMenuSubagentsLoading 表示正在加载当前会话的子代理会话。
+	slashMenuSubagentsLoading
+	// slashMenuSubagents 表示正在查看当前会话的子代理会话。
+	slashMenuSubagents
 )
 
 // slashCommand 是输入框可执行的斜杠命令。
@@ -59,6 +63,11 @@ func defaultSlashCommands() []slashCommand {
 			name:        "resume",
 			description: textSlashCommandResume,
 			busyNotice:  textSlashBusy,
+		},
+		{
+			name:         "subagent",
+			description:  textSlashCommandSubagent,
+			allowRunning: true,
 		},
 	}
 }
@@ -141,7 +150,8 @@ func (m *model) matchingSlashCommands() []slashCommand {
 func (m *model) slashMenuVisible() bool {
 	switch m.slashMode {
 	case slashMenuCommands, slashMenuSessionsLoading,
-		slashMenuSessions, slashMenuResuming:
+		slashMenuSessions, slashMenuResuming,
+		slashMenuSubagentsLoading, slashMenuSubagents:
 		return true
 	default:
 		return false
@@ -165,7 +175,7 @@ func (m *model) moveSlashSelection(delta int) bool {
 			}
 		}
 		return true
-	case slashMenuSessions:
+	case slashMenuSessions, slashMenuSubagents:
 		if len(m.sessionChoices) == 0 {
 			return true
 		}
@@ -175,7 +185,7 @@ func (m *model) moveSlashSelection(delta int) bool {
 			len(m.sessionChoices),
 		)
 		return true
-	case slashMenuSessionsLoading, slashMenuResuming:
+	case slashMenuSessionsLoading, slashMenuResuming, slashMenuSubagentsLoading:
 		return true
 	default:
 		return false
@@ -217,6 +227,12 @@ func (m *model) cancelSlashMenu() {
 		m.sessionSelection = 0
 		m.sessionError = nil
 		m.setComposerValue("/resume")
+	case slashMenuSubagents, slashMenuSubagentsLoading:
+		m.slashMode = slashMenuCommands
+		m.sessionChoices = nil
+		m.sessionSelection = 0
+		m.sessionError = nil
+		m.setComposerValue("/subagent")
 	case slashMenuCommands:
 		m.closeSlashMenu(true)
 	}
@@ -274,6 +290,14 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			m.composer.Reset()
 			m.scrollTranscriptToBottom()
 			return m.loadSessionsCommand()
+		case "subagent":
+			m.slashMode = slashMenuSubagentsLoading
+			m.sessionChoices = nil
+			m.sessionSelection = 0
+			m.sessionError = nil
+			m.composer.Reset()
+			m.scrollTranscriptToBottom()
+			return m.loadSessionsCommand()
 		default:
 			m.closeSlashMenu(true)
 		}
@@ -282,6 +306,17 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			return nil
 		}
 		session := m.sessionChoices[m.sessionSelection]
+		m.resumeOrigin = slashMenuSessions
+		m.slashMode = slashMenuResuming
+		m.sessionError = nil
+		m.scrollTranscriptToBottom()
+		return m.resumeSessionCommand(session.ID)
+	case slashMenuSubagents:
+		if len(m.sessionChoices) == 0 {
+			return nil
+		}
+		session := m.sessionChoices[m.sessionSelection]
+		m.resumeOrigin = slashMenuSubagents
 		m.slashMode = slashMenuResuming
 		m.sessionError = nil
 		m.scrollTranscriptToBottom()
@@ -367,10 +402,14 @@ func (m *model) resumeSessionCommand(sessionID string) tea.Cmd {
 
 // handleSessionsLoaded 把异步加载结果应用到恢复会话选择器。
 func (m *model) handleSessionsLoaded(message sessionsLoadedMessage) {
-	if m.slashMode != slashMenuSessionsLoading {
+	switch m.slashMode {
+	case slashMenuSessionsLoading:
+		m.slashMode = slashMenuSessions
+	case slashMenuSubagentsLoading:
+		m.slashMode = slashMenuSubagents
+	default:
 		return
 	}
-	m.slashMode = slashMenuSessions
 	m.sessionChoices = nil
 	m.sessionSelection = 0
 	m.sessionError = message.err
@@ -378,8 +417,19 @@ func (m *model) handleSessionsLoaded(message sessionsLoadedMessage) {
 		return
 	}
 	for _, session := range message.sessions {
-		if session.ID == m.sessionID || session.TurnCount == 0 {
+		if session.TurnCount == 0 {
 			continue
+		}
+		if m.slashMode == slashMenuSessions {
+			// 恢复列表排除当前会话和子 Agent 会话。
+			if session.ID == m.sessionID || session.ParentSessionID != "" {
+				continue
+			}
+		} else {
+			// 子代理列表只保留挂载在当前会话下的子会话。
+			if m.sessionID == "" || session.ParentSessionID != m.sessionID {
+				continue
+			}
 		}
 		m.sessionChoices = append(m.sessionChoices, session)
 	}
@@ -389,7 +439,10 @@ func (m *model) handleSessionsLoaded(message sessionsLoadedMessage) {
 // handleSessionResumed 切换当前会话、重绘历史并启动新订阅等待。
 func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	if message.err != nil {
-		m.slashMode = slashMenuSessions
+		m.slashMode = m.resumeOrigin
+		if m.slashMode != slashMenuSubagents {
+			m.slashMode = slashMenuSessions
+		}
 		m.sessionError = message.err
 		m.scrollTranscriptToBottom()
 		return nil
@@ -473,6 +526,10 @@ func (m *model) slashMenuView(width int) string {
 		lines = append(lines, prefix+m.theme.muted.Render(
 			ansi.Truncate(textSlashSessionsLoading, menuWidth, "…"),
 		))
+	case slashMenuSubagentsLoading:
+		lines = append(lines, prefix+m.theme.muted.Render(
+			ansi.Truncate(textSlashSubagentsLoading, menuWidth, "…"),
+		))
 	case slashMenuResuming:
 		lines = append(lines, prefix+m.theme.muted.Render(
 			ansi.Truncate(textSlashSessionResuming, menuWidth, "…"),
@@ -515,6 +572,45 @@ func (m *model) slashMenuView(width int) string {
 		}
 		lines = append(lines, prefix+m.theme.faint.Render(
 			ansi.Truncate(textSlashSessionsHint, menuWidth, "…"),
+		))
+	case slashMenuSubagents:
+		lines = append(lines, prefix+m.theme.tool.Render(
+			ansi.Truncate(textSlashSubagentTitle, menuWidth, "…"),
+		))
+		if m.sessionError != nil {
+			lines = append(lines, prefix+m.theme.error.Render(
+				ansi.Truncate(m.sessionError.Error(), menuWidth, "…"),
+			))
+		}
+		if len(m.sessionChoices) == 0 && m.sessionError == nil {
+			lines = append(lines, prefix+m.theme.faint.Render(
+				ansi.Truncate(textSlashNoSubagents, menuWidth, "…"),
+			))
+		}
+		if len(m.sessionChoices) > 0 {
+			start, end := sessionChoiceWindow(
+				m.sessionSelection,
+				len(m.sessionChoices),
+			)
+			for index := start; index < end; index++ {
+				session := m.sessionChoices[index]
+				line := "  " + sessionChoiceTitle(session) + "  " +
+					sessionChoiceMeta(session)
+				if index == m.sessionSelection {
+					line = "› " + sessionChoiceTitle(session) + "  " +
+						sessionChoiceMeta(session)
+					lines = append(
+						lines,
+						m.slashSelectedLine(prefix, line, menuWidth),
+					)
+					continue
+				}
+				line = ansi.Truncate(line, menuWidth, "…")
+				lines = append(lines, prefix+m.theme.muted.Render(line))
+			}
+		}
+		lines = append(lines, prefix+m.theme.faint.Render(
+			ansi.Truncate(textSlashSubagentsHint, menuWidth, "…"),
 		))
 	}
 	return strings.Join(lines, "\n")

@@ -1615,38 +1615,6 @@ func TestWelcomeAndComposerStayEnglish(t *testing.T) {
 	}
 }
 
-// TestComposerEdgeFollowsFocus 验证输入框聚焦时使用主色边框，失焦时回到淡色。
-func TestComposerEdgeFollowsFocus(t *testing.T) {
-	forceTrueColor(t)
-	current := testModel(t)
-
-	current.composer.Blur()
-	current.syncComposerFocus()
-	if current.composerFocused {
-		t.Fatal("composer still focused after blur")
-	}
-	blurred := lastSGRBefore(current.composerEdge().Render("x"), "x")
-	if want := lastSGRBefore(current.theme.composerEdge.Render("x"), "x"); blurred != want {
-		t.Fatalf("blurred edge style = %q, want %q", blurred, want)
-	}
-
-	current.composer.Focus()
-	current.syncComposerFocus()
-	if !current.composerFocused {
-		t.Fatal("composer not focused after focus")
-	}
-	focused := lastSGRBefore(current.composerEdge().Render("x"), "x")
-	if want := lastSGRBefore(
-		current.theme.composerEdgeFocused.Render("x"),
-		"x",
-	); focused != want {
-		t.Fatalf("focused edge style = %q, want %q", focused, want)
-	}
-	if focused == blurred {
-		t.Fatalf("focused edge style = %q, want a distinct focus color", focused)
-	}
-}
-
 // TestRunningStatusShowsSpinner 验证运行状态行左侧显示转圈动画。
 func TestRunningStatusShowsSpinner(t *testing.T) {
 	current := testModel(t)

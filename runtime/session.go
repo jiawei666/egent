@@ -244,6 +244,8 @@ type CreateSessionRequest struct {
 	ID string
 	// Title 是面向用户的会话标题。
 	Title string
+	// ParentSessionID 是子 Agent 会话的父会话标识；普通会话留空。
+	ParentSessionID string
 	// InitialInstruction 是会话固定的基础系统指令。
 	InitialInstruction string
 }
@@ -265,6 +267,7 @@ func (m *Manager) CreateSession(
 	session := domain.Session{
 		ID:                 sessionID,
 		Title:              request.Title,
+		ParentSessionID:    request.ParentSessionID,
 		InitialInstruction: request.InitialInstruction,
 		CreatedAt:          now,
 		UpdatedAt:          now,

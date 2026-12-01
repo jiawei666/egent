@@ -33,6 +33,8 @@ type sessionRecord struct {
 	ID string `gorm:"column:id;primaryKey;type:text"`
 	// Title 是会话标题。
 	Title string `gorm:"column:title;not null;default:''"`
+	// ParentSessionID 是子 Agent 会话的父会话标识。
+	ParentSessionID string `gorm:"column:parent_session_id;not null;default:''"`
 	// InitialInstruction 是会话的基础系统指令。
 	InitialInstruction string `gorm:"column:initial_instruction;not null;default:''"`
 	// TurnCount 是已经分配的轮次数。
@@ -57,6 +59,7 @@ func (s *SessionStore) Create(ctx context.Context, session *domain.Session) erro
 	row := sessionRecord{
 		ID:                 session.ID,
 		Title:              session.Title,
+		ParentSessionID:    session.ParentSessionID,
 		InitialInstruction: session.InitialInstruction,
 		TurnCount:          session.TurnCount,
 		CreatedAt:          inLocation(session.CreatedAt, s.location),
@@ -83,6 +86,7 @@ func (s *SessionStore) Get(ctx context.Context, sessionID string) (*domain.Sessi
 	return &domain.Session{
 		ID:                 row.ID,
 		Title:              row.Title,
+		ParentSessionID:    row.ParentSessionID,
 		InitialInstruction: row.InitialInstruction,
 		TurnCount:          row.TurnCount,
 		CreatedAt:          inLocation(row.CreatedAt, s.location),
@@ -110,6 +114,7 @@ func (s *SessionStore) List(
 		sessions = append(sessions, domain.Session{
 			ID:                 row.ID,
 			Title:              row.Title,
+			ParentSessionID:    row.ParentSessionID,
 			InitialInstruction: row.InitialInstruction,
 			TurnCount:          row.TurnCount,
 			CreatedAt:          inLocation(row.CreatedAt, s.location),

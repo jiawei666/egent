@@ -171,9 +171,9 @@ func TestTracingMiddlewareRecordsModelError(t *testing.T) {
 	}
 }
 
-// TestTracingMiddlewarePreservesRootSessionForChildAgent 验证子 Agent 继承根
-// session 和 trace 身份，同时保留自己的 session 和父轮次元数据。
-func TestTracingMiddlewarePreservesRootSessionForChildAgent(t *testing.T) {
+// TestTracingMiddlewareGivesChildAgentOwnTrace 验证子 Agent 使用独立 trace，
+// 并在 metadata 里保留父链路信息。
+func TestTracingMiddlewareGivesChildAgentOwnTrace(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithSyncer(exporter),
@@ -223,27 +223,36 @@ func TestTracingMiddlewarePreservesRootSessionForChildAgent(t *testing.T) {
 	parentSpan.End()
 
 	child := requireSpan(t, exporter.GetSpans(), "agent child", "")
-	if child.Parent.SpanID() != parentSpan.SpanContext().SpanID() {
-		t.Fatalf("child parent = %s, want %s", child.Parent.SpanID(), parentSpan.SpanContext().SpanID())
+	if child.SpanContext.TraceID() == parentSpan.SpanContext().TraceID() {
+		t.Fatal("child trace id matches the parent trace, want an independent trace")
 	}
-	requireStringAttribute(t, child, attrLangfuseSessionID, "root-session")
+	if child.Parent.IsValid() {
+		t.Fatalf("child parent = %s, want a new root span", child.Parent.SpanID())
+	}
+	requireStringAttribute(t, child, attrLangfuseSessionID, "child-session")
 	requireStringAttribute(
 		t,
 		child,
 		attrTraceMetadataPrefix+"egent_root_turn_id",
+		"child-turn",
+	)
+	requireStringAttribute(
+		t,
+		child,
+		attrTraceMetadataPrefix+"egent_parent_turn_id",
 		"root-turn",
+	)
+	requireStringAttribute(
+		t,
+		child,
+		attrTraceMetadataPrefix+"egent_parent_session_id",
+		"root-session",
 	)
 	requireStringAttribute(
 		t,
 		child,
 		attrObservationMetadataPrefix+"egent_session_id",
 		"child-session",
-	)
-	requireStringAttribute(
-		t,
-		child,
-		attrObservationMetadataPrefix+"egent_parent_turn_id",
-		"root-turn",
 	)
 }
 

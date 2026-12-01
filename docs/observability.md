@@ -21,8 +21,9 @@ Langfuse Session = 根 egent Session
 - `generation` 记录实际发送给模型的 messages、tools、max_tokens、模型响应、
   耗时、TTFT 和 token 用量。
 - `tool` 记录工具参数、结果和错误状态。
-- 子 Agent 复用根 Langfuse Session；子 Agent 自己的 egent Session ID 和父
-  Turn ID 写入 observation metadata。
+- 子 Agent 使用独立的 Langfuse Session 和 Trace，根身份是子会话本身；
+  父 Session ID 和父 Turn ID 写入 trace metadata，子会话 ID 和父 Turn ID
+  同时写入 observation metadata，便于从子链路回溯父链路。
 
 `generation.input` 使用 Langfuse Playground 可识别的 ChatML 兼容结构：稳定
 系统指令作为首条 `system` 消息，运行时上下文作为随后的 `user` 消息，正文写入
@@ -173,8 +174,9 @@ span 名称；为空时使用默认名称 `generation llm`。
 ## 已知边界
 
 - 当前只支持 OTLP/HTTP，不支持 OTLP/gRPC。
-- 子 Agent 通过继承父 context 复用 Trace 和 Session。异步子 Agent 可能晚于
-  父 span 结束，需要在实际 Langfuse 版本中验收瀑布图展示。
+- 子 Agent 使用独立 Trace 和 Session，父子关系通过 trace metadata 记录，
+  在 Langfuse 中表现为两条可分别查询的链路。异步子 Agent 可能晚于父 span
+  结束，需要在 Langfuse 的 Sessions 视图中分别验收两条链路。
 - Langfuse 不展示 OTel span links；父子关系依赖同一 Trace 内的 span 层级。
 - 非流式模型调用没有增量事件，因此无法计算 TTFT，但总耗时仍由 span 时长
   记录。

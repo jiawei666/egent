@@ -150,3 +150,29 @@ func TestBuildRuntimeContextTruncatesLargeAgentInstructions(t *testing.T) {
 		t.Fatal("runtime context is not valid UTF-8")
 	}
 }
+
+// TestBuildSubagentInstruction 验证子代理指令保留基础提示词并追加职责说明。
+func TestBuildSubagentInstruction(t *testing.T) {
+	base := "base instruction\n"
+	got := BuildSubagentInstruction(base)
+	if !strings.HasPrefix(got, "base instruction") {
+		t.Fatalf("subagent instruction = %q, want base prefix", got)
+	}
+	if !strings.Contains(got, "You are a subagent started by the main agent") {
+		t.Fatalf("subagent instruction = %q, want subagent notice", got)
+	}
+	if !strings.HasSuffix(got, "\n") {
+		t.Fatalf("subagent instruction = %q, want trailing newline", got)
+	}
+	if strings.Count(got, "\n\n") != 1 {
+		t.Fatalf("subagent instruction = %q, want one blank separator", got)
+	}
+}
+
+// TestBuildSubagentInstructionTrimsBaseNewline 验证基础提示词末尾换行不会重复。
+func TestBuildSubagentInstructionTrimsBaseNewline(t *testing.T) {
+	got := BuildSubagentInstruction("base\n\n")
+	if !strings.HasPrefix(got, "base\n\n") {
+		t.Fatalf("subagent instruction = %q, want trimmed base", got)
+	}
+}

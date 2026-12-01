@@ -589,3 +589,63 @@ func textResponse(text string) domain.LLMResponse {
 		StopReason: domain.LLMStopReasonEndTurn,
 	}
 }
+
+// TestSubagentSessionTitle 验证子会话标题带 sub_ 前缀、折叠为单行并截断超长提示。
+func TestSubagentSessionTitle(t *testing.T) {
+	tests := []struct {
+		// name 是子测试名称。
+		name string
+		// prompt 是子任务提示。
+		prompt string
+		// prefix 是期望的标题前缀。
+		prefix string
+		// exact 表示是否要求与期望值完全一致。
+		exact bool
+		// want 是期望的完整标题。
+		want string
+	}{
+		{
+			name:   "plain prompt",
+			prompt: "read the login handler",
+			exact:  true,
+			want:   "sub_read the login handler",
+		},
+		{
+			name:   "multiline prompt folds",
+			prompt: "read login\n\n  and summarize ",
+			exact:  true,
+			want:   "sub_read login and summarize",
+		},
+		{
+			name:   "blank prompt falls back",
+			prompt: "  \n\t ",
+			exact:  true,
+			want:   "subagent",
+		},
+		{
+			name:   "long prompt truncates",
+			prompt: strings.Repeat("长任务", 30),
+			prefix: "sub_长任务",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := subagentSessionTitle(test.prompt)
+			if test.exact {
+				if got != test.want {
+					t.Fatalf("subagentSessionTitle(%q) = %q, want %q", test.prompt, got, test.want)
+				}
+				return
+			}
+			if !strings.HasPrefix(got, test.prefix) {
+				t.Fatalf("title = %q, want prefix %q", got, test.prefix)
+			}
+			if !strings.HasSuffix(got, "…") {
+				t.Fatalf("title = %q, want ellipsis suffix", got)
+			}
+			if runes := []rune(got); len(runes) > 41 {
+				t.Fatalf("title runes = %d, want at most 41", len(runes))
+			}
+		})
+	}
+}

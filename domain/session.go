@@ -8,6 +8,8 @@ type Session struct {
 	ID string
 	// Title 是面向用户的会话标题。
 	Title string
+	// ParentSessionID 是创建子 Agent 会话时的父会话标识，普通会话为空。
+	ParentSessionID string
 	// InitialInstruction 是该会话固定的基础系统指令。
 	InitialInstruction string
 	// TurnCount 是已经分配的轮次数量，用于生成单调递增的轮次序号。

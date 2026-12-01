@@ -228,3 +228,50 @@ func messageText(message domain.Message) string {
 	}
 	return text.String()
 }
+
+// TestSessionStorePersistsParentSessionID 验证子代理会话的父会话标识可以
+// 写入并在读取和列表里保留。
+func TestSessionStorePersistsParentSessionID(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	parent := domain.Session{
+		ID:        "session-parent",
+		Title:     "main",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	child := domain.Session{
+		ID:              "session-child",
+		Title:           "sub_read login",
+		ParentSessionID: "session-parent",
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := store.Create(ctx, &parent); err != nil {
+		t.Fatalf("Create(parent) error = %v", err)
+	}
+	if err := store.Create(ctx, &child); err != nil {
+		t.Fatalf("Create(child) error = %v", err)
+	}
+
+	got, err := store.Get(ctx, child.ID)
+	if err != nil {
+		t.Fatalf("Get(child) error = %v", err)
+	}
+	if got.ParentSessionID != parent.ID {
+		t.Fatalf("child parent session = %q, want %q", got.ParentSessionID, parent.ID)
+	}
+
+	sessions, err := store.List(ctx, 10)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	for _, session := range sessions {
+		if session.ID == child.ID && session.ParentSessionID != parent.ID {
+			t.Fatalf("listed child parent = %q, want %q", session.ParentSessionID, parent.ID)
+		}
+	}
+}

@@ -141,8 +141,18 @@ func (m *tracingMiddleware) WrapTurn(next agent.TurnFunc) agent.TurnFunc {
 		turnContext *agent.TurnContext,
 		input domain.TurnInput,
 	) (domain.TurnResult, error) {
-		root, exists := rootTraceFromContext(ctx)
-		if !exists {
+		parentRoot, hasParentRoot := rootTraceFromContext(ctx)
+		root := parentRoot
+		startOptions := []trace.SpanStartOption{
+			trace.WithSpanKind(trace.SpanKindInternal),
+		}
+		// 子轮次属于独立会话，使用自己的 session/turn 作为 trace 根，
+		// 否则子链路会混入父 trace 的 session 视图而无法单独查询。
+		childTurn := strings.TrimSpace(turnContext.ParentTurnID) != ""
+		if !hasParentRoot || childTurn {
+			if childTurn {
+				startOptions = append(startOptions, trace.WithNewRoot())
+			}
 			root = rootTrace{
 				sessionID:    turnContext.SessionID,
 				turnID:       turnContext.TurnID,
@@ -162,6 +172,25 @@ func (m *tracingMiddleware) WrapTurn(next agent.TurnFunc) agent.TurnFunc {
 			attributes,
 			attribute.String(attrGenAIAgentName, turnContext.AgentName),
 		)
+		if childTurn {
+			// 子 trace 用 metadata 记录父链路，便于在 Langfuse 里回溯。
+			attributes = append(
+				attributes,
+				attribute.String(
+					attrTraceMetadataPrefix+"egent_parent_turn_id",
+					turnContext.ParentTurnID,
+				),
+			)
+			if hasParentRoot {
+				attributes = append(
+					attributes,
+					attribute.String(
+						attrTraceMetadataPrefix+"egent_parent_session_id",
+						parentRoot.sessionID,
+					),
+				)
+			}
+		}
 		if m.captureContent {
 			attributes = appendJSONAttribute(
 				attributes,
@@ -172,11 +201,11 @@ func (m *tracingMiddleware) WrapTurn(next agent.TurnFunc) agent.TurnFunc {
 			)
 		}
 
+		startOptions = append(startOptions, trace.WithAttributes(attributes...))
 		ctx, span := m.tracer.Start(
 			ctx,
 			"agent "+nonEmpty(turnContext.AgentName, "unknown"),
-			trace.WithSpanKind(trace.SpanKindInternal),
-			trace.WithAttributes(attributes...),
+			startOptions...,
 		)
 		defer span.End()
 

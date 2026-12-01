@@ -64,8 +64,6 @@ type model struct {
 	selection textSelection
 	// composer 是底部多行输入框。
 	composer textarea.Model
-	// composerFocused 是输入框当前是否获得焦点，供边框样式区分聚焦状态。
-	composerFocused bool
 	// inputHistory 保存成功发送过的用户输入，最新输入位于末尾。
 	inputHistory []string
 	// historyIndex 是当前回放的历史位置，-1 表示当前草稿。
@@ -137,6 +135,8 @@ type model struct {
 	sessionSelection int
 	// sessionError 是恢复会话选择器的加载或操作错误。
 	sessionError error
+	// resumeOrigin 是进入恢复流程前所在的会话列表，用于失败时回到原列表。
+	resumeOrigin slashMenuMode
 }
 
 // newModel 创建 TUI 初始状态。
@@ -209,21 +209,14 @@ func newModel(
 // Init 启动输入框、spinner 和会话事件监听。
 func (m *model) Init() tea.Cmd {
 	commands := []tea.Cmd{m.composer.Focus()}
-	m.composerFocused = m.composer.Focused()
 	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
 		commands = append(commands, wait)
 	}
 	return tea.Batch(commands...)
 }
 
-// syncComposerFocus 把输入框焦点状态同步到渲染使用的字段。
-func (m *model) syncComposerFocus() {
-	m.composerFocused = m.composer.Focused()
-}
-
 // Update 处理终端输入、窗口变化和 Runtime 事件。
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	m.syncComposerFocus()
 	switch message := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width = message.Width

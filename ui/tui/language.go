@@ -73,6 +73,11 @@ const (
 	textSlashNewBusy           = "当前轮次运行中，无法开启新会话"
 	textSlashCommandBusySuffix = "（运行中不可用）"
 	textSlashCommandsBusyHint  = "当前轮次运行中，命令暂不可用"
+	textSlashCommandSubagent   = "查看子代理会话"
+	textSlashSubagentTitle     = "子代理会话"
+	textSlashSubagentsLoading  = "正在加载子代理会话…"
+	textSlashNoSubagents       = "当前会话还没有子代理"
+	textSlashSubagentsHint     = "↑↓ 选择 · Enter 进入 · Esc 返回"
 )
 
 // B4 工具活动文案。

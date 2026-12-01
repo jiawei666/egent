@@ -134,7 +134,8 @@ func (m *model) renderBlock(current *block, width int) string {
 	var rendered string
 	switch current.kind {
 	case blockUser:
-		rendered = m.renderUserBlock(current, width)
+		// 用户输入底色块铺满终端宽度，左侧不留额外空白。
+		rendered = m.renderUserBlock(current, m.width)
 	case blockAssistant:
 		rendered = m.renderAssistantBlock(current, width)
 	case blockTool:
@@ -162,12 +163,17 @@ func (m *model) renderUserBlock(current *block, width int) string {
 	if current.meta != "" {
 		lines[0] += " " + current.meta
 	}
-	for index, line := range lines {
+	rendered := make([]string, 0, len(lines)+2)
+	// 上下内边距与文字共用同一块底色，看起来是一整块带留白的输入区域。
+	blank := m.theme.userBlock.Render(strings.Repeat(" ", width))
+	rendered = append(rendered, blank)
+	for _, line := range lines {
 		line = ansi.Truncate("  "+line, width, "…")
 		padding := strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
-		lines[index] = m.theme.userBlock.Render(line + padding)
+		rendered = append(rendered, m.theme.userBlock.Render(line+padding))
 	}
-	return strings.Join(lines, "\n")
+	rendered = append(rendered, blank)
+	return strings.Join(rendered, "\n")
 }
 
 // renderAssistantBlock 按当前内容渲染 Markdown，并在流式阶段追加光标。
@@ -424,7 +430,7 @@ func (m *model) composerFrame() string {
 	}
 
 	padding := strings.Repeat(" ", indent)
-	edge := m.composerEdge()
+	edge := m.theme.composerEdge
 	top := padding + m.composerTopLine(cardWidth, edge)
 	bottom := padding + edge.Render(
 		"╰"+strings.Repeat("─", cardWidth-2)+"╯",
@@ -464,19 +470,11 @@ func composerContentInsets(width int) (int, int) {
 	return indent + 2, indent + 2
 }
 
-// composerEdge 返回输入卡片边框样式，聚焦时使用主色强调。
-func (m *model) composerEdge() lipgloss.Style {
-	if m.composerFocused {
-		return m.theme.composerEdgeFocused
-	}
-	return m.theme.composerEdge
-}
-
 // composerCardLine 渲染卡片内的一行，并在内容两侧保留一格留白。
 func (m *model) composerCardLine(line string, contentWidth int) string {
 	line = ansi.Truncate(line, contentWidth, "")
 	used := ansi.StringWidth(line)
-	edge := m.composerEdge()
+	edge := m.theme.composerEdge
 	return edge.Render("│") +
 		" " + line +
 		strings.Repeat(" ", max(1, contentWidth-used+1)) +

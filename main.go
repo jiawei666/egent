@@ -29,7 +29,15 @@ import (
 
 const (
 	// agentName 是主 Agent 在 Runtime 中的稳定注册名称。
-	agentName = "main"
+	agentName = "egent-main"
+	// subAgentName 是子 Agent 在 Runtime 中的稳定注册名称。
+	subAgentName = "egent-sub"
+	// maxParallelToolCalls 是单个模型步骤内并发工具调用的上限。
+	maxParallelToolCalls = 8
+	// maxSteps 是单个轮次允许的最大模型步骤数。
+	maxSteps = 100
+	// traceShutdownTimeout 是关闭链路追踪的最长等待时间。
+	traceShutdownTimeout = 10 * time.Second
 )
 
 // version 是发布时通过 -ldflags 注入的版本号。
@@ -58,23 +66,43 @@ func main() {
 	}
 }
 
-// run 完成全部依赖装配，并在 TUI 退出时关闭追踪和数据库。
+// application 保存一次运行装配出的共享依赖。
+type application struct {
+	// cfg 是已加载的运行配置。
+	cfg config.Config
+	// startedAt 是本次进程启动时间。
+	startedAt time.Time
+	// logPath 是进程日志的绝对路径。
+	logPath string
+	// workingDirectory 是工具使用的绝对工作目录。
+	workingDirectory string
+	// db 是提供各实体仓储的 SQLite 数据库。
+	db *database.Database
+	// model 是主语言模型实现。
+	model domain.LLM
+	// systemPrompt 是稳定的系统提示词。
+	systemPrompt string
+	// runtimeContext 是宿主环境和 AGENTS.md 上下文。
+	runtimeContext string
+	// contextConfig 是主/子 Agent 共用的上下文策略。
+	contextConfig contextmgr.Config
+	// summarizer 负责生成压缩摘要。
+	summarizer *contextmgr.LLMSummarizer
+	// middlewares 是按注册顺序应用的中间件。
+	middlewares []agent.Middleware
+	// shutdownTrace 关闭链路追踪，未启用追踪时为空。
+	shutdownTrace func(context.Context) error
+	// closeLog 关闭进程日志文件。
+	closeLog func() error
+}
+
+// run 装配运行依赖、启动 TUI，并在退出时关闭追踪和数据库。
 func run(ctx context.Context) (runErr error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	startedAt := time.Now()
-
-	logPath, err := filepath.Abs(cfg.Logging.Path)
-	if err != nil {
-		return fmt.Errorf("resolve log path: %w", err)
-	}
-	workingDirectory, err := filepath.Abs(cfg.Tools.WorkingDirectory)
-	if err != nil {
-		return fmt.Errorf("resolve working directory: %w", err)
-	}
-	closeLog, err := setupProcessLog(logPath)
+	app, err := newApplication(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -83,10 +111,45 @@ func run(ctx context.Context) (runErr error) {
 			slog.Error("egent stopped with error", "error", runErr)
 		}
 		slog.Info("egent stopped")
-		if closeErr := closeLog(); closeErr != nil {
-			runErr = errors.Join(runErr, closeErr)
+		runErr = errors.Join(runErr, app.close())
+	}()
+
+	manager, err := app.newManager()
+	if err != nil {
+		return err
+	}
+	return app.runTUI(ctx, manager)
+}
+
+// newApplication 初始化日志、数据库、模型、提示词和观测依赖。
+//
+// 初始化中途失败时按已创建资源的逆序清理，避免遗留日志文件或数据库连接。
+func newApplication(
+	ctx context.Context,
+	cfg config.Config,
+) (_ *application, runErr error) {
+	app := &application{cfg: cfg, startedAt: time.Now()}
+
+	var err error
+	app.logPath, err = filepath.Abs(cfg.Logging.Path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve log path: %w", err)
+	}
+	app.workingDirectory, err = filepath.Abs(cfg.Tools.WorkingDirectory)
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory: %w", err)
+	}
+	closeLog, err := setupProcessLog(app.logPath)
+	if err != nil {
+		return nil, err
+	}
+	app.closeLog = closeLog
+	defer func() {
+		if runErr != nil {
+			runErr = errors.Join(runErr, app.close())
 		}
 	}()
+
 	slog.Info(
 		"egent starting",
 		"pid", os.Getpid(),
@@ -96,40 +159,30 @@ func run(ctx context.Context) (runErr error) {
 		"config_file", cfg.File,
 		"workdir", cfg.Tools.WorkingDirectory,
 		"trace_enabled", cfg.Observability.Enabled,
-		"log_path", logPath,
+		"log_path", app.logPath,
 	)
 
-	db, err := database.Open(ctx)
+	app.db, err = database.Open(ctx)
 	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+		return nil, fmt.Errorf("open database: %w", err)
 	}
-	defer func() {
-		if closeErr := db.Close(); closeErr != nil {
-			runErr = errors.Join(runErr, closeErr)
-		}
-	}()
-
-	model, err := llm.New()
+	app.model, err = llm.New()
 	if err != nil {
-		return fmt.Errorf("create model: %w", err)
+		return nil, fmt.Errorf("create model: %w", err)
 	}
-	registry, err := tools.New()
+	app.systemPrompt, err = prompts.BuildSystemPrompt()
 	if err != nil {
-		return fmt.Errorf("create tools: %w", err)
+		return nil, err
 	}
-	systemPrompt, err := prompts.BuildSystemPrompt()
-	if err != nil {
-		return err
-	}
-	runtimeContext, err := prompts.BuildRuntimeContext(prompts.RuntimeOptions{
-		WorkingDirectory: workingDirectory,
+	app.runtimeContext, err = prompts.BuildRuntimeContext(prompts.RuntimeOptions{
+		WorkingDirectory: app.workingDirectory,
 		Shell:            "bash",
-		StartedAt:        startedAt,
+		StartedAt:        app.startedAt,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	contextManager, err := contextmgr.NewManager(contextmgr.Config{
+	app.contextConfig = contextmgr.Config{
 		Model: domain.ModelLimits{
 			ContextWindow:   cfg.LLM.ContextWindow,
 			MaxOutputTokens: cfg.LLM.MaxTokens,
@@ -139,80 +192,180 @@ func run(ctx context.Context) (runErr error) {
 		RetainRatio:        cfg.Context.RetainRatio,
 		ToolResultMaxBytes: cfg.Context.ToolResultMaxBytes,
 		SummaryMaxTokens:   cfg.Context.SummaryMaxTokens,
+	}
+	summarizerModel, err := app.attachObservability(ctx)
+	if err != nil {
+		return nil, err
+	}
+	app.summarizer = contextmgr.NewLLMSummarizer(summarizerModel, cfg.LLM.Model)
+	return app, nil
+}
+
+// attachObservability 按配置创建链路追踪，并返回压缩摘要使用的模型。
+func (a *application) attachObservability(ctx context.Context) (domain.LLM, error) {
+	if !a.cfg.Observability.Enabled {
+		return a.model, nil
+	}
+	provider, err := observability.New(ctx, observability.Config{
+		Endpoint:       a.cfg.Observability.Endpoint,
+		PublicKey:      a.cfg.Observability.PublicKey,
+		SecretKey:      a.cfg.Observability.SecretKey,
+		ServiceName:    a.cfg.Observability.ServiceName,
+		CaptureContent: a.cfg.Observability.CaptureContent,
+		SampleRatio:    a.cfg.Observability.SampleRatio,
 	})
 	if err != nil {
-		return fmt.Errorf("create context manager: %w", err)
+		return nil, fmt.Errorf("create trace provider: %w", err)
 	}
+	a.middlewares = append(a.middlewares, provider.Middleware())
+	a.shutdownTrace = provider.Shutdown
+	return provider.WrapLLM(a.model, "generation compaction"), nil
+}
 
-	middlewares := make([]agent.Middleware, 0, 1)
-	summarizerModel := model
-	if cfg.Observability.Enabled {
-		traceProvider, traceErr := observability.New(ctx, observability.Config{
-			Endpoint:       cfg.Observability.Endpoint,
-			PublicKey:      cfg.Observability.PublicKey,
-			SecretKey:      cfg.Observability.SecretKey,
-			ServiceName:    cfg.Observability.ServiceName,
-			CaptureContent: cfg.Observability.CaptureContent,
-			SampleRatio:    cfg.Observability.SampleRatio,
-		})
-		if traceErr != nil {
-			return fmt.Errorf("create trace provider: %w", traceErr)
-		}
-		middlewares = append(middlewares, traceProvider.Middleware())
-		summarizerModel = traceProvider.WrapLLM(model, "generation compaction")
-		defer func() {
-			shutdownContext, cancel := context.WithTimeout(
-				context.Background(),
-				10*time.Second,
-			)
-			defer cancel()
-			if shutdownErr := traceProvider.Shutdown(shutdownContext); shutdownErr != nil {
-				runErr = errors.Join(runErr, shutdownErr)
-			}
-		}()
+// close 按启动的逆序关闭链路追踪、数据库和进程日志。
+func (a *application) close() error {
+	var closeErr error
+	if a.shutdownTrace != nil {
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			traceShutdownTimeout,
+		)
+		closeErr = errors.Join(closeErr, a.shutdownTrace(ctx))
+		cancel()
+		a.shutdownTrace = nil
 	}
+	if a.db != nil {
+		closeErr = errors.Join(closeErr, a.db.Close())
+		a.db = nil
+	}
+	if a.closeLog != nil {
+		closeErr = errors.Join(closeErr, a.closeLog())
+		a.closeLog = nil
+	}
+	return closeErr
+}
 
-	summarizer := contextmgr.NewLLMSummarizer(summarizerModel, cfg.LLM.Model)
-	worker, err := agent.NewReActAgent(agent.ReActConfig{
-		Name:                 agentName,
-		Description:          "egent terminal coding agent",
-		Instruction:          systemPrompt,
-		RuntimeContext:       runtimeContext,
-		ModelName:            cfg.LLM.Model,
-		Model:                model,
-		Tools:                registry,
-		Middlewares:          middlewares,
-		ContextManager:       contextManager,
-		Summarizer:           summarizer,
-		MessageRepository:    db.Messages,
-		CompactionRepository: db.Compactions,
-		MaxTokens:            cfg.LLM.MaxTokens,
+// agentSpec 描述两个 Agent 之间的差异项。
+type agentSpec struct {
+	// name 是 Agent 的注册名称。
+	name string
+	// description 是面向调用方的 Agent 描述。
+	description string
+	// instruction 是该 Agent 使用的系统提示词。
+	instruction string
+	// tools 是该 Agent 可调用的工具注册表。
+	tools *domain.ToolRegistry
+	// context 是该 Agent 使用的上下文管理器。
+	context *contextmgr.Manager
+}
+
+// newAgent 用共享依赖创建 ReAct Agent。
+func (a *application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
+	return agent.NewReActAgent(agent.ReActConfig{
+		Name:                 spec.name,
+		Description:          spec.description,
+		Instruction:          spec.instruction,
+		RuntimeContext:       a.runtimeContext,
+		ModelName:            a.cfg.LLM.Model,
+		Model:                a.model,
+		Tools:                spec.tools,
+		Middlewares:          a.middlewares,
+		ContextManager:       spec.context,
+		Summarizer:           a.summarizer,
+		MessageRepository:    a.db.Messages,
+		CompactionRepository: a.db.Compactions,
+		MaxTokens:            a.cfg.LLM.MaxTokens,
 		Streaming:            true,
-		WebSearch:            cfg.LLM.WebSearch,
-		MaxParallelToolCalls: 8,
-		MaxSteps:             100,
+		WebSearch:            a.cfg.LLM.WebSearch,
+		MaxParallelToolCalls: maxParallelToolCalls,
+		MaxSteps:             maxSteps,
+	})
+}
+
+// newManager 创建主/子 Agent，注册工具和 subagent 入口，返回可用的 Runtime。
+func (a *application) newManager() (*runtime.Manager, error) {
+	mainToolRegistry, err := tools.New()
+	if err != nil {
+		return nil, fmt.Errorf("create tools: %w", err)
+	}
+	mainContextManager, err := contextmgr.NewManager(a.contextConfig)
+	if err != nil {
+		return nil, fmt.Errorf("create context manager: %w", err)
+	}
+	mainAgent, err := a.newAgent(agentSpec{
+		name:        agentName,
+		description: "egent terminal coding agent",
+		instruction: a.systemPrompt,
+		tools:       mainToolRegistry,
+		context:     mainContextManager,
 	})
 	if err != nil {
-		return fmt.Errorf("create agent: %w", err)
+		return nil, fmt.Errorf("create agent: %w", err)
+	}
+
+	// 子 Agent 使用独立的工具注册表，只包含内置编码工具，
+	// 避免子轮次再次拿到 subagent 工具形成无限嵌套。
+	subagentToolRegistry, err := tools.New()
+	if err != nil {
+		return nil, fmt.Errorf("create subagent tools: %w", err)
+	}
+	subagentContextManager, err := contextmgr.NewManager(a.contextConfig)
+	if err != nil {
+		return nil, fmt.Errorf("create subagent context manager: %w", err)
+	}
+	subagentAgent, err := a.newAgent(agentSpec{
+		name:        subAgentName,
+		description: "egent subagent",
+		instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
+		tools:       subagentToolRegistry,
+		context:     subagentContextManager,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create subagent: %w", err)
 	}
 
 	manager := runtime.NewManagerWithRepositories(
-		db.Sessions,
-		db.Messages,
-		db.Compactions,
+		a.db.Sessions,
+		a.db.Messages,
+		a.db.Compactions,
 	)
-	if err := manager.RegisterAgent(runtime.AgentRegistration{Agent: worker}); err != nil {
-		return fmt.Errorf("register agent: %w", err)
+	for _, registration := range []runtime.AgentRegistration{
+		{Agent: mainAgent},
+		{Agent: subagentAgent},
+	} {
+		if err := manager.RegisterAgent(registration); err != nil {
+			return nil, fmt.Errorf("register agent: %w", err)
+		}
 	}
 
+	// 主 Agent 持有 subagent 工具，可以在轮次中动态启动子任务；
+	// 工具在 TUI 启动前注册完成，之后工具集合保持稳定。
+	subagentTool, err := runtime.NewSubagentTool(manager, runtime.SubagentToolConfig{
+		ToolName:  "subagent",
+		AgentName: subAgentName,
+		Description: "Delegate an independent, self-contained task to a child agent " +
+			"running in its own session. Returns a child turn id immediately; " +
+			"the child result is delivered later as a new user-role message.",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create subagent tool: %w", err)
+	}
+	if err := mainToolRegistry.Register(subagentTool); err != nil {
+		return nil, fmt.Errorf("register subagent tool: %w", err)
+	}
+	return manager, nil
+}
+
+// runTUI 启动终端界面，并把取消视为正常退出。
+func (a *application) runTUI(ctx context.Context, manager *runtime.Manager) error {
 	uiErr := tui.Run(ctx, manager, tui.Options{
 		AgentName:          agentName,
 		SessionTitle:       "New session",
-		InitialInstruction: systemPrompt,
-		ModelName:          cfg.LLM.Model,
-		ContextWindow:      cfg.LLM.ContextWindow,
-		WorkingDirectory:   workingDirectory,
-		LogPath:            logPath,
+		InitialInstruction: a.systemPrompt,
+		ModelName:          a.cfg.LLM.Model,
+		ContextWindow:      a.cfg.LLM.ContextWindow,
+		WorkingDirectory:   a.workingDirectory,
+		LogPath:            a.logPath,
 	})
 	if errors.Is(uiErr, context.Canceled) {
 		slog.Info("tui canceled")
