@@ -275,4 +275,3 @@ func dataURL(mediaType string, data []byte) string {
 	return "data:" + mediaType + ";base64," +
 		base64.StdEncoding.EncodeToString(data)
 }
-
