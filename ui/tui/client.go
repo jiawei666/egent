@@ -49,8 +49,10 @@ type Options struct {
 	ModelName string
 	// ContextWindow 是底部栏展示上下文占用时使用的模型窗口 token 上限。
 	ContextWindow int
-	// WorkingDirectory 是状态栏展示的工作目录。
+	// WorkingDirectory 是启动 TUI 时的工作目录。
 	WorkingDirectory string
+	// GitBranch 是底部信息行展示的当前分支，为空时启动时自动检测。
+	GitBranch string
 	// LogPath 是进程日志文件路径。
 	LogPath string
 }
@@ -77,6 +79,9 @@ func Run(ctx context.Context, client Client, options Options) error {
 		"workdir", options.WorkingDirectory,
 	)
 
+	if options.GitBranch == "" {
+		options.GitBranch = detectGitBranch(runContext, options.WorkingDirectory)
+	}
 	model := newModel(runContext, client, domain.Session{}, nil, options)
 	defer model.close()
 	programOptions := []tea.ProgramOption{

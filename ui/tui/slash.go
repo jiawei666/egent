@@ -39,15 +39,68 @@ type slashCommand struct {
 	name string
 	// description 是命令菜单中的中文说明。
 	description string
+	// allowRunning 表示轮次运行中仍可执行该命令；默认值 false 表示运行中禁用。
+	allowRunning bool
+	// busyNotice 是轮次运行中执行该命令时的提示文案。
+	busyNotice string
 }
 
 // defaultSlashCommands 返回当前支持的斜杠命令。
+//
+// 现有命令都会切换会话，会在轮次运行中禁用，避免打断正在执行的步骤。
 func defaultSlashCommands() []slashCommand {
 	return []slashCommand{
 		{
+			name:        "new",
+			description: textSlashCommandNew,
+			busyNotice:  textSlashNewBusy,
+		},
+		{
 			name:        "resume",
 			description: textSlashCommandResume,
+			busyNotice:  textSlashBusy,
 		},
+	}
+}
+
+// slashCommandReady 报告命令在当前界面状态下是否可以执行。
+//
+// 轮次运行中或正在启动时只放行声明了 allowRunning 的命令，避免切换会话或
+// 重复启动轮次打断当前执行。
+func (m *model) slashCommandReady(command slashCommand) bool {
+	if command.allowRunning {
+		return true
+	}
+	return !m.running && !m.starting
+}
+
+// hasRunnableSlashCommand 报告候选命令中是否存在当前可执行的命令。
+func (m *model) hasRunnableSlashCommand(matches []slashCommand) bool {
+	for _, command := range matches {
+		if m.slashCommandReady(command) {
+			return true
+		}
+	}
+	return false
+}
+
+// alignSlashSelection 把选中项停到可执行的命令上。
+//
+// 没有可执行命令时保留当前下标，回车仍会给出运行中不可用的提示。
+func (m *model) alignSlashSelection(matches []slashCommand) {
+	if len(matches) == 0 {
+		m.slashSelection = 0
+		return
+	}
+	m.slashSelection = min(max(0, m.slashSelection), len(matches)-1)
+	if m.slashCommandReady(matches[m.slashSelection]) {
+		return
+	}
+	for index, command := range matches {
+		if m.slashCommandReady(command) {
+			m.slashSelection = index
+			return
+		}
 	}
 }
 
@@ -64,12 +117,7 @@ func (m *model) syncSlashMenu() {
 	}
 	m.slashMode = slashMenuCommands
 	m.helpVisible = false
-	if m.slashSelection >= len(matches) {
-		m.slashSelection = len(matches) - 1
-	}
-	if m.slashSelection < 0 {
-		m.slashSelection = 0
-	}
+	m.alignSlashSelection(matches)
 }
 
 // matchingSlashCommands 返回输入内容前缀匹配的斜杠命令。
@@ -108,11 +156,14 @@ func (m *model) moveSlashSelection(delta int) bool {
 		if len(matches) == 0 {
 			return true
 		}
-		m.slashSelection = wrapSelection(
-			m.slashSelection,
-			delta,
-			len(matches),
-		)
+		selection := m.slashSelection
+		for step := 0; step < len(matches); step++ {
+			selection = wrapSelection(selection, delta, len(matches))
+			if m.slashCommandReady(matches[selection]) {
+				m.slashSelection = selection
+				break
+			}
+		}
 		return true
 	case slashMenuSessions:
 		if len(m.sessionChoices) == 0 {
@@ -201,14 +252,21 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			return nil
 		}
 		command := matches[m.slashSelection]
-		switch command.name {
-		case "resume":
-			if m.running || m.starting {
-				m.closeSlashMenu(true)
-				m.addNotice(textSlashBusy, "slash:busy")
-				m.scrollTranscriptToBottom()
-				return nil
+		if !m.slashCommandReady(command) {
+			m.closeSlashMenu(true)
+			if command.busyNotice != "" {
+				m.addNotice(
+					command.busyNotice,
+					"slash:"+command.name+"-busy",
+				)
 			}
+			m.scrollTranscriptToBottom()
+			return nil
+		}
+		switch command.name {
+		case "new":
+			m.startNewSession()
+		case "resume":
 			m.slashMode = slashMenuSessionsLoading
 			m.sessionChoices = nil
 			m.sessionSelection = 0
@@ -230,6 +288,40 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 		return m.resumeSessionCommand(session.ID)
 	}
 	return nil
+}
+
+// startNewSession 关闭当前会话，回到等待懒创建的新会话状态。
+//
+// 新会话不在此时调用 Runtime，仍在下次提交时创建；关闭旧订阅并递增
+// 订阅代次，让切换前排队的旧事件被丢弃。
+func (m *model) startNewSession() {
+	if m.subscription != nil {
+		m.subscription.Close()
+	}
+	m.subscription = nil
+	m.events = nil
+	m.eventGeneration++
+	m.sessionID = ""
+	m.sessionTitle = textNewSession
+	m.sessionReady = false
+	m.sessionClosed = false
+	m.running = false
+	m.starting = false
+	m.activeTurnID = ""
+	m.lastTurnID = ""
+	m.startedAt = time.Time{}
+	m.completedElapsed = 0
+	m.queuedCount = 0
+	m.contextUsedTokens = 0
+	m.helpVisible = false
+	m.selection = textSelection{}
+	m.inputHistory = nil
+	m.resetInputHistoryNavigation()
+	m.resetReasoning()
+	// 清空 transcript 后回到欢迎页，和刚启动时的空白界面保持一致。
+	m.restoreHistory(nil)
+	m.closeSlashMenu(true)
+	m.scrollTranscriptToBottom()
 }
 
 // loadSessionsCommand 异步加载最近更新的历史会话。
@@ -348,9 +440,14 @@ func (m *model) slashMenuView(width int) string {
 	switch m.slashMode {
 	case slashMenuCommands:
 		matches := m.matchingSlashCommands()
+		runnable := m.hasRunnableSlashCommand(matches)
 		for index, command := range matches {
+			ready := m.slashCommandReady(command)
 			line := "  /" + command.name + "  " + command.description
-			if index == m.slashSelection {
+			if !ready {
+				line += " " + textSlashCommandBusySuffix
+			}
+			if ready && index == m.slashSelection {
 				line = "› /" + command.name + "  " + command.description
 				lines = append(
 					lines,
@@ -359,10 +456,18 @@ func (m *model) slashMenuView(width int) string {
 				continue
 			}
 			line = ansi.Truncate(line, menuWidth, "…")
+			if !ready {
+				lines = append(lines, prefix+m.theme.faint.Render(line))
+				continue
+			}
 			lines = append(lines, prefix+m.theme.muted.Render(line))
 		}
+		hint := textSlashCommandsHint
+		if !runnable {
+			hint = textSlashCommandsBusyHint
+		}
 		lines = append(lines, prefix+m.theme.faint.Render(
-			ansi.Truncate(textSlashCommandsHint, menuWidth, "…"),
+			ansi.Truncate(hint, menuWidth, "…"),
 		))
 	case slashMenuSessionsLoading:
 		lines = append(lines, prefix+m.theme.muted.Render(

@@ -124,12 +124,13 @@ func TestMouseSelectionCoversComposerAndFooter(t *testing.T) {
 		text: "selected transcript",
 	})
 	current.composer.SetValue("draft value")
+	current.gitBranch = "feature/selection"
 	current.relayout()
 	current.viewport.GotoBottom()
 
 	transcriptLine := screenLineContaining(t, current, "selected transcript")
 	inputLine := screenLineContaining(t, current, "draft value")
-	footerLine := screenLineContaining(t, current, current.sessionID)
+	footerLine := screenLineContaining(t, current, current.gitBranch)
 	if !(transcriptLine < inputLine && inputLine < footerLine) {
 		t.Fatalf(
 			"screen order transcript=%d input=%d footer=%d, want top-to-bottom",
@@ -166,7 +167,7 @@ func TestMouseSelectionCoversComposerAndFooter(t *testing.T) {
 	for _, wanted := range []string{
 		"selected transcript",
 		"draft value",
-		current.sessionID,
+		current.gitBranch,
 	} {
 		if !strings.Contains(copied, wanted) {
 			t.Fatalf("copied text = %q, want %q", copied, wanted)

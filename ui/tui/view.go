@@ -14,6 +14,16 @@ const (
 	transcriptGutter = 2
 	// composerIndent 是宽终端下输入卡片的左右缩进。
 	composerIndent = 1
+	// contextBarCells 是上下文进度条的固定格数。
+	contextBarCells = 10
+	// contextBarFilled 是进度条已占用格子的字符。
+	contextBarFilled = "█"
+	// contextBarEmpty 是进度条未占用格子的字符。
+	contextBarEmpty = "░"
+	// userArrow 是历史用户输入左侧的提示箭头。
+	userArrow = "❯"
+	// userIndent 是用户输入块相对终端左侧的缩进。
+	userIndent = "  "
 )
 
 // View 渲染完整的终端界面。
@@ -53,11 +63,30 @@ func (m *model) transcriptView() string {
 // 使它们随历史一起滚动。
 func (m *model) scrollContentView() string {
 	parts := []string{m.transcriptView(), ""}
-	if status := m.statusView(); status != "" {
+	if status := m.statusLineView(); status != "" {
 		parts = append(parts, status)
 	}
 	parts = append(parts, m.composerDock())
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// statusLineView 渲染输入框上方的运行状态行。
+//
+// 运行中或启动中时状态文字带一道循环扫过的亮带；排队提示保持静态。
+func (m *model) statusLineView() string {
+	if m.helpVisible {
+		return ""
+	}
+	if !(m.starting || m.running || m.queuedCount > 0) {
+		return ""
+	}
+	leftInset, rightInset := composerContentInsets(m.width)
+	width := max(1, m.width-leftInset-rightInset)
+	text := m.statusText(width)
+	if text == "" {
+		return ""
+	}
+	return strings.Repeat(" ", leftInset) + text
 }
 
 // welcomeView 渲染 transcript 顶部常驻的品牌和操作提示。
@@ -122,19 +151,23 @@ func (m *model) renderBlock(current *block, width int) string {
 	return rendered
 }
 
-// renderUserBlock 渲染直接用户输入，并在上下各加一条细线。
+// renderUserBlock 用反色底色块渲染直接用户输入，与上下文消息区分。
+//
+// 底色由终端自身的前景和背景互换得到，不写死颜色；每行补齐到整块宽度，
+// 让历史输入看起来是一段连续高亮区域。
 func (m *model) renderUserBlock(current *block, width int) string {
-	contentWidth := max(1, width-2)
-	text := wrapPlain(ansi.Strip(current.text), contentWidth)
+	width = max(1, width)
+	text := wrapPlain(ansi.Strip(current.text), max(1, width-2))
 	lines := strings.Split(text, "\n")
-	for index := range lines {
-		lines[index] = "  " + m.theme.user.Render(lines[index])
-	}
 	if current.meta != "" {
-		lines[0] += " " + m.theme.faint.Render("["+current.meta+"]")
+		lines[0] += " " + current.meta
 	}
-	rule := "  " + m.theme.userRule.Render(strings.Repeat("─", contentWidth))
-	return rule + "\n" + strings.Join(lines, "\n") + "\n" + rule
+	for index, line := range lines {
+		line = ansi.Truncate("  "+line, width, "…")
+		padding := strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
+		lines[index] = m.theme.userBlock.Render(line + padding)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renderAssistantBlock 按当前内容渲染 Markdown，并在流式阶段追加光标。
@@ -222,30 +255,64 @@ func keyHelpLine(key string, description string) string {
 	return fmt.Sprintf("  %-16s %s", key, description)
 }
 
-// statusView 渲染运行状态或排队提示。
+// statusView 渲染运行中的状态或排队提示。
 func (m *model) statusView() string {
+	return m.statusText(m.width)
+}
+
+// statusText 在给定宽度内渲染运行状态或排队提示。
+func (m *model) statusText(width int) string {
 	if m.helpVisible {
 		return ""
 	}
+	lineWidth := max(1, width)
 
 	switch {
 	case m.starting:
-		line := "  " + m.spinner.View() + " " +
+		line := m.spinner.View() + " " +
 			m.theme.faint.Bold(true).Render(textStatusStarting) +
 			" " + m.theme.faint.Render("· "+textStopHint)
-		return ansi.Truncate(line, m.width, "…")
+		return ansi.Truncate(line, lineWidth, "…")
 	case m.running:
-		elapsed := formatElapsed(time.Since(m.startedAt))
-		line := "  " + m.spinner.View() + " " +
+		elapsed := formatElapsedShort(time.Since(m.startedAt))
+		line := m.spinner.View() + " " +
 			m.theme.faint.Bold(true).Render(textStatusWorking) +
 			" " + m.theme.faint.Render(fmt.Sprintf(textStatusElapsedFormat, elapsed))
+		if m.modelRetry != nil {
+			separator := "  ·  "
+			available := lineWidth - ansi.StringWidth(line) -
+				ansi.StringWidth(separator)
+			if available > 0 {
+				label := fmt.Sprintf(
+					textModelRetryAttempt,
+					m.modelRetry.Attempt,
+					m.modelRetry.MaxAttempts,
+				)
+				labelWidth := ansi.StringWidth(label)
+				if labelWidth >= available {
+					line += separator + m.theme.warning.Render(
+						ansi.Truncate(label, available, "…"),
+					)
+				} else {
+					line += separator + m.theme.warning.Render(label)
+					delay := fmt.Sprintf(
+						textModelRetryDelay,
+						m.modelRetry.Delay,
+					)
+					line += m.theme.faint.Render(
+						tailTruncate(delay, available-labelWidth),
+					)
+				}
+			}
+			return ansi.Truncate(line, lineWidth, "…")
+		}
 		preview := latestReasoningLine(m.reasoningSummary)
 		if preview == "" {
 			preview = latestReasoningLine(m.reasoningRaw)
 		}
 		if preview != "" {
 			separator := "  ·  "
-			available := m.width - ansi.StringWidth(line) -
+			available := lineWidth - ansi.StringWidth(line) -
 				ansi.StringWidth(separator)
 			if available > 0 {
 				line += separator + m.theme.faint.Render(
@@ -253,21 +320,22 @@ func (m *model) statusView() string {
 				)
 			}
 		}
-		return ansi.Truncate(line, m.width, "…")
+		return ansi.Truncate(line, lineWidth, "…")
 	case m.queuedCount > 0:
-		return "  " + m.theme.faint.Render(
+		return m.theme.faint.Render(
 			fmt.Sprintf(textQueuedStatusFormat, m.queuedCount),
-		)
-	case m.completedElapsed > 0:
-		return "  " + m.theme.faint.Render(
-			fmt.Sprintf(
-				textStatusCompletedFormat,
-				formatElapsed(m.completedElapsed),
-			),
 		)
 	default:
 		return ""
 	}
+}
+
+// composerElapsedLabel 返回输入框上边框左侧展示的完成耗时。
+func (m *model) composerElapsedLabel() string {
+	if m.completedElapsed <= 0 {
+		return ""
+	}
+	return m.theme.faint.Render(formatElapsedShort(m.completedElapsed))
 }
 
 // latestReasoningLine 提取推理摘要最后一个非空行，并压缩为单行文本。
@@ -299,7 +367,8 @@ func tailTruncate(value string, width int) string {
 // composerDock 渲染输入卡片及其下方对齐的模型信息。
 func (m *model) composerDock() string {
 	width := max(1, m.width)
-	indent, cardWidth, contentWidth := composerLayout(width)
+	_, cardWidth, contentWidth := composerLayout(width)
+	leftInset, _ := composerContentInsets(width)
 	parts := make([]string, 0, 2)
 	if menu := m.slashMenuView(width); menu != "" {
 		parts = append(parts, menu)
@@ -311,7 +380,7 @@ func (m *model) composerDock() string {
 	}
 	footer := prefixLines(
 		m.footerViewAt(contentWidth),
-		strings.Repeat(" ", indent+2),
+		strings.Repeat(" ", leftInset),
 	)
 	parts = append(parts, frame+"\n"+footer)
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
@@ -353,14 +422,27 @@ func (m *model) composerFrame() string {
 	}
 
 	padding := strings.Repeat(" ", indent)
-	top := padding + m.theme.composerEdge.Render(
-		"╭"+strings.Repeat("─", cardWidth-2)+"╮",
-	)
-	bottom := padding + m.theme.composerEdge.Render(
+	edge := m.composerEdge()
+	top := padding + m.composerTopLine(cardWidth, edge)
+	bottom := padding + edge.Render(
 		"╰"+strings.Repeat("─", cardWidth-2)+"╯",
 	)
 	return top + "\n" + padding + strings.Join(lines, "\n"+padding) +
 		"\n" + bottom
+}
+
+// composerTopLine 渲染带完成耗时的输入框上边框。
+//
+// 耗时从左圆角后开始左对齐，剩余宽度用横线补到右上角；没有完成耗时
+// 时退回普通的上边框。
+func (m *model) composerTopLine(cardWidth int, edge lipgloss.Style) string {
+	label := m.composerElapsedLabel()
+	if label == "" {
+		return edge.Render("╭" + strings.Repeat("─", cardWidth-2) + "╮")
+	}
+	fill := max(1, cardWidth-4-ansi.StringWidth(label))
+	return edge.Render("╭ ") + label +
+		edge.Render(" "+strings.Repeat("─", fill)+"╮")
 }
 
 // composerLayout 返回输入卡片的缩进、外框宽度和正文可用宽度。
@@ -377,14 +459,35 @@ func composerLayout(width int) (int, int, int) {
 	return indent, cardWidth, max(1, cardWidth-4)
 }
 
+// composerContentInsets 返回输入卡片正文距离终端左右两侧的空格数。
+//
+// 状态行和输入框下方的模型信息都按这组留白对齐，让它们和正文共用同一条
+// 左右基准线；极窄终端降级为无边框输入时不再保留额外空格。
+func composerContentInsets(width int) (int, int) {
+	indent, cardWidth, _ := composerLayout(width)
+	if cardWidth < 6 {
+		return 0, 0
+	}
+	return indent + 2, indent + 2
+}
+
+// composerEdge 返回输入卡片边框样式，聚焦时使用主色强调。
+func (m *model) composerEdge() lipgloss.Style {
+	if m.composerFocused {
+		return m.theme.composerEdgeFocused
+	}
+	return m.theme.composerEdge
+}
+
 // composerCardLine 渲染卡片内的一行，并在内容两侧保留一格留白。
 func (m *model) composerCardLine(line string, contentWidth int) string {
 	line = ansi.Truncate(line, contentWidth, "")
 	used := ansi.StringWidth(line)
-	return m.theme.composerEdge.Render("│") +
+	edge := m.composerEdge()
+	return edge.Render("│") +
 		" " + line +
 		strings.Repeat(" ", max(1, contentWidth-used+1)) +
-		m.theme.composerEdge.Render("│")
+		edge.Render("│")
 }
 
 // composerCompactFrame 在极窄终端中降级为无边框输入行。
@@ -504,136 +607,82 @@ func composerDisplayLineCount(value string, width int) int {
 	return max(1, total)
 }
 
-// footerView 渲染模型信息和其下方的工作目录。
+// footerView 渲染输入框下方的模型信息、目录和上下文占用。
 func (m *model) footerView() string {
 	return m.footerViewAt(m.width)
 }
 
-// footerViewAt 在指定宽度内渲染模型信息和工作目录。
+// footerViewAt 在指定宽度内渲染模型信息行和上下文占用行。
 func (m *model) footerViewAt(width int) string {
-	mainLine := m.footerLine(width)
-	directoryLine := m.footerDirectoryLine(width)
-	if directoryLine == "" {
-		return mainLine
+	lines := []string{m.footerLine(width)}
+	if contextLine := m.footerContextLine(width); contextLine != "" {
+		lines = append(lines, contextLine)
 	}
-	return mainLine + "\n" + directoryLine
+	return strings.Join(lines, "\n")
 }
 
-// footerLine 在指定宽度内渲染模型、会话和快捷键信息。
+// footerLine 在指定宽度内渲染模型和右对齐的工作目录。
 func (m *model) footerLine(width int) string {
+	const (
+		// statusGap 是模型信息和右侧工作目录之间的最少空白。
+		statusGap = 2
+		// minimumPathWidth 是保留工作目录可读性所需的最少字符宽度。
+		minimumPathWidth = 4
+	)
 	width = max(1, width)
 	modelLabel := m.modelName
 	if modelLabel == "" {
 		modelLabel = "egent"
 	}
-	left := modelLabel
-	if m.sessionID != "" {
-		left += " · " + m.sessionID
-	}
+	left := ansi.Strip(modelLabel)
+	leftWidth := ansi.StringWidth(left)
 
-	right := textFooterIdle
-	if m.running {
-		right = textFooterRunning
-	}
-	left = ansi.Strip(left)
-	right = ansi.Strip(right)
-
-	compactLeft := modelLabel
-	if m.sessionID != "" {
-		compactLeft += " · " + m.sessionID
-	}
-
-	candidates := []string{left}
-	if compactLeft != left {
-		candidates = append(candidates, compactLeft)
-	}
-	for _, candidate := range candidates {
-		if rendered, ok := justifyStatus(candidate, right, width); ok {
-			return m.theme.faint.Render(rendered)
-		}
-	}
-
-	// session 是排查问题的稳定标识，空间不足时优先保留它，再考虑快捷键提示。
-	if compactLeft != "" && ansi.StringWidth(compactLeft) <= width {
-		return m.theme.faint.Render(compactLeft)
-	}
-	if m.sessionID != "" {
-		if rendered, ok := justifyStatus(m.sessionID, right, width); ok {
-			return m.theme.faint.Render(rendered)
-		}
-		if ansi.StringWidth(m.sessionID) <= width {
-			return m.theme.faint.Render(m.sessionID)
-		}
-	}
-	fallback := m.sessionID
-	if fallback == "" {
-		fallback = compactLeft
-	}
-	return m.theme.faint.Render(ansi.Truncate(fallback, width, "…"))
-}
-
-// footerDirectoryLine 在模型信息下方渲染工作目录和上下文占用。
-func (m *model) footerDirectoryLine(width int) string {
-	width = max(1, width)
 	location := strings.TrimSpace(m.workingDirectory)
-	contextLabels := m.contextUsageLabels()
-	if location == "" {
-		if len(contextLabels) == 0 {
-			return ""
-		}
-		return ansi.Truncate(contextLabels[0], width, "…")
-	}
-	for _, contextLabel := range contextLabels {
-		if line, ok := m.directoryLineWithContext(location, contextLabel, width); ok {
-			return line
-		}
-	}
-	if len(contextLabels) > 0 {
-		for _, contextLabel := range contextLabels {
-			if ansi.StringWidth(contextLabel) <= width {
-				return contextLabel
-			}
-		}
-	}
-
-	prefix := "└─ "
-	if ansi.StringWidth(prefix) >= width {
-		prefix = ""
-	}
-	available := max(1, width-ansi.StringWidth(prefix))
-	path := ansi.Truncate(location, available, "…")
-	return m.theme.directory.Render(prefix + path)
-}
-
-// directoryLineWithContext 在同一行渲染工作目录和右对齐的上下文标签。
-func (m *model) directoryLineWithContext(
-	location string,
-	contextLabel string,
-	width int,
-) (string, bool) {
-	const (
-		// directoryPrefix 是工作目录行开头的树形前缀。
-		directoryPrefix = "└─ "
-		// minimumPathWidth 是保留目录可读性所需的最少字符宽度。
-		minimumPathWidth = 4
-		// statusGap 是目录和右侧上下文标签之间的最少空白。
-		statusGap = 2
-	)
-	prefixWidth := ansi.StringWidth(directoryPrefix)
-	contextWidth := ansi.StringWidth(contextLabel)
-	availablePath := width - prefixWidth - statusGap - contextWidth
-	if availablePath < minimumPathWidth {
-		return "", false
+	availablePath := width - leftWidth - statusGap
+	if location == "" || availablePath < minimumPathWidth {
+		return m.theme.faint.Render(ansi.Truncate(left, width, "…"))
 	}
 	path := ansi.Truncate(location, availablePath, "…")
-	pathWidth := ansi.StringWidth(path)
-	gap := width - prefixWidth - pathWidth - contextWidth
-	if gap < statusGap {
-		return "", false
+	gap := width - leftWidth - ansi.StringWidth(path)
+	return m.theme.faint.Render(left) +
+		strings.Repeat(" ", gap) +
+		m.theme.directory.Render(path)
+}
+
+// footerContextLine 渲染上下文占用行：左侧进度条和百分比，右侧当前分支。
+func (m *model) footerContextLine(width int) string {
+	const statusGap = 2
+	width = max(1, width)
+	branch := strings.TrimSpace(m.gitBranch)
+	branchWidth := ansi.StringWidth(branch)
+	if branchWidth > width {
+		branch = ansi.Truncate(branch, width, "…")
+		branchWidth = ansi.StringWidth(branch)
 	}
-	left := m.theme.directory.Render(directoryPrefix + path)
-	right := contextLabel
-	return left + strings.Repeat(" ", gap) + right, true
+	label := ""
+	for _, candidate := range m.contextUsageLabels() {
+		used := ansi.StringWidth(candidate)
+		if branch != "" {
+			used += branchWidth + statusGap
+		}
+		if used <= width {
+			label = candidate
+			break
+		}
+	}
+	switch {
+	case label == "" && branch == "":
+		return ""
+	case label == "":
+		return strings.Repeat(" ", width-branchWidth) +
+			m.theme.directory.Render(branch)
+	}
+	if branch == "" {
+		return label
+	}
+	gap := width - ansi.StringWidth(label) - branchWidth
+	return label + strings.Repeat(" ", max(statusGap, gap)) +
+		m.theme.directory.Render(branch)
 }
 
 // contextUsageLabels 返回从完整到紧凑的上下文占用标签。
@@ -641,41 +690,41 @@ func (m *model) contextUsageLabels() []string {
 	if m.contextWindow <= 0 {
 		return nil
 	}
+	label := m.theme.faint.Render(textContextUsageLabel)
 	if m.contextUsedTokens <= 0 {
-		return []string{m.theme.faint.Render(textContextUsagePending)}
+		return []string{
+			label + " " + m.contextProgressBar(0) + " " +
+				m.theme.faint.Render("--"),
+			m.theme.faint.Render(textContextUsageLabel + " --"),
+		}
 	}
-	percent := (m.contextUsedTokens*100 + m.contextWindow/2) / m.contextWindow
-	usage := fmt.Sprintf(
-		textContextUsageCompactFormat,
-		contextRing(percent),
-		percent,
-	)
-	compact := m.contextUsageStyle(percent).Render(usage)
-	full := compact + m.theme.faint.Render(fmt.Sprintf(
-		textContextUsageTokensFormat,
-		formatTokenCount(m.contextUsedTokens),
-		formatTokenCount(m.contextWindow),
+	percent := max(0, min(
+		100,
+		(m.contextUsedTokens*100+m.contextWindow/2)/m.contextWindow,
 	))
-	return []string{full, compact}
+	style := m.contextUsageStyle(percent)
+	usage := label + " " + m.contextProgressBar(percent) + " " +
+		style.Render(fmt.Sprintf("%d%%", percent))
+	compact := label + " " + style.Render(fmt.Sprintf("%d%%", percent))
+	return []string{usage, compact}
 }
 
-// contextRing 返回表示上下文占用比例的圆环。
-func contextRing(percent int) string {
-	switch {
-	case percent <= 0:
-		return "○"
-	case percent <= 25:
-		return "◔"
-	case percent <= 50:
-		return "◑"
-	case percent <= 75:
-		return "◕"
-	default:
-		return "●"
+// contextProgressBar 返回按占用比例填充的上下文进度条。
+func (m *model) contextProgressBar(percent int) string {
+	percent = max(0, min(100, percent))
+	filled := (percent*contextBarCells + 50) / 100
+	if percent > 0 && filled == 0 {
+		filled = 1
 	}
+	filled = min(contextBarCells, filled)
+	return m.contextUsageStyle(percent).Render(
+		strings.Repeat(contextBarFilled, filled),
+	) + m.theme.faint.Render(
+		strings.Repeat(contextBarEmpty, contextBarCells-filled),
+	)
 }
 
-// contextUsageStyle 根据占用比例返回进度圈和百分比的强调样式。
+// contextUsageStyle 根据占用比例返回进度条和百分比的强调样式。
 func (m *model) contextUsageStyle(percent int) lipgloss.Style {
 	switch {
 	case percent >= 80:
@@ -687,43 +736,25 @@ func (m *model) contextUsageStyle(percent int) lipgloss.Style {
 	}
 }
 
-// formatTokenCount 把 token 数格式化为带 k 或 M 单位的紧凑文本。
-func formatTokenCount(tokens int) string {
-	if tokens < 0 {
-		tokens = 0
-	}
-	unit := 1.0
-	suffix := ""
-	switch {
-	case tokens >= 1_000_000:
-		unit = 1_000_000
-		suffix = "M"
-	case tokens >= 1_000:
-		unit = 1_000
-		suffix = "k"
-	}
-	label := fmt.Sprintf("%.1f", float64(tokens)/unit)
-	label = strings.TrimSuffix(label, ".0")
-	if suffix == "" {
-		return label
-	}
-	return label + suffix
-}
-
-// justifyStatus 在左右状态文本之间填满空格，放不下时返回 false。
-func justifyStatus(left string, right string, width int) (string, bool) {
-	leftWidth := ansi.StringWidth(left)
-	rightWidth := ansi.StringWidth(right)
-	if leftWidth+rightWidth+2 > width {
-		return "", false
-	}
-	gap := width - leftWidth - rightWidth
-	return left + strings.Repeat(" ", gap) + right, true
-}
-
 // contentWidth 返回 transcript 块可用的内容宽度。
 func (m *model) contentWidth() int {
 	return max(1, m.width-transcriptGutter)
+}
+
+// formatElapsedShort 把耗时格式化为 m/s 单位的紧凑文本。
+func formatElapsedShort(duration time.Duration) string {
+	if duration < 0 {
+		duration = 0
+	}
+	totalSeconds := int(duration / time.Second)
+	switch {
+	case totalSeconds < 60:
+		return fmt.Sprintf("%ds", totalSeconds)
+	case totalSeconds < 60*60:
+		return fmt.Sprintf("%dm %02ds", totalSeconds/60, totalSeconds%60)
+	default:
+		return fmt.Sprintf("%dh %02dm", totalSeconds/3600, totalSeconds%3600/60)
+	}
 }
 
 // formatElapsed 把运行时长格式化为紧凑的秒、分或小时文本。

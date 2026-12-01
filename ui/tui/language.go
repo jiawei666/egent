@@ -16,6 +16,8 @@ const (
 	textNewSession          = "New session"
 	textContextCompacted    = "Context compacted"
 	textCompactionFailed    = "Context compaction failed: "
+	textModelRetryAttempt   = "重试 %d/%d"
+	textModelRetryDelay     = "（%s 后）"
 	textTurnStarting        = "turn is still starting"
 	textInterrupted         = "Interrupted"
 )
@@ -29,8 +31,7 @@ const (
 
 // 动态状态和折叠提示格式。
 const (
-	textStatusElapsedFormat    = "（%s · Esc 停止）"
-	textStatusCompletedFormat  = "完成 · 耗时 %s"
+	textStatusElapsedFormat    = "%s · Esc 停止"
 	textQueuedStatusFormat     = "%d 条排队 · 等待下一轮"
 	textToolMoreLinesFormat    = "… %d more lines"
 	textDiffMoreLinesFormat    = "… %d hidden diff lines"
@@ -51,25 +52,28 @@ const (
 	textHelpQuit    = "quit"
 )
 
-// A6 底部操作提示。
+// A6 底部上下文占用提示。
 const (
-	textFooterIdle                = "Enter 发送 · / 命令 · ? 帮助"
-	textFooterRunning             = "Enter 补充 · Tab 排队 · Esc 停止 · ? 帮助"
-	textContextUsagePending       = "○ 上下文 --"
-	textContextUsageCompactFormat = "%s 上下文 %d%%"
-	textContextUsageTokensFormat  = " · %s / %s"
+	// textContextUsageLabel 是底部上下文占用标签。
+	textContextUsageLabel = "CTX"
+	// textElapsedIcon 是完成耗时前的时钟图标。
+	textElapsedIcon = "◷"
 )
 
-// 输入框斜杠命令和会话恢复文案。
+// 输入框斜杠命令和会话文案。
 const (
-	textSlashCommandResume   = "恢复历史会话"
-	textSlashResumeTitle     = "恢复会话"
-	textSlashSessionsLoading = "正在加载历史会话…"
-	textSlashSessionResuming = "正在恢复会话…"
-	textSlashNoSessions      = "没有可恢复的历史会话"
-	textSlashCommandsHint    = "↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭"
-	textSlashSessionsHint    = "↑↓ 选择 · Enter 恢复 · Esc 返回"
-	textSlashBusy            = "当前轮次运行中，无法恢复会话"
+	textSlashCommandNew        = "开启新会话"
+	textSlashCommandResume     = "恢复历史会话"
+	textSlashResumeTitle       = "恢复会话"
+	textSlashSessionsLoading   = "正在加载历史会话…"
+	textSlashSessionResuming   = "正在恢复会话…"
+	textSlashNoSessions        = "没有可恢复的历史会话"
+	textSlashCommandsHint      = "↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭"
+	textSlashSessionsHint      = "↑↓ 选择 · Enter 恢复 · Esc 返回"
+	textSlashBusy              = "当前轮次运行中，无法恢复会话"
+	textSlashNewBusy           = "当前轮次运行中，无法开启新会话"
+	textSlashCommandBusySuffix = "（运行中不可用）"
+	textSlashCommandsBusyHint  = "当前轮次运行中，命令暂不可用"
 )
 
 // B4 工具活动文案。

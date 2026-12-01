@@ -41,8 +41,10 @@ type model struct {
 	contextWindow int
 	// contextUsedTokens 是最近一次模型调用报告的输入与输出 token 总数。
 	contextUsedTokens int
-	// workingDirectory 是状态栏展示的工作目录。
+	// workingDirectory 是启动 TUI 时的工作目录。
 	workingDirectory string
+	// gitBranch 是底部信息行右侧展示的当前分支。
+	gitBranch string
 	// logPath 是帮助面板展示的进程日志路径。
 	logPath string
 
@@ -62,6 +64,8 @@ type model struct {
 	selection textSelection
 	// composer 是底部多行输入框。
 	composer textarea.Model
+	// composerFocused 是输入框当前是否获得焦点，供边框样式区分聚焦状态。
+	composerFocused bool
 	// inputHistory 保存成功发送过的用户输入，最新输入位于末尾。
 	inputHistory []string
 	// historyIndex 是当前回放的历史位置，-1 表示当前草稿。
@@ -110,6 +114,8 @@ type model struct {
 	reasoningSummary string
 	// reasoningRaw 是当前步骤的原始思考，用于没有摘要时兜底展示。
 	reasoningRaw string
+	// modelRetry 是当前状态栏展示的模型请求重试信息。
+	modelRetry *domain.ModelRetry
 
 	// helpVisible 表示是否显示快捷键帮助。
 	helpVisible bool
@@ -176,6 +182,7 @@ func newModel(
 		modelName:          options.ModelName,
 		contextWindow:      max(0, options.ContextWindow),
 		workingDirectory:   options.WorkingDirectory,
+		gitBranch:          options.GitBranch,
 		logPath:            options.LogPath,
 		viewport:           viewport.New(80, 20),
 		composer:           input,
@@ -200,14 +207,21 @@ func newModel(
 // Init 启动输入框、spinner 和会话事件监听。
 func (m *model) Init() tea.Cmd {
 	commands := []tea.Cmd{m.composer.Focus()}
+	m.composerFocused = m.composer.Focused()
 	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
 		commands = append(commands, wait)
 	}
 	return tea.Batch(commands...)
 }
 
+// syncComposerFocus 把输入框焦点状态同步到渲染使用的字段。
+func (m *model) syncComposerFocus() {
+	m.composerFocused = m.composer.Focused()
+}
+
 // Update 处理终端输入、窗口变化和 Runtime 事件。
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	m.syncComposerFocus()
 	switch message := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width = message.Width
@@ -419,7 +433,8 @@ func (m *model) submit() tea.Cmd {
 	m.rememberInput(text)
 	m.composer.Reset()
 	if m.running {
-		m.addUserBlock(text, "steer")
+		// 插话内容直接作为普通用户输入展示，不额外标注来源。
+		m.addUserBlock(text, "")
 		m.scrollTranscriptToBottom()
 		return m.interjectCommand(text, domain.InboxNextStep, actionInterject)
 	}
@@ -589,6 +604,7 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 		if event.Delta == nil {
 			return
 		}
+		m.modelRetry = nil
 		if event.Delta.ReasoningSummary != "" {
 			m.reasoningSummary += event.Delta.ReasoningSummary
 		}
@@ -605,7 +621,15 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) {
 			)
 		}
 
+	case domain.EventModelRetry:
+		if event.Retry == nil {
+			return
+		}
+		retry := *event.Retry
+		m.modelRetry = &retry
+
 	case domain.EventModelCompleted:
+		m.modelRetry = nil
 		if event.Usage != nil {
 			if tokens := contextUsageTokens(*event.Usage); tokens > 0 {
 				m.contextUsedTokens = tokens
@@ -698,10 +722,11 @@ func contextUsageTokens(usage domain.LLMUsage) int {
 	return usage.InputTokens + usage.OutputTokens
 }
 
-// resetReasoning 清空当前步骤的推理摘要和原始思考。
+// resetReasoning 清空当前步骤的推理摘要、原始思考和重试提示。
 func (m *model) resetReasoning() {
 	m.reasoningSummary = ""
 	m.reasoningRaw = ""
+	m.modelRetry = nil
 }
 
 // completeAssistantMessage 用完整模型消息校准已流式展示的正文。

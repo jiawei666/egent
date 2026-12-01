@@ -81,8 +81,6 @@ type palette struct {
 	border string
 	// composerBorder 是输入框卡片边框颜色。
 	composerBorder string
-	// userRule 是用户输入块上下分隔线的颜色。
-	userRule string
 	// diffAddSurface 是新增行的底色。
 	diffAddSurface string
 	// diffRemoveSurface 是删除行的底色。
@@ -122,7 +120,6 @@ func currentPalette() palette {
 			warning:           colorMustard,
 			border:            "#3A3943",
 			composerBorder:    "#4A4658",
-			userRule:          "#5F4FE0",
 			diffAddSurface:    "#3A6F59",
 			diffRemoveSurface: "#7A3F4B",
 			selectionSurface:  "#2C2549",
@@ -148,7 +145,6 @@ func currentPalette() palette {
 		warning:           "#8A6500",
 		border:            "#D5D2DC",
 		composerBorder:    "#D6D1DF",
-		userRule:          "#5438E8",
 		diffAddSurface:    "#CDEEDB",
 		diffRemoveSurface: "#F7D1D7",
 		selectionSurface:  "#EFEBFF",
@@ -171,10 +167,8 @@ type theme struct {
 	title lipgloss.Style
 	// prompt 是用户输入提示符样式。
 	prompt lipgloss.Style
-	// user 是用户消息样式。
-	user lipgloss.Style
-	// userRule 是用户输入块上下分隔线样式。
-	userRule lipgloss.Style
+	// userBlock 是用户输入块的反色底色样式。
+	userBlock lipgloss.Style
 	// text 是正文样式。
 	text lipgloss.Style
 	// muted 是次要文本样式。
@@ -197,6 +191,8 @@ type theme struct {
 	border lipgloss.Style
 	// composerEdge 是输入框卡片边框样式。
 	composerEdge lipgloss.Style
+	// composerEdgeFocused 是输入框聚焦时的卡片边框样式。
+	composerEdgeFocused lipgloss.Style
 	// diffAdd 是新增行样式。
 	diffAdd lipgloss.Style
 	// diffRemove 是删除行样式。
@@ -226,11 +222,8 @@ func newTheme() theme {
 		prompt: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.primary)).
 			Bold(true),
-		user: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(colors.text)).
-			Bold(true),
-		userRule: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(colors.userRule)),
+		userBlock: lipgloss.NewStyle().
+			Reverse(true),
 		text: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.text)),
 		muted: lipgloss.NewStyle().
@@ -254,6 +247,8 @@ func newTheme() theme {
 			Foreground(lipgloss.Color(colors.border)),
 		composerEdge: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.composerBorder)),
+		composerEdgeFocused: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.primary)),
 		diffAdd: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.text)).
 			Background(lipgloss.Color(colors.diffAddSurface)),

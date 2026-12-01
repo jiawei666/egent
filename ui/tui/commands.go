@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
 )
@@ -13,6 +14,8 @@ import (
 const (
 	// sessionEventBatchSize 是一次界面更新最多消费的会话事件数。
 	sessionEventBatchSize = 64
+	// sessionTitleMaxWidth 是用首轮输入生成会话标题时的最大显示宽度。
+	sessionTitleMaxWidth = 40
 )
 
 // waitForSessionEvents 等待当前代次的会话事件，并尽可能批量取走已排队事件。
@@ -83,16 +86,17 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 	needsCreate := sessionID == ""
 	needsSubscription := m.subscription == nil
 	agentName := m.agentName
+	title := sessionTitleFromInput(sessionTitle, text)
 
 	return func() tea.Msg {
 		session := domain.Session{
 			ID:                 sessionID,
-			Title:              sessionTitle,
+			Title:              title,
 			InitialInstruction: initialInstruction,
 		}
 		if needsCreate {
 			created, err := client.CreateSession(ctx, runtime.CreateSessionRequest{
-				Title:              sessionTitle,
+				Title:              title,
 				InitialInstruction: initialInstruction,
 			})
 			if err != nil {
@@ -163,6 +167,21 @@ func (m *model) interjectCommand(
 			err:    err,
 		}
 	}
+}
+
+// sessionTitleFromInput 用首轮用户输入生成会话标题。
+//
+// 多行输入折叠为单行，空白输入沿用 fallback；超长标题按显示宽度截断，
+// 避免恢复列表被单条会话占满一整行。
+func sessionTitleFromInput(fallback string, input string) string {
+	title := oneLine(input)
+	if title == "" {
+		return fallback
+	}
+	if ansi.StringWidth(title) <= sessionTitleMaxWidth {
+		return title
+	}
+	return ansi.Truncate(title, sessionTitleMaxWidth, "…")
 }
 
 // userMessage 构造直接用户输入消息。

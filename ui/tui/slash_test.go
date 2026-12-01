@@ -126,7 +126,7 @@ func TestSlashMenuSelectsResumeAndLoadsSessions(t *testing.T) {
 
 	updated, _ := current.Update(tea.KeyMsg{
 		Type:  tea.KeyRunes,
-		Runes: []rune("/"),
+		Runes: []rune("/resume"),
 	})
 	current = updated.(*model)
 	if current.slashMode != slashMenuCommands {
@@ -506,5 +506,230 @@ func TestStaleSessionMessagesAreIgnored(t *testing.T) {
 	current = updated.(*model)
 	if current.sessionClosed {
 		t.Fatal("stale session close marked current subscription closed")
+	}
+}
+
+// TestSlashNewStartsFreshLazySession 验证 /new 关闭当前订阅、清空会话状态和
+// transcript，回到下次提交才创建会话的初始状态。
+func TestSlashNewStartsFreshLazySession(t *testing.T) {
+	manager := runtime.NewManager()
+	session, err := manager.CreateSession(
+		context.Background(),
+		runtime.CreateSessionRequest{Title: "old work"},
+	)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	subscription, err := manager.SubscribeSession(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("subscribe session: %v", err)
+	}
+
+	current := testModel(t)
+	current.sessionID = session.ID
+	current.sessionTitle = "old work"
+	current.sessionReady = true
+	current.subscription = subscription
+	current.events = subscription.Events()
+	current.contextUsedTokens = 42_000
+	current.inputHistory = []string{"旧输入"}
+	current.addUserBlock("旧会话内容", "")
+
+	current.composer.SetValue("/new")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+
+	if command != nil {
+		t.Fatalf("new session command = %v, want no async command", command)
+	}
+	if current.sessionID != "" || current.sessionReady {
+		t.Fatalf(
+			"session = %q ready = %t, want empty lazy session",
+			current.sessionID,
+			current.sessionReady,
+		)
+	}
+	if current.sessionTitle != textNewSession {
+		t.Fatalf(
+			"session title = %q, want %q",
+			current.sessionTitle,
+			textNewSession,
+		)
+	}
+	if current.subscription != nil || current.events != nil {
+		t.Fatal("new session kept the old subscription")
+	}
+	if err := subscription.Err(); err != nil {
+		t.Fatalf("old subscription close err = %v, want nil", err)
+	}
+	if len(current.blocks) != 0 {
+		t.Fatalf("blocks = %d, want cleared transcript", len(current.blocks))
+	}
+	if current.contextUsedTokens != 0 {
+		t.Fatalf("context tokens = %d, want reset", current.contextUsedTokens)
+	}
+	if len(current.inputHistory) != 0 {
+		t.Fatalf("input history = %#v, want cleared", current.inputHistory)
+	}
+	if value := current.composer.Value(); value != "" {
+		t.Fatalf("composer value = %q, want reset", value)
+	}
+	if transcript := ansi.Strip(current.transcriptView()); strings.Contains(
+		transcript,
+		"旧会话内容",
+	) {
+		t.Fatalf("transcript = %q, want old blocks removed", transcript)
+	}
+}
+
+// TestSlashNewBlockedWhileRunning 验证运行中的轮次不会被 /new 中断。
+func TestSlashNewBlockedWhileRunning(t *testing.T) {
+	current := testModel(t)
+	current.sessionID = "session-running"
+	current.running = true
+	current.composer.SetValue("/new")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+
+	if command != nil {
+		t.Fatalf("blocked new command = %v, want no command", command)
+	}
+	if current.sessionID != "session-running" || !current.running {
+		t.Fatalf(
+			"session = %q running = %t, want running session kept",
+			current.sessionID,
+			current.running,
+		)
+	}
+	if transcript := ansi.Strip(current.transcriptView()); !strings.Contains(
+		transcript,
+		textSlashNewBusy,
+	) {
+		t.Fatalf("transcript = %q, want busy notice", transcript)
+	}
+}
+
+// TestSlashCommandsMarkedUnavailableWhileRunning 验证轮次运行中命令菜单把
+// 不可用命令标记为运行中不可用，并且不显示选中高亮。
+func TestSlashCommandsMarkedUnavailableWhileRunning(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.composer.SetValue("/")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	for _, command := range current.slashCommands {
+		want := "/" + command.name + "  " + command.description +
+			" " + textSlashCommandBusySuffix
+		if !strings.Contains(menu, want) {
+			t.Fatalf("slash menu = %q, want %q", menu, want)
+		}
+	}
+	if strings.Contains(menu, "›") {
+		t.Fatalf("slash menu = %q, want no highlighted command while running", menu)
+	}
+	if !strings.Contains(menu, textSlashCommandsBusyHint) {
+		t.Fatalf("slash menu = %q, want busy hint", menu)
+	}
+}
+
+// TestSlashCommandsAvailableWhenIdle 验证空闲时命令菜单不出现不可用标记，
+// 并保持默认选中第一项。
+func TestSlashCommandsAvailableWhenIdle(t *testing.T) {
+	current := testModel(t)
+	current.composer.SetValue("/")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if strings.Contains(menu, textSlashCommandBusySuffix) {
+		t.Fatalf("slash menu = %q, want no unavailable marker", menu)
+	}
+	if !strings.Contains(menu, "› /"+current.slashCommands[0].name) {
+		t.Fatalf("slash menu = %q, want first command highlighted", menu)
+	}
+	if !strings.Contains(menu, textSlashCommandsHint) {
+		t.Fatalf("slash menu = %q, want default hint", menu)
+	}
+}
+
+// TestSlashSelectionSkipsUnavailableCommands 验证运行中默认选中项和上下键
+// 都会跳过不可用命令，只停在允许运行中执行的命令上。
+func TestSlashSelectionSkipsUnavailableCommands(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.slashCommands = []slashCommand{
+		{name: "new", description: "new session", busyNotice: textSlashNewBusy},
+		{name: "demo", description: "safe demo", allowRunning: true},
+	}
+	current.composer.SetValue("/")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	if current.slashSelection != 1 {
+		t.Fatalf(
+			"slash selection = %d, want the running-safe command",
+			current.slashSelection,
+		)
+	}
+	current.moveSlashSelection(1)
+	if current.slashSelection != 1 {
+		t.Fatalf(
+			"slash selection = %d after wrap, want running-safe command kept",
+			current.slashSelection,
+		)
+	}
+	current.moveSlashSelection(-1)
+	if current.slashSelection != 1 {
+		t.Fatalf(
+			"slash selection = %d after reverse wrap, want running-safe command kept",
+			current.slashSelection,
+		)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "› /demo") {
+		t.Fatalf("slash menu = %q, want running-safe command highlighted", menu)
+	}
+	if !strings.Contains(
+		menu,
+		"/new  new session "+textSlashCommandBusySuffix,
+	) {
+		t.Fatalf("slash menu = %q, want unavailable command marked", menu)
+	}
+}
+
+// TestSlashUnavailableCommandShowsOwnNotice 验证运行中执行不可用命令会给出
+// 该命令自己的提示，且不切换会话。
+func TestSlashUnavailableCommandShowsOwnNotice(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.sessionID = "session-running"
+	current.composer.SetValue("/resume")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+
+	if command != nil {
+		t.Fatalf("blocked resume command = %v, want no command", command)
+	}
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want menu closed after notice", current.slashMode)
+	}
+	if current.sessionID != "session-running" {
+		t.Fatalf("session = %q, want running session kept", current.sessionID)
+	}
+	if transcript := ansi.Strip(current.transcriptView()); !strings.Contains(
+		transcript,
+		textSlashBusy,
+	) {
+		t.Fatalf("transcript = %q, want resume busy notice", transcript)
 	}
 }

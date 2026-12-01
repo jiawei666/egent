@@ -509,8 +509,8 @@ func TestSubmitScrollsTranscriptToBottom(t *testing.T) {
 	}
 }
 
-// TestStatusGroupHasGapAboveTranscript 验证状态行和输入卡片作为一组，
-// 与上方对话之间保留一行间隔，状态行仍紧贴输入卡片。
+// TestStatusGroupHasGapAboveTranscript 验证运行状态位于输入框上方，
+// 整组与上方对话之间保留一行间隔。
 func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	current := testModel(t)
 	current.addBlock(&block{
@@ -533,6 +533,12 @@ func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	if statusIndex < 2 || statusIndex+1 >= len(lines) {
 		t.Fatalf("status line index = %d, lines = %d", statusIndex, len(lines))
 	}
+	if strings.Contains(lines[statusIndex], "╭") {
+		t.Fatalf(
+			"status line = %q, want a separate row above the composer",
+			lines[statusIndex],
+		)
+	}
 	if strings.TrimSpace(lines[statusIndex-1]) != "" {
 		t.Fatalf("status group has no blank gap above it: %q", lines[statusIndex-1])
 	}
@@ -542,9 +548,10 @@ func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 			lines[statusIndex-2],
 		)
 	}
-	if !strings.HasPrefix(lines[statusIndex+1], " ╭") {
+	indent, _, _ := composerLayout(current.width)
+	if !strings.HasPrefix(lines[statusIndex+1], strings.Repeat(" ", indent)+"╭") {
 		t.Fatalf(
-			"status is not flush with composer: %q",
+			"line below the status = %q, want composer top border",
 			lines[statusIndex+1],
 		)
 	}
@@ -580,29 +587,32 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 			current.completedElapsed,
 		)
 	}
-	status := ansi.Strip(current.statusView())
-	if !strings.Contains(
-		status,
-		"完成 · 耗时 "+formatElapsed(current.completedElapsed),
-	) {
-		t.Fatalf("completed status = %q, want elapsed time", status)
+	wantElapsed := formatElapsedShort(current.completedElapsed)
+	if got := ansi.Strip(current.composerElapsedLabel()); got != wantElapsed {
+		t.Fatalf("completed elapsed = %q, want %q", got, wantElapsed)
 	}
 
 	lines := strings.Split(ansi.Strip(current.View()), "\n")
 	statusIndex := -1
 	for index, line := range lines {
-		if strings.Contains(line, "完成 · 耗时") {
+		if strings.Contains(line, wantElapsed) {
 			statusIndex = index
 			break
 		}
 	}
-	if statusIndex < 1 || statusIndex+1 >= len(lines) {
+	if statusIndex < 2 || statusIndex+1 >= len(lines) {
 		t.Fatalf("completed status line index = %d, lines = %d", statusIndex, len(lines))
+	}
+	if !strings.Contains(lines[statusIndex], "╭ ") {
+		t.Fatalf(
+			"completed status = %q, want elapsed in the top border",
+			lines[statusIndex],
+		)
 	}
 	if strings.TrimSpace(lines[statusIndex-1]) != "" {
 		t.Fatalf("completed status has no gap above it: %q", lines[statusIndex-1])
 	}
-	if !strings.HasPrefix(lines[statusIndex+1], " ╭") {
+	if !strings.Contains(lines[statusIndex+1], "│") {
 		t.Fatalf(
 			"completed status is not directly above composer: %q",
 			lines[statusIndex+1],
@@ -798,6 +808,77 @@ func TestTurnStartedActivatesQueuedUserBlocks(t *testing.T) {
 		if currentBlock.kind == blockUser && currentBlock.meta != "" {
 			t.Fatalf("user block meta = %q, want empty", currentBlock.meta)
 		}
+	}
+}
+
+// TestModelRetryEventUsesDynamicStatus 验证重试事件只更新运行状态栏，
+// 并依次展示下一次尝试序号和退避时间。
+func TestModelRetryEventUsesDynamicStatus(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.startedAt = time.Now()
+	current.handleSessionEvent(sessionEvent(
+		"turn-retry",
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelRetry,
+			Retry: &domain.ModelRetry{
+				Attempt:     2,
+				MaxAttempts: 3,
+				Delay:       100 * time.Millisecond,
+				Err:         errors.New("connection reset"),
+			},
+		},
+	))
+
+	status := ansi.Strip(current.statusView())
+	if !strings.Contains(status, "重试 2/3") ||
+		!strings.Contains(status, "100ms 后") {
+		t.Fatalf("status = %q, want first retry progress", status)
+	}
+	if strings.Contains(status, "connection reset") {
+		t.Fatalf("status = %q, want retry reason omitted", status)
+	}
+	if transcript := plainTranscript(current); strings.Contains(transcript, "重试") {
+		t.Fatalf("transcript = %q, want retry state outside transcript", transcript)
+	}
+
+	current.handleSessionEvent(sessionEvent(
+		"turn-retry",
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelRetry,
+			Retry: &domain.ModelRetry{
+				Attempt:     3,
+				MaxAttempts: 3,
+				Delay:       200 * time.Millisecond,
+				Err:         errors.New("connection reset"),
+			},
+		},
+	))
+	status = ansi.Strip(current.statusView())
+	if !strings.Contains(status, "重试 3/3") ||
+		!strings.Contains(status, "200ms 后") {
+		t.Fatalf("status = %q, want second retry progress", status)
+	}
+	if strings.Contains(status, "重试 2/3") {
+		t.Fatalf("status = %q, want previous retry replaced", status)
+	}
+
+	current.handleSessionEvent(sessionEvent(
+		"turn-retry",
+		1,
+		domain.TurnEvent{
+			Type:  domain.EventModelDelta,
+			Delta: &domain.LLMDelta{ReasoningSummary: "checking the result"},
+		},
+	))
+	status = ansi.Strip(current.statusView())
+	if strings.Contains(status, "重试") {
+		t.Fatalf("status = %q, want retry state cleared after output", status)
+	}
+	if !strings.Contains(status, "checking the result") {
+		t.Fatalf("status = %q, want reasoning preview restored", status)
 	}
 }
 
@@ -1072,30 +1153,30 @@ func TestErrorBlockShowsDebugIdentifiers(t *testing.T) {
 	}
 }
 
-// TestFooterKeepsShortcutsAtEightyColumns 验证八十列时同时保留快捷键、
-// session 和下方的目录信息。
-func TestFooterKeepsShortcutsAtEightyColumns(t *testing.T) {
+// TestFooterShowsModelDirectoryContextAndBranch 验证输入框下方保留模型名和
+// 工作目录行，并在下一行左侧显示上下文占用、右侧显示当前分支。
+func TestFooterShowsModelDirectoryContextAndBranch(t *testing.T) {
 	current := testModel(t)
 	current.width = 80
-	current.workingDirectory = "/a/very/long/working/directory/that/does/not/fit"
+	current.gitBranch = "feature/composer-layout"
 	current.relayout()
 
 	footer := ansi.Strip(current.footerView())
 	lines := strings.Split(footer, "\n")
 	if len(lines) != 2 {
-		t.Fatalf("footer lines = %d, want model and directory rows", len(lines))
+		t.Fatalf("footer = %q, want model and context rows", footer)
 	}
-	if !strings.Contains(lines[0], "Enter 发送") {
-		t.Fatalf("footer model line = %q, want send shortcut", lines[0])
+	if !strings.HasPrefix(lines[0], current.modelName) {
+		t.Fatalf("footer model line = %q, want model name", lines[0])
 	}
-	if strings.Contains(lines[0], "Ctrl+T") {
-		t.Fatalf("footer model line = %q, want removed Ctrl+T omitted", lines[0])
+	if !strings.HasSuffix(lines[0], current.workingDirectory) {
+		t.Fatalf("footer model line = %q, want right-aligned directory", lines[0])
 	}
-	if !strings.Contains(lines[0], "test-model · "+current.sessionID) {
-		t.Fatalf("footer model line = %q, want session next to model", lines[0])
+	if !strings.HasPrefix(lines[1], "CTX ") {
+		t.Fatalf("footer context line = %q, want context usage first", lines[1])
 	}
-	if !strings.HasPrefix(lines[1], "└─ "+current.workingDirectory) {
-		t.Fatalf("footer directory line = %q, want directory below model", lines[1])
+	if !strings.HasSuffix(lines[1], current.gitBranch) {
+		t.Fatalf("footer context line = %q, want right-aligned branch", lines[1])
 	}
 	for _, line := range lines {
 		if width := ansi.StringWidth(line); width > current.width {
@@ -1104,14 +1185,15 @@ func TestFooterKeepsShortcutsAtEightyColumns(t *testing.T) {
 	}
 }
 
-// TestFooterShowsContextUsageAfterModelResponse 验证底部目录行展示最近一次
-// 模型调用报告的真实上下文占用。
+// TestFooterShowsContextUsageAfterModelResponse 验证底部左侧展示最近一次模型
+// 调用报告的真实上下文占用。
 func TestFooterShowsContextUsageAfterModelResponse(t *testing.T) {
 	current := testModel(t)
 	current.width = 96
+	current.gitBranch = "main"
 	current.relayout()
 
-	if footer := ansi.Strip(current.footerView()); !strings.Contains(footer, "上下文 --") {
+	if footer := ansi.Strip(current.footerView()); !strings.Contains(footer, "CTX ") {
 		t.Fatalf("footer = %q, want pending context usage", footer)
 	}
 
@@ -1135,32 +1217,95 @@ func TestFooterShowsContextUsageAfterModelResponse(t *testing.T) {
 	))
 
 	footer := ansi.Strip(current.footerView())
-	if !strings.Contains(footer, "上下文 10% · 12.8k / 128k") {
-		t.Fatalf("footer = %q, want context usage and token counts", footer)
+	lines := strings.Split(footer, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("footer = %q, want model and context rows", footer)
 	}
-	for _, line := range strings.Split(footer, "\n") {
+	bar := strings.Repeat(contextBarFilled, 1) +
+		strings.Repeat(contextBarEmpty, contextBarCells-1)
+	if !strings.HasPrefix(lines[1], "CTX "+bar+" 10%") {
+		t.Fatalf("footer context line = %q, want usage and percent", lines[1])
+	}
+	if !strings.HasSuffix(lines[1], "main") {
+		t.Fatalf("footer context line = %q, want current branch", lines[1])
+	}
+	for _, line := range lines {
 		if width := ansi.StringWidth(line); width > current.width {
 			t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
 		}
 	}
 }
 
-// TestFooterContextUsageDegradesToPercent 验证窄终端保留上下文百分比，
-// 优先压缩工作目录和 token 明细。
-func TestFooterContextUsageDegradesToPercent(t *testing.T) {
+// TestFooterContextUsageDegradesOnNarrowTerminal 验证窄终端优先丢弃进度条，
+// 保留上下文百分比，分支仍右对齐。
+func TestFooterContextUsageDegradesOnNarrowTerminal(t *testing.T) {
 	current := testModel(t)
 	current.contextUsedTokens = 12_800
-	current.width = 24
+	current.gitBranch = "main"
 
-	line := ansi.Strip(current.footerDirectoryLine(current.width))
-	if !strings.Contains(line, "上下文 10%") {
-		t.Fatalf("footer directory line = %q, want compact context usage", line)
+	bar := strings.Repeat(contextBarFilled, 1) +
+		strings.Repeat(contextBarEmpty, contextBarCells-1)
+	current.width = 30
+	line := ansi.Strip(current.footerContextLine(30))
+	if !strings.HasPrefix(line, "CTX "+bar+" 10%") {
+		t.Fatalf("footer = %q, want progress bar and percent", line)
 	}
-	if strings.Contains(line, "12.8k") {
-		t.Fatalf("footer directory line = %q, want token detail dropped", line)
+	if !strings.HasSuffix(line, "main") {
+		t.Fatalf("footer = %q, want branch suffix", line)
 	}
-	if width := ansi.StringWidth(line); width > current.width {
-		t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
+
+	current.width = 20
+	compact := ansi.Strip(current.footerContextLine(20))
+	if !strings.HasPrefix(compact, "CTX 10%") {
+		t.Fatalf("compact footer = %q, want percent only", compact)
+	}
+	if width := ansi.StringWidth(compact); width > 20 {
+		t.Fatalf("compact footer width = %d, want at most 20", width)
+	}
+}
+
+// TestStatusLineShowsRunningStateWithoutContext 验证运行状态在输入框上方
+// 单独一行展示，不占用底部上下文行。
+func TestStatusLineShowsRunningStateWithoutContext(t *testing.T) {
+	current := testModel(t)
+	current.width = 96
+	current.running = true
+	current.startedAt = time.Now()
+	current.relayout()
+
+	status := ansi.Strip(current.statusLineView())
+	if !strings.Contains(status, textStatusWorking) {
+		t.Fatalf("status line = %q, want running state", status)
+	}
+	if strings.Contains(status, "CTX ") {
+		t.Fatalf("status line = %q, want context usage kept in the footer", status)
+	}
+	if footer := ansi.Strip(current.footerView()); !strings.Contains(footer, "CTX ") {
+		t.Fatalf("footer = %q, want context usage while running", footer)
+	}
+}
+
+// TestComposerTopLineShowsElapsedOnTheLeft 验证完成耗时左对齐在输入框上边框，
+// 且不再使用时钟图标。
+func TestComposerTopLineShowsElapsedOnTheLeft(t *testing.T) {
+	current := testModel(t)
+	current.width = 80
+	current.completedElapsed = 3200 * time.Millisecond
+	current.relayout()
+
+	wantElapsed := formatElapsedShort(current.completedElapsed)
+	if strings.Contains(wantElapsed, textElapsedIcon) {
+		t.Fatalf("elapsed label = %q, want no clock icon", wantElapsed)
+	}
+	topLine := strings.TrimLeft(
+		strings.Split(ansi.Strip(current.composerFrame()), "\n")[0],
+		" ",
+	)
+	if !strings.HasPrefix(topLine, "╭ "+wantElapsed+" ─") {
+		t.Fatalf("top border = %q, want elapsed after the corner", topLine)
+	}
+	if strings.Contains(topLine, textElapsedIcon) {
+		t.Fatalf("top border = %q, want no clock icon", topLine)
 	}
 }
 
@@ -1204,7 +1349,8 @@ func TestComposerGroupsInputAndFooter(t *testing.T) {
 	lines := strings.Split(dock, "\n")
 	body := ansi.Strip(lines[1])
 	footer := ansi.Strip(lines[3])
-	directory := ansi.Strip(lines[4])
+	contextLine := ansi.Strip(lines[4])
+	topLine := ansi.Strip(lines[0])
 	bodyPrefix := strings.Repeat(" ", indent) + "│ "
 	if !strings.HasPrefix(body, bodyPrefix) {
 		t.Fatalf("composer body = %q, want tight padding prefix %q", body, bodyPrefix)
@@ -1213,39 +1359,46 @@ func TestComposerGroupsInputAndFooter(t *testing.T) {
 	if !strings.HasPrefix(footer, footerPrefix) {
 		t.Fatalf("composer footer = %q, want aligned caption prefix %q", footer, footerPrefix)
 	}
-	if !strings.HasPrefix(directory, footerPrefix+"└─ ") {
+	if !strings.HasPrefix(topLine, strings.Repeat(" ", indent)+"╭─") {
 		t.Fatalf(
-			"composer directory = %q, want aligned path below model",
-			directory,
+			"composer top border = %q, want a plain top border without elapsed",
+			topLine,
 		)
 	}
 	if strings.HasPrefix(footer, bodyPrefix) {
 		t.Fatalf("composer footer = %q, want caption outside the input border", footer)
 	}
-	if !strings.Contains(footer, current.modelName) ||
-		!strings.Contains(footer, current.sessionID) {
-		t.Fatalf("composer footer = %q, want model and session info", footer)
+	if !strings.Contains(footer, current.modelName) {
+		t.Fatalf("composer footer = %q, want model info", footer)
 	}
-	if strings.Contains(footer, current.workingDirectory) {
-		t.Fatalf("composer footer = %q, want directory on its own row", footer)
+	if !strings.HasSuffix(footer, current.workingDirectory) {
+		t.Fatalf("composer footer = %q, want directory on the same row", footer)
 	}
-	if !strings.Contains(directory, current.workingDirectory) {
-		t.Fatalf("composer directory = %q, want working directory", directory)
+	if strings.Contains(footer, current.sessionID) {
+		t.Fatalf("composer footer = %q, want session id hidden", footer)
 	}
-	directoryPrefix := strings.Repeat(" ", indent+2) +
-		current.theme.directory.Render("└─ "+current.workingDirectory)
-	if !strings.HasPrefix(lines[4], directoryPrefix) {
+	if !strings.HasPrefix(contextLine, footerPrefix+"CTX ") {
 		t.Fatalf(
-			"composer directory = %q, want prefix %q",
-			lines[4],
-			directoryPrefix,
+			"composer context line = %q, want context usage after the caption prefix",
+			contextLine,
 		)
 	}
-	if !strings.Contains(directory, "上下文 --") {
-		t.Fatalf("composer directory = %q, want context usage", directory)
+	if current.gitBranch != "" && !strings.HasSuffix(contextLine, current.gitBranch) {
+		t.Fatalf("composer context line = %q, want branch suffix", contextLine)
+	}
+	branchSuffix := current.theme.directory.Render(current.gitBranch)
+	if current.gitBranch != "" && !strings.HasSuffix(lines[4], branchSuffix) {
+		t.Fatalf(
+			"composer context line = %q, want branch style suffix %q",
+			lines[4],
+			branchSuffix,
+		)
 	}
 	if len(lines) != 5 {
-		t.Fatalf("composer dock height = %d lines, want card plus footer caption", len(lines))
+		t.Fatalf(
+			"composer dock height = %d lines, want card plus two footer rows",
+			len(lines),
+		)
 	}
 	if indent != 1 {
 		t.Fatalf("composer indent = %d, want 1", indent)
@@ -1374,25 +1527,35 @@ func TestComposerHeightCountsSoftWrappedLines(t *testing.T) {
 	}
 }
 
-// TestFooterPrioritizesSessionIDOnNarrowTerminal 验证底部栏空间不足时不会只保留
-// 快捷键而把 session 标识整段丢掉。
-func TestFooterPrioritizesSessionIDOnNarrowTerminal(t *testing.T) {
+// TestFooterKeepsBranchOnNarrowTerminal 验证底部栏空间不足时仍保留当前分支，
+// 并截断分支文本，不再展示 session 标识。
+func TestFooterKeepsBranchOnNarrowTerminal(t *testing.T) {
 	current := testModel(t)
-	current.width = 70
+	current.width = 30
 	current.height = 24
 	current.modelName = "very-long-model-name"
 	current.sessionID = "session_1234567890abcdef12345678"
-	current.workingDirectory = "/a/very/long/working/directory/that/does/not/fit"
+	current.gitBranch = "feature/a-very-long-branch-name"
 	current.relayout()
 
 	footer := ansi.Strip(current.footerView())
-	if !strings.Contains(footer, current.sessionID) {
-		t.Fatalf("footer = %q, want session id", footer)
+	lines := strings.Split(footer, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("footer = %q, want model and context rows", footer)
 	}
-	if strings.Contains(footer, "Enter 发送") {
-		t.Fatalf("footer = %q, want shortcuts dropped before session id", footer)
+	if !strings.HasPrefix(lines[0], current.modelName) {
+		t.Fatalf("footer model line = %q, want model name", lines[0])
 	}
-	for _, line := range strings.Split(footer, "\n") {
+	if !strings.Contains(lines[0], "…") {
+		t.Fatalf("footer model line = %q, want truncated directory", lines[0])
+	}
+	if strings.Contains(footer, current.sessionID) {
+		t.Fatalf("footer = %q, want session id hidden", footer)
+	}
+	if !strings.HasSuffix(lines[1], "…") {
+		t.Fatalf("footer context line = %q, want truncated branch", lines[1])
+	}
+	for _, line := range lines {
 		if width := ansi.StringWidth(line); width > current.width {
 			t.Fatalf("footer width = %d, terminal width = %d", width, current.width)
 		}
@@ -1460,5 +1623,66 @@ func TestWelcomeAndComposerStayEnglish(t *testing.T) {
 			"composer placeholder = %q, want English prompt",
 			current.composer.Placeholder,
 		)
+	}
+}
+
+// TestComposerEdgeFollowsFocus 验证输入框聚焦时使用主色边框，失焦时回到淡色。
+func TestComposerEdgeFollowsFocus(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+
+	current.composer.Blur()
+	current.syncComposerFocus()
+	if current.composerFocused {
+		t.Fatal("composer still focused after blur")
+	}
+	blurred := lastSGRBefore(current.composerEdge().Render("x"), "x")
+	if want := lastSGRBefore(current.theme.composerEdge.Render("x"), "x"); blurred != want {
+		t.Fatalf("blurred edge style = %q, want %q", blurred, want)
+	}
+
+	current.composer.Focus()
+	current.syncComposerFocus()
+	if !current.composerFocused {
+		t.Fatal("composer not focused after focus")
+	}
+	focused := lastSGRBefore(current.composerEdge().Render("x"), "x")
+	if want := lastSGRBefore(
+		current.theme.composerEdgeFocused.Render("x"),
+		"x",
+	); focused != want {
+		t.Fatalf("focused edge style = %q, want %q", focused, want)
+	}
+	if focused == blurred {
+		t.Fatalf("focused edge style = %q, want a distinct focus color", focused)
+	}
+}
+
+// TestRunningStatusShowsSpinner 验证运行状态行左侧显示转圈动画。
+func TestRunningStatusShowsSpinner(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	current.startedAt = time.Now()
+	current.relayout()
+
+	status := ansi.Strip(current.statusLineView())
+	if !strings.Contains(status, textStatusWorking) {
+		t.Fatalf("status line = %q, want running state", status)
+	}
+	found := false
+	for _, frame := range []string{"⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"} {
+		if strings.Contains(status, frame) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("status line = %q, want a spinner frame", status)
+	}
+	if frame := ansi.Strip(current.composerFrame()); strings.Contains(
+		frame,
+		textStatusWorking,
+	) {
+		t.Fatalf("composer frame = %q, want status outside the border", frame)
 	}
 }
