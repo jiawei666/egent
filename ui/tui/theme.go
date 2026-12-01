@@ -2,11 +2,16 @@
 package tui
 
 import (
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 const (
@@ -39,8 +44,6 @@ const (
 	draculaOrange = "#FFB86C"
 	// draculaYellow 是 Dracula 深色色板的黄色。
 	draculaYellow = "#F1FA8C"
-	// draculaBackground 是 Dracula 深色主题的背景色。
-	draculaBackground = "#282A36"
 	// alucardPink 是 Alucard 浅色色板的粉色。
 	alucardPink = "#A3144D"
 	// alucardPurple 是 Alucard 浅色色板的紫色。
@@ -53,8 +56,34 @@ const (
 	alucardOrange = "#A34D14"
 	// alucardYellow 是 Alucard 浅色色板的黄色。
 	alucardYellow = "#846E15"
-	// alucardBackground 是 Alucard 浅色主题的背景色。
-	alucardBackground = "#FFFBEB"
+)
+
+const (
+	// surfaceAlphaSoft 是用户输入块等大面积底色的不透明度。
+	//
+	// 终端单元格没有 alpha 通道，把强调色按较低不透明度混进终端背景后，
+	// 底色会像一层薄雾而不是一整块实色。
+	surfaceAlphaSoft = 0.10
+	// surfaceAlphaSoftLight 是浅色终端上大面积底色的不透明度。
+	//
+	// 浅色背景上叠深色提升的对比度更高，所以取更小的值。
+	surfaceAlphaSoftLight = 0.05
+	// surfaceAlphaCode 是行内代码和代码块底色的不透明度。
+	surfaceAlphaCode = 0.06
+	// surfaceAlphaTint 是菜单选中行底色的不透明度。
+	surfaceAlphaTint = 0.16
+	// surfaceAlphaDiff 是 diff 增删行底色的不透明度，需要比留白底色更明显。
+	surfaceAlphaDiff = 0.30
+	// surfaceAlphaDiffLight 是浅色终端上 diff 增删行的不透明度。
+	surfaceAlphaDiffLight = 0.15
+	// surfaceTintLight 是深色终端上叠加的浅色薄层颜色。
+	surfaceTintLight = "#FFFFFF"
+	// surfaceTintDark 是浅色终端上叠加的深色薄层颜色。
+	surfaceTintDark = "#000000"
+	// fallbackDarkBackground 是无法读取终端背景时假设的深色背景。
+	fallbackDarkBackground = "#1E1E24"
+	// fallbackLightBackground 是无法读取终端背景时假设的浅色背景。
+	fallbackLightBackground = "#FCFCFD"
 )
 
 // palette 保存当前背景模式下的语义颜色。
@@ -79,9 +108,9 @@ type palette struct {
 	warning string
 	// border 是分割线和边框颜色。
 	border string
-	// userBlockForeground 是用户输入块的前景色，取终端背景的近似色。
+	// userBlockForeground 是用户输入块的前景色，沿用正文色。
 	userBlockForeground string
-	// userBlockBackground 是用户输入块的底色，由前景色混入少量背景得到。
+	// userBlockBackground 是用户输入块的半透明底色，由浅色薄层混入终端背景得到。
 	userBlockBackground string
 	// composerBorder 是输入框卡片边框颜色。
 	composerBorder string
@@ -89,9 +118,9 @@ type palette struct {
 	diffAddSurface string
 	// diffRemoveSurface 是删除行的底色。
 	diffRemoveSurface string
-	// selectionSurface 是菜单选中行的柔和底色。
+	// selectionSurface 是菜单选中行的半透明底色。
 	selectionSurface string
-	// codeSurface 是行内代码和代码块的背景色。
+	// codeSurface 是行内代码和代码块的半透明背景色。
 	codeSurface string
 	// markdownHeading1 是 Markdown 一级标题颜色。
 	markdownHeading1 string
@@ -111,6 +140,7 @@ type palette struct {
 
 // currentPalette 根据终端背景选择深色或浅色语义色。
 func currentPalette() palette {
+	background := terminalBackground()
 	if lipgloss.HasDarkBackground() {
 		return palette{
 			primary:             colorCharple,
@@ -123,13 +153,13 @@ func currentPalette() palette {
 			error:               colorSriracha,
 			warning:             colorMustard,
 			border:              "#3A3943",
-			userBlockForeground: "#282A36",
-			userBlockBackground: "#D5D4DA",
+			userBlockForeground: "#ECEBF0",
+			userBlockBackground: blendHex(background, surfaceTintLight, surfaceAlphaSoft),
 			composerBorder:      "#4A4658",
-			diffAddSurface:      "#3A6F59",
-			diffRemoveSurface:   "#7A3F4B",
-			selectionSurface:    "#2C2549",
-			codeSurface:         draculaBackground,
+			diffAddSurface:      blendHex(background, colorJulep, surfaceAlphaDiff),
+			diffRemoveSurface:   blendHex(background, colorSriracha, surfaceAlphaDiff),
+			selectionSurface:    blendHex(background, colorCharple, surfaceAlphaTint),
+			codeSurface:         blendHex(background, surfaceTintLight, surfaceAlphaCode),
 			markdownHeading1:    draculaPink,
 			markdownHeading2:    draculaPurple,
 			markdownHeading3:    draculaCyan,
@@ -150,13 +180,13 @@ func currentPalette() palette {
 		error:               "#B52342",
 		warning:             "#8A6500",
 		border:              "#D5D2DC",
-		userBlockForeground: "#FFFFFF",
-		userBlockBackground: "#3E3D44",
+		userBlockForeground: "#24232B",
+		userBlockBackground: blendHex(background, surfaceTintDark, surfaceAlphaSoftLight),
 		composerBorder:      "#D6D1DF",
-		diffAddSurface:      "#CDEEDB",
-		diffRemoveSurface:   "#F7D1D7",
-		selectionSurface:    "#EFEBFF",
-		codeSurface:         alucardBackground,
+		diffAddSurface:      blendHex(background, "#007A4D", surfaceAlphaDiffLight),
+		diffRemoveSurface:   blendHex(background, "#B52342", surfaceAlphaDiffLight),
+		selectionSurface:    blendHex(background, "#5438E8", surfaceAlphaTint),
+		codeSurface:         blendHex(background, surfaceTintDark, surfaceAlphaCode),
 		markdownHeading1:    alucardPink,
 		markdownHeading2:    alucardPurple,
 		markdownHeading3:    alucardCyan,
@@ -165,6 +195,72 @@ func currentPalette() palette {
 		markdownLink:        alucardCyan,
 		markdownQuote:       alucardYellow,
 	}
+}
+
+// terminalBackgroundColor 缓存在启动时探测到的终端背景色，探测失败时为空。
+var terminalBackgroundColor = sync.OnceValue(detectTerminalBackground)
+
+// terminalBackground 返回计算薄层底色时使用的终端背景色。
+func terminalBackground() string {
+	if detected := terminalBackgroundColor(); detected != "" {
+		return detected
+	}
+	if lipgloss.HasDarkBackground() {
+		return fallbackDarkBackground
+	}
+	return fallbackLightBackground
+}
+
+// detectTerminalBackground 读取终端背景色，无法确定时返回空字符串。
+//
+// 只有终端返回 24 位颜色时才采用实测值；其它情况（非交互终端、tmux 透传
+// 缺失、终端不支持 OSC 11）交给调用方退回固定假设值。
+func detectTerminalBackground() string {
+	output := lipgloss.DefaultRenderer().Output()
+	if output == nil {
+		return ""
+	}
+	rgb, ok := output.BackgroundColor().(termenv.RGBColor)
+	if !ok {
+		return ""
+	}
+	red, green, blue, parsed := parseHexColor(string(rgb))
+	if !parsed {
+		return ""
+	}
+	return fmt.Sprintf("#%02X%02X%02X", red, green, blue)
+}
+
+// blendHex 按不透明度把 tint 叠到 base 上，返回十六进制颜色。
+func blendHex(base string, tint string, alpha float64) string {
+	baseRed, baseGreen, baseBlue, ok := parseHexColor(base)
+	if !ok {
+		return tint
+	}
+	tintRed, tintGreen, tintBlue, ok := parseHexColor(tint)
+	if !ok {
+		return base
+	}
+	alpha = math.Max(0, math.Min(1, alpha))
+	blend := func(baseChannel int, tintChannel int) int {
+		mixed := float64(baseChannel)*(1-alpha) + float64(tintChannel)*alpha
+		return int(math.Round(mixed))
+	}
+	return fmt.Sprintf(
+		"#%02X%02X%02X",
+		blend(baseRed, tintRed),
+		blend(baseGreen, tintGreen),
+		blend(baseBlue, tintBlue),
+	)
+}
+
+// parseHexColor 把 #RRGGBB 解析为三个通道值。
+func parseHexColor(value string) (int, int, int, bool) {
+	encoded, err := strconv.ParseUint(strings.TrimPrefix(value, "#"), 16, 24)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	return int(encoded >> 16), int(encoded>>8) & 0xff, int(encoded) & 0xff, true
 }
 
 // theme 保存界面各区域的 Lip Gloss 样式。

@@ -397,18 +397,20 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 			modelParts := make([]domain.ContentPart, 0, len(results))
 			for _, result := range results {
 				fullParts = append(fullParts, domain.ToolResultPart{
-					CallID:  result.Call.CallID,
-					Content: result.Result.Content,
-					IsError: result.Result.IsError,
+					CallID:       result.Call.CallID,
+					Content:      result.Result.Content,
+					ContentParts: cloneContentParts(result.Result.ContentParts),
+					IsError:      result.Result.IsError,
 				})
 				admission := a.config.ContextManager.AdmitToolResult(
 					result.Call,
 					result.Result,
 				)
 				modelParts = append(modelParts, domain.ToolResultPart{
-					CallID:  result.Call.CallID,
-					Content: admission.Result.Content,
-					IsError: admission.Result.IsError,
+					CallID:       result.Call.CallID,
+					Content:      admission.Result.Content,
+					ContentParts: cloneContentParts(admission.Result.ContentParts),
+					IsError:      admission.Result.IsError,
 				})
 			}
 			fullToolMessage := domain.Message{
@@ -712,6 +714,14 @@ func addUsage(total *domain.LLMUsage, usage domain.LLMUsage) {
 	total.OutputTokens += usage.OutputTokens
 	total.TotalTokens += usage.TotalTokens
 	total.CachedInputTokens += usage.CachedInputTokens
+}
+
+// cloneContentParts 复制内容分段切片，避免工具结果和持久化消息共享可变状态。
+func cloneContentParts(parts []domain.ContentPart) []domain.ContentPart {
+	if len(parts) == 0 {
+		return nil
+	}
+	return append([]domain.ContentPart(nil), parts...)
 }
 
 // normalizeTurnMessages 为注入消息补齐标识、轮次归属、步骤序号和时间。

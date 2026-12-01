@@ -164,3 +164,25 @@ type actionDoneMessage struct {
 	// err 是动作失败原因。
 	err error
 }
+
+// imagePastedMessage 是剪贴板图片处理完成的结果。
+type imagePastedMessage struct {
+	// generation 是发起读取时的输入代次。
+	generation uint64
+	// images 是处理完成、等待附加到输入框的图片分段。
+	images []domain.ImagePart
+	// taskCount 是本次完成消息对应的图片任务数量。
+	taskCount int
+	// err 是读取剪贴板或处理图片的失败原因。
+	err error
+}
+
+// clipboardTextPastedMessage 是没有图片时从剪贴板读取文本的结果。
+type clipboardTextPastedMessage struct {
+	// generation 是发起读取时的输入代次。
+	generation uint64
+	// text 是要插入输入框的文本。
+	text string
+	// err 是读取剪贴板的失败原因。
+	err error
+}

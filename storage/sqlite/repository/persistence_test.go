@@ -124,6 +124,110 @@ func TestRepositoriesPreserveRawAndDeriveCompactedSurface(t *testing.T) {
 	}
 }
 
+// TestMessageStoreRoundTripsMultimodalParts 验证图片和文档分段可以无损持久化。
+func TestMessageStoreRoundTripsMultimodalParts(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	location := time.UTC
+	sessions := NewSessionStore(db, location)
+	messages := NewMessageStore(db, location)
+	ctx := context.Background()
+
+	if err := sessions.Create(ctx, &domain.Session{
+		ID:        "session-files",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	_, err := messages.Append(ctx, []domain.Message{
+		{
+			SessionID:    "session-files",
+			TurnID:       "turn-1",
+			TurnSequence: 1,
+			Role:         domain.RoleUser,
+			Parts: []domain.ContentPart{
+				domain.TextPart{Text: "inspect"},
+				domain.ImagePart{
+					URL:     "data:image/png;base64,image",
+					AltText: "screenshot",
+				},
+				domain.DocumentPart{
+					Base64Data: "cGRm",
+					FileName:   "report.pdf",
+					MediaType:  "application/pdf",
+				},
+			},
+			CreatedAt: time.Now(),
+		},
+		{
+			SessionID:    "session-files",
+			TurnID:       "turn-1",
+			TurnSequence: 1,
+			Role:         domain.RoleTool,
+			Parts: []domain.ContentPart{
+				domain.ToolResultPart{
+					CallID:  "call_1",
+					Content: "attached",
+					ContentParts: []domain.ContentPart{
+						domain.ImagePart{
+							URL: "https://example.com/tool-image.png",
+						},
+						domain.DocumentPart{
+							URL:       "https://example.com/tool-report.pdf",
+							FileName:  "tool-report.pdf",
+							MediaType: "application/pdf",
+						},
+					},
+				},
+			},
+			CreatedAt: time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Append() error = %v", err)
+	}
+
+	stored, err := messages.List(ctx, "session-files")
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("stored messages = %d, want 2", len(stored))
+	}
+	userParts := stored[0].Parts
+	if len(userParts) != 3 {
+		t.Fatalf("user parts = %d, want 3", len(userParts))
+	}
+	image, ok := userParts[1].(domain.ImagePart)
+	if !ok ||
+		image.URL != "data:image/png;base64,image" ||
+		image.AltText != "screenshot" {
+		t.Fatalf("stored image = %#v", userParts[1])
+	}
+	document, ok := userParts[2].(domain.DocumentPart)
+	if !ok ||
+		document.Base64Data != "cGRm" ||
+		document.FileName != "report.pdf" ||
+		document.MediaType != "application/pdf" {
+		t.Fatalf("stored document = %#v", userParts[2])
+	}
+	toolResult, ok := stored[1].Parts[0].(domain.ToolResultPart)
+	if !ok || len(toolResult.ContentParts) != 2 {
+		t.Fatalf("stored tool result = %#v", stored[1].Parts[0])
+	}
+	toolImage, ok := toolResult.ContentParts[0].(domain.ImagePart)
+	if !ok || toolImage.URL != "https://example.com/tool-image.png" {
+		t.Fatalf("stored tool image = %#v", toolResult.ContentParts[0])
+	}
+	toolDocument, ok := toolResult.ContentParts[1].(domain.DocumentPart)
+	if !ok ||
+		toolDocument.URL != "https://example.com/tool-report.pdf" ||
+		toolDocument.FileName != "tool-report.pdf" {
+		t.Fatalf("stored tool document = %#v", toolResult.ContentParts[1])
+	}
+}
+
 // TestSchemaHasNoForeignKeys 验证所有业务表都没有外键约束。
 func TestSchemaHasNoForeignKeys(t *testing.T) {
 	db := openPersistenceTestDB(t)

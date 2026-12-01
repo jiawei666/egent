@@ -63,14 +63,16 @@ type partRecord struct {
 	Type domain.PartType `json:"type"`
 	// Text 是文本分段内容；指针用于区分空文本和缺失文本。
 	Text *string `json:"text,omitempty"`
-	// AssetID 是图片或文件分段引用的附件标识。
-	AssetID string `json:"asset_id,omitempty"`
+	// URL 是图片或文档分段保存的远程地址或图片 data URL。
+	URL string `json:"url,omitempty"`
+	// Base64Data 是文档分段保存的 base64 编码内容。
+	Base64Data string `json:"base64_data,omitempty"`
+	// FileName 是文档分段的文件名。
+	FileName string `json:"file_name,omitempty"`
+	// MediaType 是文档分段的 MIME 类型。
+	MediaType string `json:"media_type,omitempty"`
 	// AltText 是图片替代文本。
 	AltText string `json:"alt_text,omitempty"`
-	// FileName 是文件分段的文件名。
-	FileName string `json:"file_name,omitempty"`
-	// MediaType 是文件分段的 MIME 类型。
-	MediaType string `json:"media_type,omitempty"`
 	// CallID 是工具调用或工具结果的关联标识。
 	CallID string `json:"call_id,omitempty"`
 	// Name 是工具名称。
@@ -83,6 +85,8 @@ type partRecord struct {
 	IsError bool `json:"is_error,omitempty"`
 	// Provider 是推理分段的提供商标识。
 	Provider string `json:"provider,omitempty"`
+	// ContentParts 是工具结果附带的图片或文档分段。
+	ContentParts []partRecord `json:"content_parts,omitempty"`
 	// ProviderData 是推理分段的提供商原始 JSON。
 	ProviderData json.RawMessage `json:"provider_data,omitempty"`
 	// WebSearch 是服务端联网搜索分段的归一化数据。
@@ -278,6 +282,38 @@ func unmarshalParts(data string) ([]domain.ContentPart, error) {
 	return parts, nil
 }
 
+// toPartRecords 把一组领域分段编码为 JSON 存储形态。
+func toPartRecords(parts []domain.ContentPart) ([]partRecord, error) {
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	records := make([]partRecord, 0, len(parts))
+	for _, part := range parts {
+		record, err := toPartRecord(part)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+// fromPartRecords 把 JSON 存储形态恢复为一组领域分段。
+func fromPartRecords(records []partRecord) ([]domain.ContentPart, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	parts := make([]domain.ContentPart, 0, len(records))
+	for _, record := range records {
+		part, err := fromPartRecord(record)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, part)
+	}
+	return parts, nil
+}
+
 // toPartRecord 将具体领域分段转换为可持久化记录。
 func toPartRecord(part domain.ContentPart) (partRecord, error) {
 	switch value := part.(type) {
@@ -295,7 +331,7 @@ func toPartRecord(part domain.ContentPart) (partRecord, error) {
 	case domain.ImagePart:
 		return partRecord{
 			Type:    domain.PartTypeImage,
-			AssetID: value.AssetID,
+			URL:     value.URL,
 			AltText: value.AltText,
 		}, nil
 	case *domain.ImagePart:
@@ -304,25 +340,27 @@ func toPartRecord(part domain.ContentPart) (partRecord, error) {
 		}
 		return partRecord{
 			Type:    domain.PartTypeImage,
-			AssetID: value.AssetID,
+			URL:     value.URL,
 			AltText: value.AltText,
 		}, nil
-	case domain.FilePart:
+	case domain.DocumentPart:
 		return partRecord{
-			Type:      domain.PartTypeFile,
-			AssetID:   value.AssetID,
-			FileName:  value.FileName,
-			MediaType: value.MediaType,
+			Type:       domain.PartTypeDocument,
+			URL:        value.URL,
+			Base64Data: value.Base64Data,
+			FileName:   value.FileName,
+			MediaType:  value.MediaType,
 		}, nil
-	case *domain.FilePart:
+	case *domain.DocumentPart:
 		if value == nil {
 			return partRecord{}, fmt.Errorf("content part is nil")
 		}
 		return partRecord{
-			Type:      domain.PartTypeFile,
-			AssetID:   value.AssetID,
-			FileName:  value.FileName,
-			MediaType: value.MediaType,
+			Type:       domain.PartTypeDocument,
+			URL:        value.URL,
+			Base64Data: value.Base64Data,
+			FileName:   value.FileName,
+			MediaType:  value.MediaType,
 		}, nil
 	case domain.ToolCallPart:
 		return partRecord{
@@ -342,21 +380,31 @@ func toPartRecord(part domain.ContentPart) (partRecord, error) {
 			Arguments: value.Arguments,
 		}, nil
 	case domain.ToolResultPart:
+		contentParts, err := toPartRecords(value.ContentParts)
+		if err != nil {
+			return partRecord{}, fmt.Errorf("tool result %q content parts: %w", value.CallID, err)
+		}
 		return partRecord{
-			Type:    domain.PartTypeToolResult,
-			CallID:  value.CallID,
-			Content: value.Content,
-			IsError: value.IsError,
+			Type:         domain.PartTypeToolResult,
+			CallID:       value.CallID,
+			Content:      value.Content,
+			ContentParts: contentParts,
+			IsError:      value.IsError,
 		}, nil
 	case *domain.ToolResultPart:
 		if value == nil {
 			return partRecord{}, fmt.Errorf("content part is nil")
 		}
+		contentParts, err := toPartRecords(value.ContentParts)
+		if err != nil {
+			return partRecord{}, fmt.Errorf("tool result %q content parts: %w", value.CallID, err)
+		}
 		return partRecord{
-			Type:    domain.PartTypeToolResult,
-			CallID:  value.CallID,
-			Content: value.Content,
-			IsError: value.IsError,
+			Type:         domain.PartTypeToolResult,
+			CallID:       value.CallID,
+			Content:      value.Content,
+			ContentParts: contentParts,
+			IsError:      value.IsError,
 		}, nil
 	case domain.ReasoningPart:
 		return partRecord{
@@ -399,14 +447,15 @@ func fromPartRecord(record partRecord) (domain.ContentPart, error) {
 		return domain.TextPart{Text: *record.Text}, nil
 	case domain.PartTypeImage:
 		return domain.ImagePart{
-			AssetID: record.AssetID,
+			URL:     record.URL,
 			AltText: record.AltText,
 		}, nil
-	case domain.PartTypeFile:
-		return domain.FilePart{
-			AssetID:   record.AssetID,
-			FileName:  record.FileName,
-			MediaType: record.MediaType,
+	case domain.PartTypeDocument:
+		return domain.DocumentPart{
+			URL:        record.URL,
+			Base64Data: record.Base64Data,
+			FileName:   record.FileName,
+			MediaType:  record.MediaType,
 		}, nil
 	case domain.PartTypeToolCall:
 		return domain.ToolCallPart{
@@ -415,10 +464,15 @@ func fromPartRecord(record partRecord) (domain.ContentPart, error) {
 			Arguments: record.Arguments,
 		}, nil
 	case domain.PartTypeToolResult:
+		contentParts, err := fromPartRecords(record.ContentParts)
+		if err != nil {
+			return nil, fmt.Errorf("tool result %q content parts: %w", record.CallID, err)
+		}
 		return domain.ToolResultPart{
-			CallID:  record.CallID,
-			Content: record.Content,
-			IsError: record.IsError,
+			CallID:       record.CallID,
+			Content:      record.Content,
+			ContentParts: contentParts,
+			IsError:      record.IsError,
 		}, nil
 	case domain.PartTypeReasoning:
 		return domain.ReasoningPart{

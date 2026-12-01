@@ -235,6 +235,7 @@ func (m *model) helpView() string {
 		"",
 		keyHelpLine("enter", textHelpSend),
 		keyHelpLine("alt+enter", textHelpNewline),
+		keyHelpLine("ctrl+v", textHelpImage),
 		keyHelpLine("/", textHelpSlash),
 		keyHelpLine("esc", textHelpStop),
 		keyHelpLine("tab", textHelpQueue),
@@ -415,6 +416,11 @@ func (m *model) composerFrame() string {
 	if overflow {
 		inputLines = m.composerOverflowLines(contentWidth)
 	}
+	attachments := m.composerAttachmentLines()
+	if len(attachments) > 0 {
+		inputLines = append(attachments, inputLines...)
+		cursorRow += len(attachments)
+	}
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
@@ -489,6 +495,11 @@ func (m *model) composerCompactFrame(width int) string {
 		m.composer.Value(),
 		m.composer.Width(),
 	))
+	attachments := m.composerAttachmentLines()
+	if len(attachments) > 0 {
+		inputLines = append(attachments, inputLines...)
+		cursorRow += len(attachments)
+	}
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
@@ -507,10 +518,11 @@ func (m *model) composerCompactFrame(width int) string {
 
 // composerHeight 返回当前输入框固定占用的行数。
 func (m *model) composerHeight() int {
-	return min(max(1, composerDisplayLineCount(
+	textHeight := min(max(1, composerDisplayLineCount(
 		m.composer.Value(),
 		m.composer.Width(),
 	)), maxComposerLines)
+	return m.composerAttachmentRows() + textHeight
 }
 
 // composerOverflowLines 渲染超出可视高度后的省略行和最近内容。

@@ -32,8 +32,9 @@
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
 | `storage/sqlite/migration/` | Goose 迁移执行器；版本化 SQL 放在 `migrations/`，通过 `go:embed` 嵌入。 |
-| `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`、`asset.go`；存放表映射与读写实现。 |
+| `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`；存放表映射与读写实现。 |
 | `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
+| `pkg/imageproc/` | 图片解码、尺寸预算、缩放和 data URL 编码；供 TUI 与工具共用。 |
 | `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
 | `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
 | `log/` | 本地联调日志目录；默认日志写入 `~/.egent/log/egent.log`，该目录不纳入版本控制。 |
@@ -62,7 +63,10 @@
 - `Message.Source` 是宿主侧来源信息，不序列化到模型提供商请求。子 Agent
   结果和压缩摘要即使采用 `user` 角色，也不能当成直接的人类输入。新增来源类型
   必须有实际消费方。
-- 图片和文件通过 `AssetID` 引用附件元数据，不把附件二进制写入消息。
+- 图片通过 `ImagePart.URL` 保存远程 URL 或受限 data URL；PDF 通过
+  `DocumentPart` 保存远程 URL 或裸 base64。剪贴板和统一 `read` 工具在进入消息前
+  限制原始字节、像素、边长和编码后字节，不在模型适配层重复处理。图片 data URL
+  和 PDF base64 会随消息持久化，并在后续请求中重复发送。
   提供商专有的推理数据使用已有 `ReasoningPart.ProviderData` 边界处理。
 - 区分各类序号：`TurnSequence` 是会话内轮次序号，`Message.Sequence` 是
   会话内消息顺序，`StepSeq` 是轮次内步骤；事件的 `Sequence` 与 Hub 的
@@ -240,6 +244,19 @@ go vet ./...
 go build ./...
 go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
 ```
+
+终端界面（`ui/tui`）额外按下面三层验证，不要在执行会话里直接启动全屏 TUI：
+没有终端应答窗口尺寸和 OSC 11 查询，进程会卡住不渲染也不退出。
+
+- 布局：`go test ./ui/tui`。`TestFrameSnapshot` 用 `ui/tui/testdata/frames/` 下的
+  宽屏、窄屏整帧文本固定排版；改版式后跑 `go test ./ui/tui -update-frames`
+  重写快照并复查差异。
+- 配色：`theme_surface_test.go` 断言薄层底色和正文色数值；需要目视时运行
+  `EGENT_TUI_FRAME_DIR=log/tui-frames go test ./ui/tui -run TestDumpFramePNG`，
+  再打开 `log/tui-frames/*.png`。位图字体没有中文字形，图片只用于判断配色、
+  留白和对齐，不用于验证字形。
+- 真实交互和终端观感由人本地 `go run .` 确认；帧快照或包测试通过不代表
+  终端里的实际效果已验收。
 
 ## 外部源码研究
 

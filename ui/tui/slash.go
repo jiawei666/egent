@@ -352,6 +352,9 @@ func (m *model) startNewSession() {
 	m.helpVisible = false
 	m.selection = textSelection{}
 	m.inputHistory = nil
+	m.pendingImages = nil
+	m.imageTasks = 0
+	m.imageGeneration++
 	m.resetInputHistoryNavigation()
 	m.resetReasoning()
 	// 清空 transcript 后回到欢迎页，和刚启动时的空白界面保持一致。
@@ -474,6 +477,9 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.helpVisible = false
 	m.selection = textSelection{}
 	m.inputHistory = nil
+	m.pendingImages = nil
+	m.imageTasks = 0
+	m.imageGeneration++
 	m.resetInputHistoryNavigation()
 	m.resetReasoning()
 	m.closeSlashMenu(true)

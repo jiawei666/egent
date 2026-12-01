@@ -11,7 +11,7 @@ import (
 const (
 	textStarting            = "Starting egent…"
 	textWelcomeSubtitle     = "A coding agent in your terminal"
-	textWelcomeHint         = "Describe a task, then press Enter."
+	textWelcomeHint         = "Describe a task, attach images with Ctrl+V, then press Enter."
 	textComposerPlaceholder = "Ask egent to do something…"
 	textNewSession          = "New session"
 	textContextCompacted    = "Context compacted"
@@ -20,6 +20,8 @@ const (
 	textModelRetryDelay     = "（%s 后）"
 	textTurnStarting        = "turn is still starting"
 	textInterrupted         = "Interrupted"
+	textImageProcessing     = "图片仍在处理，请稍候"
+	textClipboardEmpty      = "剪贴板中没有可读取的图片或文本"
 )
 
 // A4 运行状态文案。
@@ -44,6 +46,7 @@ const (
 	textHelpTitle   = "Keyboard"
 	textHelpSend    = "send message"
 	textHelpNewline = "insert a newline"
+	textHelpImage   = "attach a clipboard image or paste clipboard text"
 	textHelpStop    = "interrupt the running turn"
 	textHelpQueue   = "queue the draft / complete a slash command"
 	textHelpSlash   = "open the slash command menu"

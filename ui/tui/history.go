@@ -48,14 +48,19 @@ func (m *model) restoreUserMessage(message domain.Message) {
 		return
 	}
 	text := messageText(message)
-	if strings.TrimSpace(text) == "" {
+	display := userInputDisplay(
+		text,
+		imagePartCount(message.Parts),
+		documentPartCount(message.Parts),
+	)
+	if strings.TrimSpace(display) == "" {
 		return
 	}
 	meta := ""
 	if message.Source.Kind == domain.MessageSourceSubagent {
 		meta = "subagent"
 	}
-	m.addUserBlock(text, meta)
+	m.addUserBlock(display, meta)
 }
 
 // restoreAssistantMessage 恢复助手正文、工具调用和计划更新调用。
@@ -156,4 +161,36 @@ func historyTurnID(message domain.Message) string {
 		return fmt.Sprintf("history-turn-%d", message.TurnSequence)
 	}
 	return fmt.Sprintf("history-message-%d", message.Sequence)
+}
+
+// imagePartCount 统计消息中的图片分段数量。
+func imagePartCount(parts []domain.ContentPart) int {
+	count := 0
+	for _, part := range parts {
+		switch value := part.(type) {
+		case domain.ImagePart:
+			count++
+		case *domain.ImagePart:
+			if value != nil {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// documentPartCount 统计消息中的文档分段数量。
+func documentPartCount(parts []domain.ContentPart) int {
+	count := 0
+	for _, part := range parts {
+		switch value := part.(type) {
+		case domain.DocumentPart:
+			count++
+		case *domain.DocumentPart:
+			if value != nil {
+				count++
+			}
+		}
+	}
+	return count
 }

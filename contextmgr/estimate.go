@@ -16,8 +16,10 @@ const (
 	toolDefinitionCost = 8
 	// requestOverhead 是每次模型请求的固定估算开销。
 	requestOverhead = 8
-	// assetPartCost 是图片或文件引用分段的估算开销。
-	assetPartCost = 128
+	// imagePartCost 是图片分段按视觉输入计算的估算开销。
+	imagePartCost = 128
+	// documentPartCost 是文档分段按一页视觉或文本输入计算的近似开销。
+	documentPartCost = 1024
 )
 
 // tokenEstimator 以校准系数估算请求 token，并根据真实用量动态调整比例。
@@ -133,14 +135,16 @@ func estimatePart(part domain.ContentPart) int {
 	case domain.ToolResultPart:
 		return contentPartOverhead +
 			estimateText(value.CallID) +
-			estimateText(value.Content)
+			estimateText(value.Content) +
+			estimateContentParts(value.ContentParts)
 	case *domain.ToolResultPart:
 		if value == nil {
 			return 0
 		}
 		return contentPartOverhead +
 			estimateText(value.CallID) +
-			estimateText(value.Content)
+			estimateText(value.Content) +
+			estimateContentParts(value.ContentParts)
 	case domain.ReasoningPart:
 		return contentPartOverhead +
 			estimateText(value.Content) +
@@ -163,11 +167,31 @@ func estimatePart(part domain.ContentPart) int {
 		return contentPartOverhead +
 			estimateText(value.Query) +
 			estimateText(value.SourcesText())
-	case domain.ImagePart, *domain.ImagePart, domain.FilePart, *domain.FilePart:
-		return contentPartOverhead + assetPartCost
+	case domain.ImagePart, *domain.ImagePart:
+		return contentPartOverhead + imagePartCost
+	case domain.DocumentPart:
+		return contentPartOverhead +
+			documentPartCost +
+			estimateText(value.FileName)
+	case *domain.DocumentPart:
+		if value == nil {
+			return 0
+		}
+		return contentPartOverhead +
+			documentPartCost +
+			estimateText(value.FileName)
 	default:
 		return contentPartOverhead
 	}
+}
+
+// estimateContentParts 估算嵌套在工具结果中的图片或文档分段。
+func estimateContentParts(parts []domain.ContentPart) int {
+	total := 0
+	for _, part := range parts {
+		total += estimatePart(part)
+	}
+	return total
 }
 
 // estimateText 按 ASCII 字符约四分之一 token、非 ASCII 字符一个 token 估算。

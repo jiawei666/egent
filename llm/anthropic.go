@@ -2,9 +2,11 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -395,24 +397,50 @@ func anthropicUserBlocks(message domain.Message) ([]anthropic.ContentBlockParamU
 			}
 			blocks = append(blocks, anthropic.NewTextBlock(value.Text))
 		case domain.ToolResultPart:
-			blocks = append(blocks, anthropic.NewToolResultBlock(
-				value.CallID,
-				value.Content,
-				value.IsError,
-			))
+			block, err := anthropicToolResultBlock(value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
 		case *domain.ToolResultPart:
 			if value == nil {
 				return nil, fmt.Errorf("message %q contains a nil tool result part", message.ID)
 			}
-			blocks = append(blocks, anthropic.NewToolResultBlock(
-				value.CallID,
-				value.Content,
-				value.IsError,
-			))
-		case domain.ImagePart, *domain.ImagePart:
-			return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
-		case domain.FilePart, *domain.FilePart:
-			return nil, fmt.Errorf("message %q contains a file asset that has no resolvable content", message.ID)
+			block, err := anthropicToolResultBlock(*value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
+		case domain.ImagePart:
+			block, err := anthropicImageBlock(value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
+		case *domain.ImagePart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil image part", message.ID)
+			}
+			block, err := anthropicImageBlock(*value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
+		case domain.DocumentPart:
+			block, err := anthropicDocumentBlock(value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
+		case *domain.DocumentPart:
+			if value == nil {
+				return nil, fmt.Errorf("message %q contains a nil document part", message.ID)
+			}
+			block, err := anthropicDocumentBlock(*value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
 		case nil:
 			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
 		default:
@@ -471,9 +499,9 @@ func anthropicAssistantBlocks(message domain.Message) ([]anthropic.ContentBlockP
 		case domain.WebSearchPart, *domain.WebSearchPart:
 			// 服务端搜索已由提供商完成，回传时跳过，避免跨轮重复搜索。
 		case domain.ImagePart, *domain.ImagePart:
-			return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
-		case domain.FilePart, *domain.FilePart:
-			return nil, fmt.Errorf("message %q contains a file asset that has no resolvable content", message.ID)
+			return nil, fmt.Errorf("assistant message %q contains an image part", message.ID)
+		case domain.DocumentPart, *domain.DocumentPart:
+			return nil, fmt.Errorf("assistant message %q contains a document part", message.ID)
 		case nil:
 			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
 		default:
@@ -489,20 +517,20 @@ func anthropicToolResultBlocks(message domain.Message) ([]anthropic.ContentBlock
 	for _, part := range message.Parts {
 		switch value := part.(type) {
 		case domain.ToolResultPart:
-			blocks = append(blocks, anthropic.NewToolResultBlock(
-				value.CallID,
-				value.Content,
-				value.IsError,
-			))
+			block, err := anthropicToolResultBlock(value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
 		case *domain.ToolResultPart:
 			if value == nil {
 				return nil, fmt.Errorf("message %q contains a nil tool result part", message.ID)
 			}
-			blocks = append(blocks, anthropic.NewToolResultBlock(
-				value.CallID,
-				value.Content,
-				value.IsError,
-			))
+			block, err := anthropicToolResultBlock(*value)
+			if err != nil {
+				return nil, fmt.Errorf("message %q: %w", message.ID, err)
+			}
+			blocks = append(blocks, block)
 		case nil:
 			return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
 		default:
@@ -510,6 +538,205 @@ func anthropicToolResultBlocks(message domain.Message) ([]anthropic.ContentBlock
 		}
 	}
 	return blocks, nil
+}
+
+// anthropicImageBlock 把领域图片 URL 转换为 Anthropic 图片块。
+func anthropicImageBlock(
+	part domain.ImagePart,
+) (anthropic.ContentBlockParamUnion, error) {
+	source, err := anthropicImageSource(part.URL)
+	if err != nil {
+		return anthropic.ContentBlockParamUnion{}, err
+	}
+	return anthropic.ContentBlockParamUnion{
+		OfImage: &anthropic.ImageBlockParam{Source: source},
+	}, nil
+}
+
+// anthropicImageSource 把远程图片 URL 或 base64 data URL 转换为 Anthropic 图片来源。
+func anthropicImageSource(
+	rawURL string,
+) (anthropic.ImageBlockParamSourceUnion, error) {
+	imageURL := strings.TrimSpace(rawURL)
+	if imageURL == "" {
+		return anthropic.ImageBlockParamSourceUnion{},
+			fmt.Errorf("image part has no url")
+	}
+
+	if strings.HasPrefix(strings.ToLower(imageURL), "data:") {
+		header, payload, ok := strings.Cut(imageURL, ",")
+		if !ok {
+			return anthropic.ImageBlockParamSourceUnion{},
+				fmt.Errorf("image data URL is missing comma separator")
+		}
+		metadata := strings.Split(header[len("data:"):], ";")
+		mediaType := strings.ToLower(strings.TrimSpace(metadata[0]))
+		if !containsBase64Marker(metadata[1:]) {
+			return anthropic.ImageBlockParamSourceUnion{},
+				fmt.Errorf("image data URL is not base64 encoded")
+		}
+		if _, err := base64.StdEncoding.DecodeString(payload); err != nil {
+			return anthropic.ImageBlockParamSourceUnion{},
+				fmt.Errorf("decode image data URL: %w", err)
+		}
+		switch mediaType {
+		case "image/jpeg", "image/png", "image/gif", "image/webp":
+		default:
+			return anthropic.ImageBlockParamSourceUnion{},
+				fmt.Errorf("unsupported anthropic image media type %q", mediaType)
+		}
+		return anthropic.ImageBlockParamSourceUnion{
+			OfBase64: &anthropic.Base64ImageSourceParam{
+				Data:      payload,
+				MediaType: anthropic.Base64ImageSourceMediaType(mediaType),
+			},
+		}, nil
+	}
+
+	parsed, err := url.Parse(imageURL)
+	if err != nil {
+		return anthropic.ImageBlockParamSourceUnion{},
+			fmt.Errorf("parse image URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return anthropic.ImageBlockParamSourceUnion{},
+			fmt.Errorf("unsupported image URL scheme %q", parsed.Scheme)
+	}
+	return anthropic.ImageBlockParamSourceUnion{
+		OfURL: &anthropic.URLImageSourceParam{URL: imageURL},
+	}, nil
+}
+
+// anthropicDocumentBlock 把领域文档转换为 Anthropic 文档块。
+func anthropicDocumentBlock(
+	part domain.DocumentPart,
+) (anthropic.ContentBlockParamUnion, error) {
+	document, err := anthropicDocumentParam(part)
+	if err != nil {
+		return anthropic.ContentBlockParamUnion{}, err
+	}
+	return anthropic.ContentBlockParamUnion{OfDocument: document}, nil
+}
+
+// anthropicDocumentParam 把 base64 或远程 PDF 转换为 Anthropic 文档来源。
+func anthropicDocumentParam(
+	part domain.DocumentPart,
+) (*anthropic.DocumentBlockParam, error) {
+	if part.MediaType != "" && part.MediaType != "application/pdf" {
+		return nil, fmt.Errorf("unsupported anthropic document media type %q", part.MediaType)
+	}
+	document := &anthropic.DocumentBlockParam{}
+	if part.Base64Data != "" {
+		if _, err := base64.StdEncoding.DecodeString(part.Base64Data); err != nil {
+			return nil, fmt.Errorf("decode document base64 data: %w", err)
+		}
+		document.Source.OfBase64 = &anthropic.Base64PDFSourceParam{
+			Data: part.Base64Data,
+		}
+		return document, nil
+	}
+	if part.URL == "" {
+		return nil, fmt.Errorf("document part has no data or url")
+	}
+
+	parsed, err := url.Parse(part.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse document URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("unsupported document URL scheme %q", parsed.Scheme)
+	}
+	document.Source.OfURL = &anthropic.URLPDFSourceParam{URL: part.URL}
+	return document, nil
+}
+
+// containsBase64Marker 判断 data URL 元数据中是否声明了 base64。
+func containsBase64Marker(metadata []string) bool {
+	for _, value := range metadata {
+		if strings.EqualFold(strings.TrimSpace(value), "base64") {
+			return true
+		}
+	}
+	return false
+}
+
+// anthropicToolResultBlock 构造可附带图片的工具结果块。
+func anthropicToolResultBlock(
+	part domain.ToolResultPart,
+) (anthropic.ContentBlockParamUnion, error) {
+	content := make(
+		[]anthropic.ToolResultBlockParamContentUnion,
+		0,
+		len(part.ContentParts)+1,
+	)
+	if part.Content != "" || len(part.ContentParts) == 0 {
+		content = append(content, anthropic.ToolResultBlockParamContentUnion{
+			OfText: &anthropic.TextBlockParam{Text: part.Content},
+		})
+	}
+	for _, contentPart := range part.ContentParts {
+		block, err := anthropicToolResultContent(contentPart)
+		if err != nil {
+			return anthropic.ContentBlockParamUnion{}, fmt.Errorf(
+				"tool result %q: %w",
+				part.CallID,
+				err,
+			)
+		}
+		content = append(content, block)
+	}
+	toolResult := anthropic.ToolResultBlockParam{
+		ToolUseID: part.CallID,
+		Content:   content,
+		IsError:   anthropic.Bool(part.IsError),
+	}
+	return anthropic.ContentBlockParamUnion{OfToolResult: &toolResult}, nil
+}
+
+// anthropicToolResultContent 把工具结果中的图片或文档转换为可回传内容块。
+func anthropicToolResultContent(
+	part domain.ContentPart,
+) (anthropic.ToolResultBlockParamContentUnion, error) {
+	switch value := part.(type) {
+	case domain.ImagePart:
+		source, err := anthropicImageSource(value.URL)
+		if err != nil {
+			return anthropic.ToolResultBlockParamContentUnion{}, err
+		}
+		image := anthropic.ImageBlockParam{
+			Source: source,
+		}
+		return anthropic.ToolResultBlockParamContentUnion{
+			OfImage: &image,
+		}, nil
+	case *domain.ImagePart:
+		if value == nil {
+			return anthropic.ToolResultBlockParamContentUnion{}, fmt.Errorf(
+				"tool result contains a nil image part",
+			)
+		}
+		return anthropicToolResultContent(*value)
+	case domain.DocumentPart:
+		document, err := anthropicDocumentParam(value)
+		if err != nil {
+			return anthropic.ToolResultBlockParamContentUnion{}, err
+		}
+		return anthropic.ToolResultBlockParamContentUnion{
+			OfDocument: document,
+		}, nil
+	case *domain.DocumentPart:
+		if value == nil {
+			return anthropic.ToolResultBlockParamContentUnion{}, fmt.Errorf(
+				"tool result contains a nil document part",
+			)
+		}
+		return anthropicToolResultContent(*value)
+	default:
+		return anthropic.ToolResultBlockParamContentUnion{}, fmt.Errorf(
+			"unsupported tool result content part %T",
+			part,
+		)
+	}
 }
 
 // anthropicToolUseBlock 把领域工具调用转换为 Anthropic 工具使用块。

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -72,10 +73,20 @@ type model struct {
 	historyIndex int
 	// historyDraft 是开始回放历史前保留的当前草稿。
 	historyDraft string
+	// pendingImages 是等待随下一条消息发送的图片引用。
+	pendingImages []domain.ImagePart
+	// imageTasks 是仍在读取剪贴板或处理图片的数量。
+	imageTasks int
+	// imageGeneration 标识当前输入状态，用于丢弃切换会话前的图片处理结果。
+	imageGeneration uint64
 	// spinner 是运行状态动画。
 	spinner spinner.Model
 	// writeClipboard 把选择文本写入系统剪贴板，测试中可以替换。
 	writeClipboard func(string) error
+	// readClipboardImage 读取系统剪贴板图片，测试中可以替换。
+	readClipboardImage func(context.Context) (clipboardImage, error)
+	// readClipboardText 读取系统剪贴板文本，测试中可以替换。
+	readClipboardText func() (string, error)
 
 	// theme 是界面样式集合。
 	theme theme
@@ -196,8 +207,11 @@ func newModel(
 		theme:              uiTheme,
 		blockIndex:         make(map[string]*block),
 		eventGeneration:    1,
+		imageGeneration:    1,
 		slashCommands:      defaultSlashCommands(),
 		writeClipboard:     clipboard.WriteAll,
+		readClipboardImage: readClipboardImage,
+		readClipboardText:  clipboard.ReadAll,
 	}
 	if subscription != nil {
 		uiModel.events = subscription.Events()
@@ -283,6 +297,16 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 
+	case imagePastedMessage:
+		m.handleImagePasted(message)
+		m.relayout()
+		return m, nil
+
+	case clipboardTextPastedMessage:
+		m.handleClipboardTextPasted(message)
+		m.relayout()
+		return m, nil
+
 	case spinner.TickMsg:
 		var command tea.Cmd
 		m.spinner, command = m.spinner.Update(message)
@@ -315,6 +339,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 // handleKey 处理 TUI 级快捷键；未处理的按键交给 composer。
 func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
+	if message.Type == tea.KeyRunes {
+		if paths := imagePathsFromText(string(message.Runes)); len(paths) > 0 {
+			m.imageTasks += len(paths)
+			return m.pasteImagePathsCommand(paths), true
+		}
+	}
+
 	if m.slashMenuVisible() {
 		switch message.String() {
 		case "ctrl+c":
@@ -372,6 +403,16 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return nil, true
 
+	case "ctrl+v":
+		m.imageTasks++
+		return m.pasteClipboardCommand(), true
+
+	case "backspace":
+		if m.composer.Value() == "" && len(m.pendingImages) > 0 {
+			m.pendingImages = m.pendingImages[:len(m.pendingImages)-1]
+			return nil, true
+		}
+
 	case "up":
 		if m.recallPreviousInput() {
 			return nil, true
@@ -418,56 +459,84 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 
 // submit 发送新轮次或向运行中的轮次注入输入。
 func (m *model) submit() tea.Cmd {
-	text := strings.TrimRight(m.composer.Value(), "\r\n")
-	if strings.TrimSpace(text) == "" {
+	display := strings.TrimRight(m.composer.Value(), "\r\n")
+	text, images := extractImageReferences(display, m.pendingImages)
+	if len(images) > 0 {
+		text = strings.TrimSpace(text)
+	}
+	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return nil
 	}
 	if m.starting {
 		m.addNotice(textTurnStarting, "turn-starting")
+		return nil
+	}
+	if m.imageTasks > 0 {
+		m.addNotice(textImageProcessing, "notice:image-processing")
 		return nil
 	}
 
 	m.clearCompletedElapsed()
 	m.rememberInput(text)
 	m.composer.Reset()
+	m.pendingImages = nil
 	if m.running {
 		// 插话内容直接作为普通用户输入展示，不额外标注来源。
-		m.addUserBlock(text, "")
+		m.addUserBlock(display, "")
 		m.scrollTranscriptToBottom()
-		return m.interjectCommand(text, domain.InboxNextStep, actionInterject)
+		return m.interjectCommand(
+			text,
+			images,
+			domain.InboxNextStep,
+			actionInterject,
+		)
 	}
 
 	m.running = true
 	m.starting = true
 	m.startedAt = time.Now()
 	m.resetReasoning()
-	m.addUserBlock(text, "")
+	m.addUserBlock(display, "")
 	m.scrollTranscriptToBottom()
 	if !m.sessionReady {
-		return m.startSessionTurnCommand(text)
+		return m.startSessionTurnCommand(text, images)
 	}
 	return tea.Batch(
-		m.startTurnCommand(text),
+		m.startTurnCommand(text, images),
 		m.spinner.Tick,
 	)
 }
 
 // queueMessage 把当前草稿排到运行中轮次之后。
 func (m *model) queueMessage() tea.Cmd {
-	text := strings.TrimRight(m.composer.Value(), "\r\n")
-	if strings.TrimSpace(text) == "" || !m.running {
+	display := strings.TrimRight(m.composer.Value(), "\r\n")
+	text, images := extractImageReferences(display, m.pendingImages)
+	if len(images) > 0 {
+		text = strings.TrimSpace(text)
+	}
+	if (strings.TrimSpace(text) == "" && len(images) == 0) || !m.running {
 		return nil
 	}
 	if m.starting {
 		m.addNotice(textTurnStarting, "turn-starting")
 		return nil
 	}
+	if m.imageTasks > 0 {
+		m.addNotice(textImageProcessing, "notice:image-processing")
+		return nil
+	}
 	m.rememberInput(text)
 	m.composer.Reset()
+	m.pendingImages = nil
 	m.queuedCount++
-	m.addUserBlock(text, "queued")
+	m.addUserBlock(display, "queued")
 	m.scrollTranscriptToBottom()
-	return m.interjectCommand(text, domain.InboxNextTurn, actionQueue)
+	return m.interjectCommand(
+		text,
+		images,
+		domain.InboxNextTurn,
+		actionQueue,
+	)
 }
 
 // rememberInput 记录成功发送的输入并重置历史回放状态。
@@ -960,6 +1029,61 @@ func (m *model) handleActionDone(message actionDoneMessage) {
 		m.abandonQueuedBlocks("not sent")
 		m.addNotice(textInterrupted, "notice:cancel:"+message.turnID)
 	}
+}
+
+// handleImagePasted 应用剪贴板图片处理结果。
+func (m *model) handleImagePasted(message imagePastedMessage) {
+	if message.generation != m.imageGeneration {
+		return
+	}
+	taskCount := max(1, message.taskCount)
+	if m.imageTasks >= taskCount {
+		m.imageTasks -= taskCount
+	} else {
+		m.imageTasks = 0
+	}
+	if message.err != nil {
+		if errors.Is(message.err, errClipboardImageUnavailable) {
+			m.addNotice(textClipboardEmpty, "notice:clipboard-empty")
+			return
+		}
+		if m.ctx.Err() != nil {
+			return
+		}
+		m.addError(
+			message.err,
+			fmt.Sprintf("error:image-paste:%d", time.Now().UnixNano()),
+			m.debugTurnID(),
+		)
+		return
+	}
+	for _, image := range message.images {
+		if image.URL != "" {
+			m.insertImageReference(image)
+		}
+	}
+	m.scrollTranscriptToBottom()
+}
+
+// handleClipboardTextPasted 把没有图片时的剪贴板文本插入输入框。
+func (m *model) handleClipboardTextPasted(message clipboardTextPastedMessage) {
+	if message.generation != m.imageGeneration {
+		return
+	}
+	if m.imageTasks > 0 {
+		m.imageTasks--
+	}
+	if message.err != nil {
+		m.addNotice(message.err.Error(), "notice:clipboard-text")
+		return
+	}
+	if message.text == "" {
+		return
+	}
+	m.composer.InsertString(message.text)
+	m.resetInputHistoryNavigation()
+	m.syncSlashMenu()
+	m.scrollTranscriptToBottom()
 }
 
 // activateQueuedBlocks 把已经进入新轮次的排队消息改回普通输入状态。

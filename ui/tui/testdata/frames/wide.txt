@@ -1,0 +1,29 @@
+                          ███████╗╚██████╔╝███████╗██║ ╚████║   ██║
+                          ╚══════╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
+                                A coding agent in your terminal
+
+                 Describe a task, attach images with Ctrl+V, then press Enter.
+
+
+  Summarize how the middleware chain wraps a step.
+
+
+  ▌ Plan
+
+  • read  agent/react.go
+  • run  go test ./agent
+
+  中间件按注册顺序由外向内包装，每次步骤调用一次。
+
+  • Context compacted
+
+
+  Show the diff for the retry path.
+
+
+   Worked for 5s • 23:31
+ ╭────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ Ask egent to do something…                                                                 │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+   deepseek-v4.1-flash                                                        /tmp/egent-test
+   CTX ███░░░░░░░ 31%                                                                    main

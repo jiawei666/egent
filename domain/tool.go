@@ -53,6 +53,8 @@ type ToolRef struct {
 type ToolResult struct {
 	// Content 是工具输出文本。
 	Content string `json:"content"`
+	// ContentParts 是追加在文本结果后的图片或文档分段。
+	ContentParts []ContentPart `json:"content_parts,omitempty"`
 	// IsError 表示工具执行是否失败。
 	IsError bool `json:"is_error,omitempty"`
 	// FileChanges 是本次工具执行产生的文件改动，仅用于观察和渲染。

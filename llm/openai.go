@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/jiawei666/egent/domain"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -337,19 +339,53 @@ func openAIInput(
 		if !message.Role.Valid() {
 			return nil, fmt.Errorf("message %q has invalid role %q", message.ID, message.Role)
 		}
+		if message.Role == domain.RoleTool {
+			for _, part := range message.Parts {
+				item, err := openAIToolResultItem(part)
+				if err != nil {
+					return nil, fmt.Errorf("message %q: %w", message.ID, err)
+				}
+				input = append(input, item)
+			}
+			continue
+		}
 
 		var text strings.Builder
-		flushText := func() error {
+		content := make([]responses.ResponseInputContentUnionParam, 0, len(message.Parts))
+		flushText := func() {
 			if text.Len() == 0 {
-				return nil
+				return
 			}
-			if message.Role == domain.RoleTool {
-				return fmt.Errorf("tool message %q contains text instead of a tool result", message.ID)
+			content = append(
+				content,
+				responses.ResponseInputContentParamOfInputText(text.String()),
+			)
+			text.Reset()
+		}
+		flushMessage := func() {
+			flushText()
+			if len(content) == 0 {
+				return
 			}
 			role := responses.EasyInputMessageRole(message.Role)
-			input = append(input, responses.ResponseInputItemParamOfMessage(text.String(), role))
-			text.Reset()
-			return nil
+			if len(content) == 1 && content[0].OfInputText != nil {
+				input = append(
+					input,
+					responses.ResponseInputItemParamOfMessage(
+						content[0].OfInputText.Text,
+						role,
+					),
+				)
+			} else {
+				input = append(
+					input,
+					responses.ResponseInputItemParamOfMessage(
+						responses.ResponseInputMessageContentListParam(content),
+						role,
+					),
+				)
+			}
+			content = nil
 		}
 
 		for _, part := range message.Parts {
@@ -361,10 +397,54 @@ func openAIInput(
 					return nil, fmt.Errorf("message %q contains a nil text part", message.ID)
 				}
 				text.WriteString(value.Text)
-			default:
-				if err := flushText(); err != nil {
-					return nil, err
+			case domain.ImagePart:
+				if message.Role != domain.RoleUser {
+					return nil, fmt.Errorf("message %q has an image part with role %q", message.ID, message.Role)
 				}
+				flushText()
+				image, err := openAIInputImage(value)
+				if err != nil {
+					return nil, fmt.Errorf("message %q: %w", message.ID, err)
+				}
+				content = append(content, image)
+			case *domain.ImagePart:
+				if value == nil {
+					return nil, fmt.Errorf("message %q contains a nil image part", message.ID)
+				}
+				if message.Role != domain.RoleUser {
+					return nil, fmt.Errorf("message %q has an image part with role %q", message.ID, message.Role)
+				}
+				flushText()
+				image, err := openAIInputImage(*value)
+				if err != nil {
+					return nil, fmt.Errorf("message %q: %w", message.ID, err)
+				}
+				content = append(content, image)
+			case domain.DocumentPart:
+				if message.Role != domain.RoleUser {
+					return nil, fmt.Errorf("message %q has a document part with role %q", message.ID, message.Role)
+				}
+				flushText()
+				document, err := openAIInputDocument(value)
+				if err != nil {
+					return nil, fmt.Errorf("message %q: %w", message.ID, err)
+				}
+				content = append(content, document)
+			case *domain.DocumentPart:
+				if value == nil {
+					return nil, fmt.Errorf("message %q contains a nil document part", message.ID)
+				}
+				if message.Role != domain.RoleUser {
+					return nil, fmt.Errorf("message %q has a document part with role %q", message.ID, message.Role)
+				}
+				flushText()
+				document, err := openAIInputDocument(*value)
+				if err != nil {
+					return nil, fmt.Errorf("message %q: %w", message.ID, err)
+				}
+				content = append(content, document)
+			default:
+				flushMessage()
 				switch value := part.(type) {
 				case domain.ToolCallPart:
 					if message.Role != domain.RoleAssistant {
@@ -388,24 +468,12 @@ func openAIInput(
 					}
 					input = append(input, item)
 				case domain.ToolResultPart:
-					if message.Role != domain.RoleTool {
-						return nil, fmt.Errorf("message %q has a tool result with role %q", message.ID, message.Role)
-					}
-					input = append(input, responses.ResponseInputItemParamOfFunctionCallOutput(
-						value.CallID,
-						value.Content,
-					))
+					return nil, fmt.Errorf("message %q has a tool result outside a tool message", message.ID)
 				case *domain.ToolResultPart:
 					if value == nil {
 						return nil, fmt.Errorf("message %q contains a nil tool result part", message.ID)
 					}
-					if message.Role != domain.RoleTool {
-						return nil, fmt.Errorf("message %q has a tool result with role %q", message.ID, message.Role)
-					}
-					input = append(input, responses.ResponseInputItemParamOfFunctionCallOutput(
-						value.CallID,
-						value.Content,
-					))
+					return nil, fmt.Errorf("message %q has a tool result outside a tool message", message.ID)
 				case domain.ReasoningPart:
 					item, err := openAIReasoningItem(value)
 					if err != nil {
@@ -427,10 +495,6 @@ func openAIInput(
 					}
 				case domain.WebSearchPart, *domain.WebSearchPart:
 					// 服务端搜索已由提供商完成，回传时跳过，避免跨轮重复搜索。
-				case domain.ImagePart, *domain.ImagePart:
-					return nil, fmt.Errorf("message %q contains an image asset that has no resolvable content", message.ID)
-				case domain.FilePart, *domain.FilePart:
-					return nil, fmt.Errorf("message %q contains a file asset that has no resolvable content", message.ID)
 				case nil:
 					return nil, fmt.Errorf("message %q contains a nil content part", message.ID)
 				default:
@@ -438,11 +502,184 @@ func openAIInput(
 				}
 			}
 		}
-		if err := flushText(); err != nil {
-			return nil, err
-		}
+		flushMessage()
 	}
 	return input, nil
+}
+
+// openAIInputImage 把领域图片 URL 转换为 Responses 图片输入内容。
+func openAIInputImage(
+	part domain.ImagePart,
+) (responses.ResponseInputContentUnionParam, error) {
+	if strings.TrimSpace(part.URL) == "" {
+		return responses.ResponseInputContentUnionParam{},
+			fmt.Errorf("image part has no url")
+	}
+	image := responses.ResponseInputImageParam{
+		Detail:   responses.ResponseInputImageDetailAuto,
+		ImageURL: param.NewOpt(part.URL),
+	}
+	return responses.ResponseInputContentUnionParam{OfInputImage: &image}, nil
+}
+
+// openAIInputDocument 把领域文档转换为 Responses 文件输入内容。
+func openAIInputDocument(
+	part domain.DocumentPart,
+) (responses.ResponseInputContentUnionParam, error) {
+	file, err := openAIFileParam(part)
+	if err != nil {
+		return responses.ResponseInputContentUnionParam{}, err
+	}
+	return responses.ResponseInputContentUnionParam{OfInputFile: &file}, nil
+}
+
+// openAIFileParam 把领域文档转换为 Responses 输入文件参数。
+func openAIFileParam(part domain.DocumentPart) (responses.ResponseInputFileParam, error) {
+	var file responses.ResponseInputFileParam
+	if part.Base64Data != "" {
+		if _, err := base64.StdEncoding.DecodeString(part.Base64Data); err != nil {
+			return responses.ResponseInputFileParam{}, fmt.Errorf("decode document base64 data: %w", err)
+		}
+		file.FileData = param.NewOpt(part.Base64Data)
+	} else if part.URL != "" {
+		file.FileURL = param.NewOpt(part.URL)
+	} else {
+		return responses.ResponseInputFileParam{}, fmt.Errorf("document part has no data or url")
+	}
+	if part.FileName != "" {
+		file.Filename = param.NewOpt(part.FileName)
+	}
+	return file, nil
+}
+
+// openAIToolResultItem 把工具结果及其附件转换为函数输出项。
+func openAIToolResultItem(
+	part domain.ContentPart,
+) (responses.ResponseInputItemUnionParam, error) {
+	var result domain.ToolResultPart
+	switch value := part.(type) {
+	case domain.ToolResultPart:
+		result = value
+	case *domain.ToolResultPart:
+		if value == nil {
+			return responses.ResponseInputItemUnionParam{}, fmt.Errorf("contains a nil tool result part")
+		}
+		result = *value
+	default:
+		return responses.ResponseInputItemUnionParam{}, fmt.Errorf(
+			"contains unsupported tool message part %T",
+			part,
+		)
+	}
+	if len(result.ContentParts) == 0 {
+		return responses.ResponseInputItemParamOfFunctionCallOutput(
+			result.CallID,
+			result.Content,
+		), nil
+	}
+
+	output := make(
+		responses.ResponseFunctionCallOutputItemListParam,
+		0,
+		len(result.ContentParts)+1,
+	)
+	if result.Content != "" {
+		output = append(
+			output,
+			responses.ResponseFunctionCallOutputItemParamOfInputText(result.Content),
+		)
+	}
+	for _, contentPart := range result.ContentParts {
+		item, err := openAIToolResultContent(contentPart)
+		if err != nil {
+			return responses.ResponseInputItemUnionParam{}, fmt.Errorf(
+				"tool result %q: %w",
+				result.CallID,
+				err,
+			)
+		}
+		output = append(output, item)
+	}
+	if len(output) == 0 {
+		return responses.ResponseInputItemParamOfFunctionCallOutput(
+			result.CallID,
+			result.Content,
+		), nil
+	}
+	return responses.ResponseInputItemParamOfFunctionCallOutput(
+		result.CallID,
+		output,
+	), nil
+}
+
+// openAIToolResultContent 把工具结果附带的图片或文档转换为函数输出内容。
+func openAIToolResultContent(
+	part domain.ContentPart,
+) (responses.ResponseFunctionCallOutputItemUnionParam, error) {
+	switch value := part.(type) {
+	case domain.ImagePart:
+		if strings.TrimSpace(value.URL) == "" {
+			return responses.ResponseFunctionCallOutputItemUnionParam{},
+				fmt.Errorf("tool result image part has no url")
+		}
+		image := responses.ResponseInputImageContentParam{
+			Detail:   responses.ResponseInputImageContentDetailAuto,
+			ImageURL: param.NewOpt(value.URL),
+		}
+		return responses.ResponseFunctionCallOutputItemUnionParam{
+			OfInputImage: &image,
+		}, nil
+	case *domain.ImagePart:
+		if value == nil {
+			return responses.ResponseFunctionCallOutputItemUnionParam{}, fmt.Errorf(
+				"tool result contains a nil image part",
+			)
+		}
+		return openAIToolResultContent(*value)
+	case domain.DocumentPart:
+		file, err := openAIToolResultFile(value)
+		if err != nil {
+			return responses.ResponseFunctionCallOutputItemUnionParam{}, err
+		}
+		return responses.ResponseFunctionCallOutputItemUnionParam{
+			OfInputFile: &file,
+		}, nil
+	case *domain.DocumentPart:
+		if value == nil {
+			return responses.ResponseFunctionCallOutputItemUnionParam{}, fmt.Errorf(
+				"tool result contains a nil document part",
+			)
+		}
+		return openAIToolResultContent(*value)
+	default:
+		return responses.ResponseFunctionCallOutputItemUnionParam{}, fmt.Errorf(
+			"unsupported tool result content part %T",
+			part,
+		)
+	}
+}
+
+// openAIToolResultFile 把领域文档转换为函数输出中的文件内容。
+func openAIToolResultFile(
+	part domain.DocumentPart,
+) (responses.ResponseInputFileContentParam, error) {
+	var file responses.ResponseInputFileContentParam
+	if part.Base64Data != "" {
+		if _, err := base64.StdEncoding.DecodeString(part.Base64Data); err != nil {
+			return responses.ResponseInputFileContentParam{},
+				fmt.Errorf("decode document base64 data: %w", err)
+		}
+		file.FileData = param.NewOpt(part.Base64Data)
+	} else if part.URL != "" {
+		file.FileURL = param.NewOpt(part.URL)
+	} else {
+		return responses.ResponseInputFileContentParam{},
+			fmt.Errorf("tool result document part has no data or url")
+	}
+	if part.FileName != "" {
+		file.Filename = param.NewOpt(part.FileName)
+	}
+	return file, nil
 }
 
 // openAIToolCallItem 把领域工具调用转换为 OpenAI 函数调用输入项。

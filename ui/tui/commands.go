@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/pkg/imageproc"
 	"github.com/jiawei666/egent/runtime"
 )
 
@@ -57,15 +58,19 @@ func waitForSessionEvents(
 }
 
 // startTurnCommand 异步启动一个新的 Agent 轮次。
-func (m *model) startTurnCommand(text string) tea.Cmd {
+func (m *model) startTurnCommand(
+	text string,
+	images []domain.ImagePart,
+) tea.Cmd {
 	ctx := m.ctx
 	client := m.client
 	sessionID := m.sessionID
+	images = append([]domain.ImagePart(nil), images...)
 	return func() tea.Msg {
 		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: sessionID,
 			Input: domain.TurnInput{
-				Messages: []domain.Message{userMessage(text)},
+				Messages: []domain.Message{userMessage(text, images)},
 			},
 		})
 		return turnStartedMessage{handle: handle, err: err}
@@ -75,7 +80,10 @@ func (m *model) startTurnCommand(text string) tea.Cmd {
 // startSessionTurnCommand 按需创建会话和订阅，再启动首轮。
 //
 // 调用方必须保证当前没有运行中的轮次，并且已经记录用户输入。
-func (m *model) startSessionTurnCommand(text string) tea.Cmd {
+func (m *model) startSessionTurnCommand(
+	text string,
+	images []domain.ImagePart,
+) tea.Cmd {
 	ctx := m.ctx
 	client := m.client
 	sessionID := m.sessionID
@@ -85,6 +93,7 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 	needsSubscription := m.subscription == nil
 	agentType := m.agentType
 	title := sessionTitleFromInput(sessionTitle, text)
+	images = append([]domain.ImagePart(nil), images...)
 
 	return func() tea.Msg {
 		session := domain.Session{
@@ -122,7 +131,7 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: session.ID,
 			Input: domain.TurnInput{
-				Messages: []domain.Message{userMessage(text)},
+				Messages: []domain.Message{userMessage(text, images)},
 			},
 		})
 		if err != nil {
@@ -145,17 +154,19 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 // interjectCommand 异步把输入注入当前轮次或后续轮次。
 func (m *model) interjectCommand(
 	text string,
+	images []domain.ImagePart,
 	target domain.InboxTarget,
 	kind actionKind,
 ) tea.Cmd {
 	ctx := m.ctx
 	client := m.client
 	turnID := m.activeTurnID
+	images = append([]domain.ImagePart(nil), images...)
 	return func() tea.Msg {
 		err := client.Interject(ctx, runtime.InterjectRequest{
 			TurnID: turnID,
 			Input: domain.TurnInput{
-				Messages: []domain.Message{userMessage(text)},
+				Messages: []domain.Message{userMessage(text, images)},
 			},
 			Target: target,
 		})
@@ -183,16 +194,85 @@ func sessionTitleFromInput(fallback string, input string) string {
 }
 
 // userMessage 构造直接用户输入消息。
-func userMessage(text string) domain.Message {
+func userMessage(text string, images []domain.ImagePart) domain.Message {
+	parts := make([]domain.ContentPart, 0, len(images)+1)
+	if text != "" {
+		parts = append(parts, domain.TextPart{Text: text})
+	}
+	for _, image := range images {
+		parts = append(parts, image)
+	}
 	return domain.Message{
-		Role: domain.RoleUser,
-		Parts: []domain.ContentPart{
-			domain.TextPart{Text: text},
-		},
+		Role:  domain.RoleUser,
+		Parts: parts,
 		Source: domain.MessageSource{
 			Kind: domain.MessageSourceUser,
 		},
 		CreatedAt: time.Now(),
+	}
+}
+
+// pasteClipboardCommand 读取剪贴板图片并处理；没有图片时回退为文本粘贴。
+func (m *model) pasteClipboardCommand() tea.Cmd {
+	ctx := m.ctx
+	readImage := m.readClipboardImage
+	readText := m.readClipboardText
+	generation := m.imageGeneration
+	return func() tea.Msg {
+		if readImage != nil {
+			image, err := readImage(ctx)
+			if err == nil && len(image.Data) > 0 {
+				prepared, prepareErr := imageproc.Prepare(
+					image.Data,
+					image.MediaType,
+				)
+				if prepareErr != nil {
+					return imagePastedMessage{
+						generation: generation,
+						err:        prepareErr,
+					}
+				}
+				return imagePastedMessage{
+					generation: generation,
+					taskCount:  1,
+					images: []domain.ImagePart{
+						{
+							URL:     prepared.DataURL,
+							AltText: image.FileName,
+						},
+					},
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			return imagePastedMessage{
+				generation: generation,
+				err:        ctx.Err(),
+			}
+		}
+		if readText != nil {
+			text, err := readText()
+			if err == nil && text != "" {
+				if paths := imagePathsFromText(text); len(paths) > 0 {
+					images, loadErr := loadImagePaths(paths)
+					return imagePastedMessage{
+						generation: generation,
+						taskCount:  1,
+						images:     images,
+						err:        loadErr,
+					}
+				}
+				return clipboardTextPastedMessage{
+					generation: generation,
+					text:       text,
+				}
+			}
+		}
+		return imagePastedMessage{
+			generation: generation,
+			taskCount:  1,
+			err:        errClipboardImageUnavailable,
+		}
 	}
 }
 

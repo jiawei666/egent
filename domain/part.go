@@ -13,8 +13,8 @@ const (
 	PartTypeText PartType = "text"
 	// PartTypeImage 表示图片引用。
 	PartTypeImage PartType = "image"
-	// PartTypeFile 表示文件引用。
-	PartTypeFile PartType = "file"
+	// PartTypeDocument 表示文档引用。
+	PartTypeDocument PartType = "document"
 	// PartTypeToolCall 表示模型发起的工具调用。
 	PartTypeToolCall PartType = "tool_call"
 	// PartTypeToolResult 表示工具执行结果。
@@ -42,10 +42,10 @@ func (TextPart) PartType() PartType {
 	return PartTypeText
 }
 
-// ImagePart 引用一个已上传的图片附件。
+// ImagePart 保存模型可直接读取的图片 URL。
 type ImagePart struct {
-	// AssetID 是图片附件标识。
-	AssetID string
+	// URL 是图片地址，可以是远程 URL 或 base64 data URL。
+	URL string
 	// AltText 是图片的替代文本。
 	AltText string
 }
@@ -55,19 +55,21 @@ func (ImagePart) PartType() PartType {
 	return PartTypeImage
 }
 
-// FilePart 引用一个已上传的文件附件。
-type FilePart struct {
-	// AssetID 是文件附件标识。
-	AssetID string
-	// FileName 是文件名。
+// DocumentPart 保存模型可直接读取的文档。
+type DocumentPart struct {
+	// URL 是文档的远程地址。
+	URL string
+	// Base64Data 是文档的 base64 编码内容，与 URL 二选一。
+	Base64Data string
+	// FileName 是展示给模型或用户的文件名。
 	FileName string
-	// MediaType 是文件的 MIME 类型。
+	// MediaType 是文档的 MIME 类型。
 	MediaType string
 }
 
-// PartType 返回文件分段类型。
-func (FilePart) PartType() PartType {
-	return PartTypeFile
+// PartType 返回文档分段类型。
+func (DocumentPart) PartType() PartType {
+	return PartTypeDocument
 }
 
 // ToolCallPart 表示模型发起的一次工具调用。
@@ -91,6 +93,8 @@ type ToolResultPart struct {
 	CallID string
 	// Content 是返回给模型的文本结果。
 	Content string
+	// ContentParts 是追加在文本结果后的图片或文档分段。
+	ContentParts []ContentPart
 	// IsError 表示工具执行是否失败。
 	IsError bool
 }
