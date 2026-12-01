@@ -15,6 +15,10 @@ type runtimeSession struct {
 	turnCount uint64
 	// messages 是当前模型可见且已组装好的会话消息。
 	messages []domain.Message
+	// agentType 是会话绑定的 Agent 类型。
+	agentType domain.AgentType
+	// toolRefs 是按顺序保存的函数工具引用。
+	toolRefs []domain.ToolRef
 }
 
 // SessionSnapshot 是恢复界面历史所需的会话事实和原始消息。
@@ -246,6 +250,8 @@ type CreateSessionRequest struct {
 	Title string
 	// ParentSessionID 是子 Agent 会话的父会话标识；普通会话留空。
 	ParentSessionID string
+	// AgentType 是会话绑定且必须提供的 Agent 类型。
+	AgentType domain.AgentType
 	// InitialInstruction 是会话固定的基础系统指令。
 	InitialInstruction string
 }
@@ -262,12 +268,22 @@ func (m *Manager) CreateSession(
 	if sessionID == "" {
 		sessionID = newSessionID()
 	}
+	agentType := domain.AgentType(strings.TrimSpace(string(request.AgentType)))
+	if agentType == "" {
+		return domain.Session{}, fmt.Errorf("runtime: agent type is required")
+	}
+	toolRefs, err := m.sessionToolRefs(agentType)
+	if err != nil {
+		return domain.Session{}, err
+	}
 
 	now := time.Now()
 	session := domain.Session{
 		ID:                 sessionID,
 		Title:              request.Title,
 		ParentSessionID:    request.ParentSessionID,
+		AgentType:          agentType,
+		ToolRefs:           toolRefs,
 		InitialInstruction: request.InitialInstruction,
 		CreatedAt:          now,
 		UpdatedAt:          now,
@@ -285,7 +301,10 @@ func (m *Manager) CreateSession(
 			return domain.Session{}, fmt.Errorf("runtime: session %s already exists", sessionID)
 		}
 	}
-	m.sessions[sessionID] = &runtimeSession{}
+	m.sessions[sessionID] = &runtimeSession{
+		agentType: agentType,
+		toolRefs:  cloneToolRefs(toolRefs),
+	}
 	return session, nil
 }
 
@@ -368,6 +387,8 @@ func (m *Manager) requireSession(ctx context.Context, sessionID string) error {
 	m.mu.Lock()
 	runtimeSession := m.ensureSessionLocked(sessionID)
 	runtimeSession.turnCount = session.TurnCount
+	runtimeSession.agentType = session.AgentType
+	runtimeSession.toolRefs = cloneToolRefs(session.ToolRefs)
 	m.mu.Unlock()
 	return nil
 }

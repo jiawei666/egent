@@ -8,7 +8,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/runtime"
 )
 
 // TestSessionTitleFromInputFoldsAndFallsBack 验证首轮输入折叠为单行，
@@ -91,7 +90,7 @@ func TestSessionTitleFromInputKeepsBoundary(t *testing.T) {
 
 // TestFirstSubmitUsesInputAsSessionTitle 验证懒创建会话时用首轮输入当标题。
 func TestFirstSubmitUsesInputAsSessionTitle(t *testing.T) {
-	manager := runtime.NewManager()
+	manager := newTUITestManager(t)
 	client := &slashTestClient{manager: manager}
 	current := newModel(
 		context.Background(),
@@ -99,7 +98,7 @@ func TestFirstSubmitUsesInputAsSessionTitle(t *testing.T) {
 		domain.Session{},
 		nil,
 		Options{
-			AgentName:        "main",
+			AgentType:        domain.AgentTypeMain,
 			SessionTitle:     "New session",
 			ModelName:        "test-model",
 			ContextWindow:    128_000,

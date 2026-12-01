@@ -35,8 +35,6 @@ type executedToolCall struct {
 
 // ReActConfig 配置内置 ReAct Agent。
 type ReActConfig struct {
-	// Name 是 Agent 的稳定名称。
-	Name string
 	// Description 是面向调用方的 Agent 描述。
 	Description string
 	// Instruction 是每次模型请求使用的系统指令。
@@ -81,9 +79,6 @@ var _ Agent = (*ReActAgent)(nil)
 
 // NewReActAgent 校验配置并创建一个 ReAct Agent。
 func NewReActAgent(config ReActConfig) (*ReActAgent, error) {
-	if config.Name == "" {
-		return nil, fmt.Errorf("agent: name is required")
-	}
 	if config.Model == nil {
 		return nil, fmt.Errorf("agent: model is required")
 	}
@@ -114,11 +109,6 @@ func NewReActAgent(config ReActConfig) (*ReActAgent, error) {
 		}
 	}
 	return &ReActAgent{config: config}, nil
-}
-
-// Name 返回 Agent 名称。
-func (a *ReActAgent) Name() string {
-	return a.config.Name
 }
 
 // Description 返回 Agent 描述。
@@ -158,7 +148,7 @@ func (a *ReActAgent) Turn(
 		turnContext := &TurnContext{
 			TurnID:       turnID,
 			SessionID:    sessionID,
-			AgentName:    a.config.Name,
+			AgentType:    input.AgentType,
 			ParentTurnID: input.ParentTurnID,
 			TurnSequence: input.TurnSequence,
 		}
@@ -671,7 +661,7 @@ func (a *ReActAgent) toolCall(turnContext *TurnContext) ToolFunc {
 		execution = domain.ToolExecutionContext{
 			TurnID:       turnContext.TurnID,
 			SessionID:    turnContext.SessionID,
-			AgentName:    turnContext.AgentName,
+			AgentType:    turnContext.AgentType,
 			ParentTurnID: turnContext.ParentTurnID,
 		}
 	}

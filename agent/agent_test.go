@@ -76,7 +76,6 @@ func TestReActAgentStreamsDeltasAndCompletes(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "writer",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 		Streaming:      true,
@@ -178,7 +177,6 @@ func TestReActAgentRequiresTurnID(t *testing.T) {
 	t.Parallel()
 
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "writer",
 		Model:          &fakeLLM{},
 		ContextManager: newTestContextManager(t),
 	})
@@ -214,7 +212,6 @@ func TestReActAgentPassesRuntimeContextToModel(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "writer",
 		Instruction:    "system prompt",
 		RuntimeContext: "runtime context",
 		Model:          model,
@@ -270,7 +267,6 @@ func TestReActAgentNonStreamingUsesGenerate(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "writer",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 	})
@@ -311,7 +307,6 @@ func TestReActAgentPersistsFinalAssistantOnce(t *testing.T) {
 	}
 	messages := &captureMessageStore{}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:              "writer",
 		Model:             model,
 		ContextManager:    newTestContextManager(t),
 		MessageRepository: messages,
@@ -398,7 +393,6 @@ func TestReActAgentExecutesToolsAndMiddlewareInOrder(t *testing.T) {
 	middlewareA := &recordingMiddleware{name: "A", order: &order}
 	middlewareB := &recordingMiddleware{name: "B", order: &order}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		Tools:          tools,
 		Middlewares:    []Middleware{middlewareA, middlewareB},
@@ -467,7 +461,6 @@ func TestReActAgentStepMiddlewarePropagatesContext(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 		Middlewares: []Middleware{
@@ -507,7 +500,6 @@ func TestReActAgentStepMiddlewareObservesError(t *testing.T) {
 	}
 	middleware := &stepErrorMiddleware{}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 		Middlewares:    []Middleware{middleware},
@@ -554,7 +546,6 @@ func TestReActAgentEmitsFailedTerminal(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 	})
@@ -657,7 +648,6 @@ func TestReActAgentRecoversFromTruncatedResponse(t *testing.T) {
 	}
 	messageStore := &captureMessageStore{}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:              "worker",
 		Model:             model,
 		ContextManager:    newTestContextManager(t),
 		MessageRepository: messageStore,
@@ -746,7 +736,6 @@ func TestReActAgentLetsModelRecoverAcrossMultipleTruncations(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 	})
@@ -807,7 +796,6 @@ func TestReActAgentRecoversFromPausedResponse(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 	})
@@ -912,7 +900,6 @@ func TestReActAgentAdmitsLargeToolResultBeforeNextModelCall(t *testing.T) {
 	}
 	messages := &captureMessageStore{}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:              "worker",
 		Model:             model,
 		Tools:             tools,
 		ContextManager:    contextManager,
@@ -995,7 +982,6 @@ func TestReActAgentCompactsOldHistoryBeforeModelCall(t *testing.T) {
 	}
 
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "writer",
 		Model:          model,
 		ContextManager: contextManager,
 	})

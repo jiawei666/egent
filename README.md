@@ -86,7 +86,8 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
 **会话与运行时**
 
 - **持久化会话**：SQLite（纯 Go 驱动，无 CGO）+ Goose 版本化 SQL 迁移；消息日志
-  只追加，不覆盖历史。
+  只追加，不覆盖历史。会话同时记录 Agent 类型和有序函数工具引用，恢复时从
+  当前工具目录解析，已不存在的工具跳过；`web_search` 仍按当前配置决定。
 - **事件流**：Agent 使用单消费者事件流，Runtime 将其广播为会话订阅。慢订阅者
   缓冲耗尽时只关闭该订阅，不阻塞执行主循环。
 - **输入注入与子 Agent**：运行中的轮次可以接收补充输入；Runtime 支持创建独立
@@ -309,6 +310,8 @@ transcript 并回到空白界面，下一条消息发送时再创建新会话；
 随后可以直接发送新消息继续该会话。空会话、当前会话和子代理会话不会出现在
 恢复选择器中；`/subagent` 则相反，只列出挂载在当前会话下的子代理会话，
 可以像 `/resume` 一样上下选择并按 Enter 进入该子会话，Esc 返回命令菜单。
+恢复子会话时会使用它持久化的 Agent 类型和工具引用，因此不会因为恢复界面默认使用
+主 Agent 而重新获得 `subagent` 工具。
 命令菜单出现时，`Tab` 会把当前高亮命令补全到输入框，但不会直接执行。
 启动界面本身不会写入会话记录；只有发送第一条非空消息时才创建新会话并启动
 首轮，因此反复打开后直接退出不会堆积空会话。
@@ -465,35 +468,45 @@ func main() {
 	ctx := context.Background()
 	cfg := must(config.Load())
 
-	worker := must(agent.NewReActAgent(agent.ReActConfig{
-		Name:        "main",
-		Instruction: "You are a coding agent working inside a terminal.",
-		ModelName:   cfg.LLM.Model,
-		Model:       must(llm.New()),
-		Tools:       must(tools.New()),
-		ContextManager: must(contextmgr.NewManager(contextmgr.Config{
-			Model: domain.ModelLimits{
-				ContextWindow:   cfg.LLM.ContextWindow,
-				MaxOutputTokens: cfg.LLM.MaxTokens,
-			},
-			TriggerRatio:       cfg.Context.TriggerRatio,
-			HeadroomRatio:      cfg.Context.HeadroomRatio,
-			RetainRatio:        cfg.Context.RetainRatio,
-			ToolResultMaxBytes: cfg.Context.ToolResultMaxBytes,
-			SummaryMaxTokens:   cfg.Context.SummaryMaxTokens,
-		})),
-		MaxTokens: cfg.LLM.MaxTokens,
-		Streaming: true,
-	}))
+	toolRegistry := must(tools.New())
+	newWorker := func(registry *domain.ToolRegistry) (agent.Agent, error) {
+		return agent.NewReActAgent(agent.ReActConfig{
+			Instruction: "You are a coding agent working inside a terminal.",
+			ModelName:   cfg.LLM.Model,
+			Model:       must(llm.New()),
+			Tools:       registry,
+			ContextManager: must(contextmgr.NewManager(contextmgr.Config{
+				Model: domain.ModelLimits{
+					ContextWindow:   cfg.LLM.ContextWindow,
+					MaxOutputTokens: cfg.LLM.MaxTokens,
+				},
+				TriggerRatio:       cfg.Context.TriggerRatio,
+				HeadroomRatio:      cfg.Context.HeadroomRatio,
+				RetainRatio:        cfg.Context.RetainRatio,
+				ToolResultMaxBytes: cfg.Context.ToolResultMaxBytes,
+				SummaryMaxTokens:   cfg.Context.SummaryMaxTokens,
+			})),
+			MaxTokens: cfg.LLM.MaxTokens,
+			Streaming: true,
+		})
+	}
+	worker := must(newWorker(toolRegistry))
 
 	manager := runtime.NewManager()
-	if err := manager.RegisterAgent(runtime.AgentRegistration{Agent: worker}); err != nil {
+	if err := manager.RegisterAgent(runtime.AgentRegistration{
+		Type:     domain.AgentTypeMain,
+		Agent:    worker,
+		Tools:    toolRegistry,
+		NewAgent: newWorker,
+	}); err != nil {
 		log.Fatal(err)
 	}
-	session := must(manager.CreateSession(ctx, runtime.CreateSessionRequest{Title: "demo"}))
+	session := must(manager.CreateSession(ctx, runtime.CreateSessionRequest{
+		Title:     "demo",
+		AgentType: domain.AgentTypeMain,
+	}))
 	handle := must(manager.StartTurn(ctx, runtime.StartTurnRequest{
 		SessionID: session.ID,
-		AgentName: "main",
 		Input: domain.TurnInput{Messages: []domain.Message{{
 			Role:  domain.RoleUser,
 			Parts: []domain.ContentPart{domain.TextPart{Text: "列出当前目录"}},
@@ -512,7 +525,9 @@ func main() {
   提供商适配；领域请求和响应类型保持不变。
 - **新增工具**：实现 `domain.Tool` 的 `Definition`、`Execute`、
   `IsConcurrencySafe`，再注册到 `domain.ToolRegistry`。新增工具默认按独占设计，
-  有依据并验证后再声明并发安全。
+  有依据并验证后再声明并发安全。需要按会话恢复工具集合时，在
+  `runtime.AgentRegistration` 中提供默认 `Tools` 目录和 `NewAgent` 工厂；会话只保存
+  工具引用，不保存工具定义或执行依赖。
 - **接入观测/限流**：实现 `agent.Middleware`，嵌入 `agent.BaseMiddleware` 后只
   覆盖需要包装的轮次、步骤、模型或工具调用。
 - **持久化**：用 `runtime.NewManagerWithRepositories` 传入会话、消息和压缩仓储；

@@ -19,8 +19,8 @@ type SubagentToolConfig struct {
 	ToolName string
 	// Description 是工具用途说明。
 	Description string
-	// AgentName 是子轮次要执行的已注册 Agent 名称。
-	AgentName string
+	// AgentType 是子轮次要执行的已注册 Agent 类型。
+	AgentType domain.AgentType
 }
 
 // SubagentTool 启动由 Runtime 管理的子轮次，并立即返回子轮次标识。
@@ -36,8 +36,8 @@ func NewSubagentTool(manager *Manager, config SubagentToolConfig) (*SubagentTool
 	if manager == nil {
 		return nil, fmt.Errorf("runtime: subagent manager is nil")
 	}
-	if strings.TrimSpace(config.AgentName) == "" {
-		return nil, fmt.Errorf("runtime: subagent agent name is required")
+	if strings.TrimSpace(string(config.AgentType)) == "" {
+		return nil, fmt.Errorf("runtime: subagent agent type is required")
 	}
 	if config.ToolName == "" {
 		config.ToolName = "subagent"
@@ -145,6 +145,7 @@ func (m *Manager) StartSubagent(
 			ID:              childSessionID,
 			Title:           subagentSessionTitle(prompt),
 			ParentSessionID: callerInfo.SessionID,
+			AgentType:       config.AgentType,
 		},
 	); err != nil {
 		return nil, err
@@ -164,7 +165,6 @@ func (m *Manager) StartSubagent(
 		context.WithoutCancel(ctx),
 		StartTurnRequest{
 			SessionID:    childSessionID,
-			AgentName:    config.AgentName,
 			ParentTurnID: callerInfo.TurnID,
 			Input: domain.TurnInput{
 				Messages: []domain.Message{message},
@@ -311,7 +311,6 @@ func (m *Manager) startFollowupWithMessages(
 		context.Background(),
 		StartTurnRequest{
 			SessionID:    info.SessionID,
-			AgentName:    info.AgentName,
 			ParentTurnID: info.ParentTurnID,
 			Input: domain.TurnInput{
 				Messages: messages,

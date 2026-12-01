@@ -39,8 +39,8 @@ type Client interface {
 
 // Options 描述启动 TUI 所需的展示和会话参数。
 type Options struct {
-	// AgentName 是轮次使用的已注册 Agent 名称。
-	AgentName string
+	// AgentType 是新建会话使用的 Agent 类型。
+	AgentType domain.AgentType
 	// SessionTitle 是新建会话的标题。
 	SessionTitle string
 	// InitialInstruction 是新建会话的基础系统指令。
@@ -62,8 +62,8 @@ func Run(ctx context.Context, client Client, options Options) error {
 	if client == nil {
 		return fmt.Errorf("tui: client is nil")
 	}
-	if options.AgentName == "" {
-		return fmt.Errorf("tui: agent name is required")
+	if options.AgentType == "" {
+		return fmt.Errorf("tui: agent type is required")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -73,7 +73,7 @@ func Run(ctx context.Context, client Client, options Options) error {
 
 	slog.Info(
 		"tui started",
-		"agent", options.AgentName,
+		"agent_type", options.AgentType,
 		"model", options.ModelName,
 		"context_window", options.ContextWindow,
 		"workdir", options.WorkingDirectory,

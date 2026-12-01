@@ -338,6 +338,7 @@ func (m *model) startNewSession() {
 	m.eventGeneration++
 	m.sessionID = ""
 	m.sessionTitle = textNewSession
+	m.agentType = m.defaultAgentType
 	m.sessionReady = false
 	m.sessionClosed = false
 	m.running = false
@@ -457,6 +458,9 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.eventGeneration++
 	m.sessionID = message.snapshot.Session.ID
 	m.sessionTitle = message.snapshot.Session.Title
+	if message.snapshot.Session.AgentType != "" {
+		m.agentType = message.snapshot.Session.AgentType
+	}
 	m.sessionReady = true
 	m.sessionClosed = false
 	m.running = false

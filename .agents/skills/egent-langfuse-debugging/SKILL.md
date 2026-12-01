@@ -183,6 +183,7 @@ curl -fsS -u "$EGENT_TRACE_PUBLIC_KEY:$EGENT_TRACE_SECRET_KEY" --get \
 - `metadata.egent_root_session_id`
 - `metadata.egent_root_turn_id`
 - `metadata.egent_root_turn_sequence`
+- `metadata.egent_root_agent_type`、`metadata.egent_agent_type`
 - observation 级的 `metadata.egent_session_id`、`metadata.egent_turn_id`
 
 找轮次对应 trace：

@@ -43,7 +43,7 @@ const (
 	attrSessionID = "session.id"
 	// attrGenAIConversationID 是 GenAI 会话标识属性。
 	attrGenAIConversationID = "gen_ai.conversation.id"
-	// attrGenAIAgentName 是 GenAI Agent 名称属性。
+	// attrGenAIAgentName 是 GenAI Agent 名称属性，egent 写入 Agent 类型值。
 	attrGenAIAgentName = "gen_ai.agent.name"
 	// attrGenAIOperationName 是 GenAI 操作名称属性。
 	attrGenAIOperationName = "gen_ai.operation.name"
@@ -94,8 +94,8 @@ type rootTrace struct {
 	turnID string
 	// turnSequence 是根轮次在会话内的序号。
 	turnSequence uint64
-	// agentName 是根 Agent 名称。
-	agentName string
+	// agentType 是根 Agent 类型。
+	agentType domain.AgentType
 }
 
 // traceState 保存当前 observation 所属的根 trace 和轮次信息。
@@ -157,7 +157,7 @@ func (m *tracingMiddleware) WrapTurn(next agent.TurnFunc) agent.TurnFunc {
 				sessionID:    turnContext.SessionID,
 				turnID:       turnContext.TurnID,
 				turnSequence: turnContext.TurnSequence,
-				agentName:    turnContext.AgentName,
+				agentType:    turnContext.AgentType,
 			}
 			ctx = context.WithValue(ctx, rootTraceContextKey{}, root)
 		}
@@ -170,7 +170,10 @@ func (m *tracingMiddleware) WrapTurn(next agent.TurnFunc) agent.TurnFunc {
 		attributes := m.baseAttributes(state, observationTypeAgent)
 		attributes = append(
 			attributes,
-			attribute.String(attrGenAIAgentName, turnContext.AgentName),
+			attribute.String(
+				attrGenAIAgentName,
+				string(turnContext.AgentType),
+			),
 		)
 		if childTurn {
 			// 子 trace 用 metadata 记录父链路，便于在 Langfuse 里回溯。
@@ -204,7 +207,7 @@ func (m *tracingMiddleware) WrapTurn(next agent.TurnFunc) agent.TurnFunc {
 		startOptions = append(startOptions, trace.WithAttributes(attributes...))
 		ctx, span := m.tracer.Start(
 			ctx,
-			"agent "+nonEmpty(turnContext.AgentName, "unknown"),
+			"agent "+nonEmpty(string(turnContext.AgentType), "unknown"),
 			startOptions...,
 		)
 		defer span.End()
@@ -483,8 +486,8 @@ func (m *tracingMiddleware) baseAttributes(
 	}
 	attributes = appendNonEmptyAttribute(
 		attributes,
-		attrTraceMetadataPrefix+"egent_root_agent_name",
-		root.agentName,
+		attrTraceMetadataPrefix+"egent_root_agent_type",
+		string(root.agentType),
 	)
 
 	attributes = appendNonEmptyAttribute(
@@ -508,8 +511,8 @@ func (m *tracingMiddleware) baseAttributes(
 	}
 	attributes = appendNonEmptyAttribute(
 		attributes,
-		attrObservationMetadataPrefix+"egent_agent_name",
-		state.turn.AgentName,
+		attrObservationMetadataPrefix+"egent_agent_type",
+		string(state.turn.AgentType),
 	)
 	attributes = appendNonEmptyAttribute(
 		attributes,

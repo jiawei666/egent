@@ -275,3 +275,73 @@ func TestSessionStorePersistsParentSessionID(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionStorePersistsAgentAndToolRefs 验证会话绑定的 Agent 类型和有序工具引用
+// 可以创建、读取和列表。
+func TestSessionStorePersistsAgentAndToolRefs(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	session := domain.Session{
+		ID:        "session-agent",
+		Title:     "sub task",
+		AgentType: domain.AgentTypeSub,
+		ToolRefs: []domain.ToolRef{
+			{Name: "read", Kind: domain.ToolKindFunction},
+			{Name: "grep", Kind: domain.ToolKindFunction},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := store.Create(ctx, &session); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	got, err := store.Get(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if got.AgentType != domain.AgentTypeSub {
+		t.Fatalf("agent type = %q, want sub", got.AgentType)
+	}
+	if len(got.ToolRefs) != 2 ||
+		got.ToolRefs[0].Name != "read" ||
+		got.ToolRefs[1].Name != "grep" {
+		t.Fatalf("tool refs = %#v, want ordered read,grep", got.ToolRefs)
+	}
+
+	sessions, err := store.List(ctx, 10)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	for _, listed := range sessions {
+		if listed.ID != session.ID {
+			continue
+		}
+		if listed.AgentType != domain.AgentTypeSub ||
+			len(listed.ToolRefs) != 2 ||
+			listed.ToolRefs[0].Name != "read" {
+			t.Fatalf("listed session = %#v, want original agent config", listed)
+		}
+	}
+
+	empty := domain.Session{
+		ID:        "session-empty-tools",
+		AgentType: domain.AgentTypeSub,
+		ToolRefs:  []domain.ToolRef{},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := store.Create(ctx, &empty); err != nil {
+		t.Fatalf("Create(empty) error = %v", err)
+	}
+	storedEmpty, err := store.Get(ctx, empty.ID)
+	if err != nil {
+		t.Fatalf("Get(empty) error = %v", err)
+	}
+	if len(storedEmpty.ToolRefs) != 0 {
+		t.Fatalf("empty tool refs = %#v, want none", storedEmpty.ToolRefs)
+	}
+}

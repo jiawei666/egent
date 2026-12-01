@@ -28,10 +28,6 @@ import (
 )
 
 const (
-	// agentName 是主 Agent 在 Runtime 中的稳定注册名称。
-	agentName = "egent-main"
-	// subAgentName 是子 Agent 在 Runtime 中的稳定注册名称。
-	subAgentName = "egent-sub"
 	// maxParallelToolCalls 是单个模型步骤内并发工具调用的上限。
 	maxParallelToolCalls = 8
 	// maxSteps 是单个轮次允许的最大模型步骤数。
@@ -247,8 +243,6 @@ func (a *application) close() error {
 
 // agentSpec 描述两个 Agent 之间的差异项。
 type agentSpec struct {
-	// name 是 Agent 的注册名称。
-	name string
 	// description 是面向调用方的 Agent 描述。
 	description string
 	// instruction 是该 Agent 使用的系统提示词。
@@ -262,7 +256,6 @@ type agentSpec struct {
 // newAgent 用共享依赖创建 ReAct Agent。
 func (a *application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
 	return agent.NewReActAgent(agent.ReActConfig{
-		Name:                 spec.name,
 		Description:          spec.description,
 		Instruction:          spec.instruction,
 		RuntimeContext:       a.runtimeContext,
@@ -282,6 +275,19 @@ func (a *application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
 	})
 }
 
+// newAgentFactory 创建按会话工具注册表构造 Agent 的工厂。
+//
+// 上下文管理器按 Agent 类型共享，保留 token 估算校准。
+func (a *application) newAgentFactory(
+	spec agentSpec,
+) func(tools *domain.ToolRegistry) (agent.Agent, error) {
+	return func(tools *domain.ToolRegistry) (agent.Agent, error) {
+		sessionSpec := spec
+		sessionSpec.tools = tools
+		return a.newAgent(sessionSpec)
+	}
+}
+
 // newManager 创建主/子 Agent，注册工具和 subagent 入口，返回可用的 Runtime。
 func (a *application) newManager() (*runtime.Manager, error) {
 	mainToolRegistry, err := tools.New()
@@ -293,7 +299,6 @@ func (a *application) newManager() (*runtime.Manager, error) {
 		return nil, fmt.Errorf("create context manager: %w", err)
 	}
 	mainAgent, err := a.newAgent(agentSpec{
-		name:        agentName,
 		description: "egent terminal coding agent",
 		instruction: a.systemPrompt,
 		tools:       mainToolRegistry,
@@ -314,7 +319,6 @@ func (a *application) newManager() (*runtime.Manager, error) {
 		return nil, fmt.Errorf("create subagent context manager: %w", err)
 	}
 	subagentAgent, err := a.newAgent(agentSpec{
-		name:        subAgentName,
 		description: "egent subagent",
 		instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
 		tools:       subagentToolRegistry,
@@ -330,8 +334,26 @@ func (a *application) newManager() (*runtime.Manager, error) {
 		a.db.Compactions,
 	)
 	for _, registration := range []runtime.AgentRegistration{
-		{Agent: mainAgent},
-		{Agent: subagentAgent},
+		{
+			Type:  domain.AgentTypeMain,
+			Agent: mainAgent,
+			Tools: mainToolRegistry,
+			NewAgent: a.newAgentFactory(agentSpec{
+				description: "egent terminal coding agent",
+				instruction: a.systemPrompt,
+				context:     mainContextManager,
+			}),
+		},
+		{
+			Type:  domain.AgentTypeSub,
+			Agent: subagentAgent,
+			Tools: subagentToolRegistry,
+			NewAgent: a.newAgentFactory(agentSpec{
+				description: "egent subagent",
+				instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
+				context:     subagentContextManager,
+			}),
+		},
 	} {
 		if err := manager.RegisterAgent(registration); err != nil {
 			return nil, fmt.Errorf("register agent: %w", err)
@@ -342,7 +364,7 @@ func (a *application) newManager() (*runtime.Manager, error) {
 	// 工具在 TUI 启动前注册完成，之后工具集合保持稳定。
 	subagentTool, err := runtime.NewSubagentTool(manager, runtime.SubagentToolConfig{
 		ToolName:  "subagent",
-		AgentName: subAgentName,
+		AgentType: domain.AgentTypeSub,
 		Description: "Delegate an independent, self-contained task to a child agent " +
 			"running in its own session. Returns a child turn id immediately; " +
 			"the child result is delivered later as a new user-role message.",
@@ -359,7 +381,7 @@ func (a *application) newManager() (*runtime.Manager, error) {
 // runTUI 启动终端界面，并把取消视为正常退出。
 func (a *application) runTUI(ctx context.Context, manager *runtime.Manager) error {
 	uiErr := tui.Run(ctx, manager, tui.Options{
-		AgentName:          agentName,
+		AgentType:          domain.AgentTypeMain,
 		SessionTitle:       "New session",
 		InitialInstruction: a.systemPrompt,
 		ModelName:          a.cfg.LLM.Model,

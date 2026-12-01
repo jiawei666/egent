@@ -25,7 +25,7 @@ func testModel(t *testing.T) *model {
 		domain.Session{ID: "session-test"},
 		nil,
 		Options{
-			AgentName:        "main",
+			AgentType:        domain.AgentTypeMain,
 			ModelName:        "test-model",
 			ContextWindow:    128_000,
 			WorkingDirectory: "/tmp/egent-test",

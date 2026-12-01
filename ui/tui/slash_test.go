@@ -417,8 +417,9 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 	updated, command := current.Update(sessionResumedMessage{
 		snapshot: runtime.SessionSnapshot{
 			Session: domain.Session{
-				ID:    "session-resumed",
-				Title: "History",
+				ID:        "session-resumed",
+				Title:     "History",
+				AgentType: domain.AgentTypeSub,
 			},
 			Messages: messages,
 		},
@@ -435,6 +436,9 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 			current.sessionID,
 			current.sessionTitle,
 		)
+	}
+	if current.agentType != domain.AgentTypeSub {
+		t.Fatalf("agent type = %q, want sub", current.agentType)
 	}
 	if current.slashMode != slashMenuHidden {
 		t.Fatalf("slash mode = %d, want closed after resume", current.slashMode)
@@ -482,6 +486,19 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 	}
 }
 
+// TestNewSessionResetsAgentAfterSubagentResume 验证从子会话切回新会话时恢复
+// 默认 Agent，不会把新会话继续绑定到子 Agent。
+func TestNewSessionResetsAgentAfterSubagentResume(t *testing.T) {
+	current := testModel(t)
+	current.agentType = domain.AgentTypeSub
+
+	current.startNewSession()
+
+	if current.agentType != domain.AgentTypeMain {
+		t.Fatalf("agent type = %q, want default main", current.agentType)
+	}
+}
+
 // TestStaleSessionMessagesAreIgnored 验证切换会话后旧订阅消息不会污染新会话。
 func TestStaleSessionMessagesAreIgnored(t *testing.T) {
 	current := testModel(t)
@@ -512,10 +529,13 @@ func TestStaleSessionMessagesAreIgnored(t *testing.T) {
 // TestSlashNewStartsFreshLazySession 验证 /new 关闭当前订阅、清空会话状态和
 // transcript，回到下次提交才创建会话的初始状态。
 func TestSlashNewStartsFreshLazySession(t *testing.T) {
-	manager := runtime.NewManager()
+	manager := newTUITestManager(t)
 	session, err := manager.CreateSession(
 		context.Background(),
-		runtime.CreateSessionRequest{Title: "old work"},
+		runtime.CreateSessionRequest{
+			Title:     "old work",
+			AgentType: domain.AgentTypeMain,
+		},
 	)
 	if err != nil {
 		t.Fatalf("create session: %v", err)

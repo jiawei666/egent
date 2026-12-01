@@ -190,7 +190,7 @@ func TestTracingMiddlewareGivesChildAgentOwnTrace(t *testing.T) {
 		sessionID:    "root-session",
 		turnID:       "root-turn",
 		turnSequence: 3,
-		agentName:    "main",
+		agentType:    domain.AgentTypeMain,
 	})
 	turn := middleware.WrapTurn(func(
 		context.Context,
@@ -204,7 +204,7 @@ func TestTracingMiddlewareGivesChildAgentOwnTrace(t *testing.T) {
 		&agent.TurnContext{
 			TurnID:       "child-turn",
 			SessionID:    "child-session",
-			AgentName:    "child",
+			AgentType:    domain.AgentTypeSub,
 			ParentTurnID: "root-turn",
 			TurnSequence: 1,
 		},
@@ -222,7 +222,7 @@ func TestTracingMiddlewareGivesChildAgentOwnTrace(t *testing.T) {
 	}
 	parentSpan.End()
 
-	child := requireSpan(t, exporter.GetSpans(), "agent child", "")
+	child := requireSpan(t, exporter.GetSpans(), "agent sub", "")
 	if child.SpanContext.TraceID() == parentSpan.SpanContext().TraceID() {
 		t.Fatal("child trace id matches the parent trace, want an independent trace")
 	}
@@ -400,7 +400,6 @@ func newTracedAgent(
 	}
 
 	config := agent.ReActConfig{
-		Name:           "main",
 		Instruction:    "You are a test agent.",
 		ModelName:      "test-model",
 		Model:          model,
@@ -434,6 +433,7 @@ func runTraceTurn(
 		SessionID:    "session-root",
 		TurnID:       turnID,
 		TurnSequence: 2,
+		AgentType:    domain.AgentTypeMain,
 		Messages: []domain.Message{
 			{
 				ID:   "user-1",

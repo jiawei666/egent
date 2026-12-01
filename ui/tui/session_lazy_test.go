@@ -6,13 +6,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/runtime"
 )
 
 // TestFirstSubmitCreatesSessionLazily 验证启动时没有会话，首条非空消息才
 // 创建会话、建立订阅并启动首轮。
 func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
-	manager := runtime.NewManager()
+	manager := newTUITestManager(t)
 	client := &slashTestClient{manager: manager}
 	current := newModel(
 		context.Background(),
@@ -20,7 +19,7 @@ func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
 		domain.Session{},
 		nil,
 		Options{
-			AgentName:          "main",
+			AgentType:          domain.AgentTypeMain,
 			SessionTitle:       "New session",
 			InitialInstruction: "system instruction",
 			ModelName:          "test-model",
@@ -89,6 +88,12 @@ func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
 	}
 	if len(client.createdSessions) != 1 {
 		t.Fatalf("created sessions = %d, want 1", len(client.createdSessions))
+	}
+	if client.createdSessions[0].AgentType != domain.AgentTypeMain {
+		t.Fatalf(
+			"created session agent type = %q, want main",
+			client.createdSessions[0].AgentType,
+		)
 	}
 	if len(client.startedTurns) != 1 ||
 		client.startedTurns[0].SessionID != message.session.ID {

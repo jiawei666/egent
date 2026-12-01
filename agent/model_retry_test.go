@@ -291,7 +291,6 @@ func newModelRetryTestAgent(
 	t.Helper()
 
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "retry-worker",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 		Streaming:      streaming,

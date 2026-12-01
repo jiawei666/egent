@@ -12,8 +12,8 @@ type TurnContext struct {
 	TurnID string
 	// SessionID 是当前会话标识。
 	SessionID string
-	// AgentName 是执行轮次的 Agent 名称。
-	AgentName string
+	// AgentType 是执行轮次的 Agent 类型。
+	AgentType domain.AgentType
 	// ParentTurnID 是父 Agent 轮次标识。
 	ParentTurnID string
 	// TurnSequence 是当前轮次在会话内的单调递增序号。

@@ -61,11 +61,9 @@ func (m *model) startTurnCommand(text string) tea.Cmd {
 	ctx := m.ctx
 	client := m.client
 	sessionID := m.sessionID
-	agentName := m.agentName
 	return func() tea.Msg {
 		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: sessionID,
-			AgentName: agentName,
 			Input: domain.TurnInput{
 				Messages: []domain.Message{userMessage(text)},
 			},
@@ -85,7 +83,7 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 	initialInstruction := m.initialInstruction
 	needsCreate := sessionID == ""
 	needsSubscription := m.subscription == nil
-	agentName := m.agentName
+	agentType := m.agentType
 	title := sessionTitleFromInput(sessionTitle, text)
 
 	return func() tea.Msg {
@@ -97,6 +95,7 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 		if needsCreate {
 			created, err := client.CreateSession(ctx, runtime.CreateSessionRequest{
 				Title:              title,
+				AgentType:          agentType,
 				InitialInstruction: initialInstruction,
 			})
 			if err != nil {
@@ -122,7 +121,6 @@ func (m *model) startSessionTurnCommand(text string) tea.Cmd {
 
 		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: session.ID,
-			AgentName: agentName,
 			Input: domain.TurnInput{
 				Messages: []domain.Message{userMessage(text)},
 			},

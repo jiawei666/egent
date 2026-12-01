@@ -15,8 +15,8 @@ type ToolExecutionContext struct {
 	TurnID string
 	// SessionID 是当前会话标识。
 	SessionID string
-	// AgentName 是当前 Agent 的名称。
-	AgentName string
+	// AgentType 是当前 Agent 的类型。
+	AgentType AgentType
 	// ParentTurnID 是父 Agent 轮次标识。
 	ParentTurnID string
 }
@@ -29,6 +29,24 @@ type ToolDefinition struct {
 	Description string `json:"description"`
 	// InputSchema 是工具参数的 JSON Schema。
 	InputSchema json.RawMessage `json:"input_schema"`
+}
+
+// ToolKind 标识工具所属的运行目录类型。
+type ToolKind string
+
+const (
+	// ToolKindFunction 表示由 Agent 工具注册表执行的函数工具。
+	ToolKindFunction ToolKind = "function"
+)
+
+// ToolRef 是会话持久化的工具引用。
+//
+// 只保存恢复工具集合所需的名称、类型和顺序，不保存工具定义或执行依赖。
+type ToolRef struct {
+	// Name 是工具名称。
+	Name string `json:"name"`
+	// Kind 是工具类型。
+	Kind ToolKind `json:"kind"`
 }
 
 // ToolResult 是工具执行后返回给模型的内容。
@@ -132,6 +150,27 @@ func (r *ToolRegistry) Definitions() []ToolDefinition {
 		definitions = append(definitions, definition)
 	}
 	return definitions
+}
+
+// Refs 返回按注册顺序排列的工具引用。
+func (r *ToolRegistry) Refs() []ToolRef {
+	refs := make([]ToolRef, 0, len(r.ordered))
+	for _, tool := range r.ordered {
+		refs = append(refs, ToolRef{
+			Name: tool.Definition().Name,
+			Kind: ToolKindFunction,
+		})
+	}
+	return refs
+}
+
+// Lookup 按名称返回已注册的工具。
+func (r *ToolRegistry) Lookup(name string) (Tool, bool) {
+	if r == nil {
+		return nil, false
+	}
+	tool, ok := r.byName[name]
+	return tool, ok
 }
 
 // Has 报告指定名称的工具是否已经注册。

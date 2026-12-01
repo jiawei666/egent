@@ -15,16 +15,24 @@ import (
 
 // AgentRegistration 描述注册到 Runtime 的 Agent。
 type AgentRegistration struct {
+	// Type 是会话选择该 Agent 时使用的类型。
+	Type domain.AgentType
 	// Agent 是可启动轮次的 Agent 实现。
 	Agent agent.Agent
+	// Tools 是该 Agent 的默认函数工具目录，用于生成和恢复会话工具引用；
+	// 注册后应保持稳定。
+	Tools *domain.ToolRegistry
+	// NewAgent 使用会话恢复出的工具注册表构建 Agent；没有持久化工具引用时
+	// 才允许为空并复用 Agent。
+	NewAgent func(tools *domain.ToolRegistry) (agent.Agent, error)
 }
 
 // Manager 协调轮次运行，并通过仓储持久化会话、消息和压缩检查点。
 type Manager struct {
 	// mu 保护 Runtime 的内存索引和缓存。
 	mu sync.RWMutex
-	// agents 按名称保存已注册的 Agent。
-	agents map[string]AgentRegistration
+	// agents 按类型保存已注册的 Agent。
+	agents map[domain.AgentType]AgentRegistration
 	// turnHandles 按轮次标识保存活跃或近期轮次的句柄。
 	turnHandles map[string]*TurnHandle
 	// sessions 缓存会话的模型可见消息和轮次计数。
@@ -55,7 +63,7 @@ func NewManagerWithRepositories(
 	compactions domain.CompactionRepository,
 ) *Manager {
 	return &Manager{
-		agents:         make(map[string]AgentRegistration),
+		agents:         make(map[domain.AgentType]AgentRegistration),
 		turnHandles:    make(map[string]*TurnHandle),
 		sessions:       make(map[string]*runtimeSession),
 		children:       make(map[string]map[string]struct{}),
@@ -66,22 +74,27 @@ func NewManagerWithRepositories(
 	}
 }
 
-// RegisterAgent 注册一个名称唯一的 Agent。
+// RegisterAgent 注册一个类型唯一的 Agent。
 func (m *Manager) RegisterAgent(registration AgentRegistration) error {
 	if registration.Agent == nil {
 		return fmt.Errorf("runtime: registration agent is nil")
 	}
-	name := strings.TrimSpace(registration.Agent.Name())
-	if name == "" {
-		return fmt.Errorf("runtime: agent name is required")
+	agentType := domain.AgentType(strings.TrimSpace(string(registration.Type)))
+	if agentType == "" {
+		return fmt.Errorf("runtime: agent type is required")
 	}
+	registration.Type = agentType
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, exists := m.agents[name]; exists {
-		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeAgentAlreadyRegistered, name)
+	if _, exists := m.agents[agentType]; exists {
+		return fmt.Errorf(
+			"%w: %s",
+			apperrors.ErrRuntimeAgentAlreadyRegistered,
+			agentType,
+		)
 	}
-	m.agents[name] = registration
+	m.agents[agentType] = registration
 	return nil
 }
 
@@ -108,16 +121,12 @@ func (m *Manager) startTurn(
 	if strings.TrimSpace(request.SessionID) == "" {
 		return nil, fmt.Errorf("runtime: session id is required")
 	}
-	if strings.TrimSpace(request.AgentName) == "" {
-		return nil, fmt.Errorf("runtime: agent name is required")
-	}
 	if recordInput && len(request.Input.Messages) == 0 {
 		return nil, fmt.Errorf("runtime: at least one input message is required")
 	}
 
-	m.mu.RLock()
-	registration, exists := m.agents[request.AgentName]
 	if request.ParentTurnID != "" {
+		m.mu.RLock()
 		if _, ok := m.turnHandles[request.ParentTurnID]; !ok {
 			m.mu.RUnlock()
 			return nil, fmt.Errorf(
@@ -126,13 +135,16 @@ func (m *Manager) startTurn(
 				request.ParentTurnID,
 			)
 		}
-	}
-	m.mu.RUnlock()
-	if !exists {
-		return nil, fmt.Errorf("%w: %s", apperrors.ErrRuntimeAgentNotFound, request.AgentName)
+		m.mu.RUnlock()
 	}
 
 	if err := m.requireSession(ctx, request.SessionID); err != nil {
+		return nil, err
+	}
+	agentType, sessionAgent, err := m.prepareSessionAgent(
+		request.SessionID,
+	)
+	if err != nil {
 		return nil, err
 	}
 	turnSequence, err := m.allocateTurnSequence(ctx, request.SessionID)
@@ -146,14 +158,14 @@ func (m *Manager) startTurn(
 		TurnSequence: turnSequence,
 		ParentTurnID: request.ParentTurnID,
 		SessionID:    request.SessionID,
-		AgentName:    request.AgentName,
+		AgentType:    agentType,
 	}
 	slog.Info(
 		"turn starting",
 		"session_id", request.SessionID,
 		"turn_id", turnID,
 		"turn_sequence", turnSequence,
-		"agent", request.AgentName,
+		"agent_type", agentType,
 		"parent_turn_id", request.ParentTurnID,
 	)
 
@@ -161,6 +173,7 @@ func (m *Manager) startTurn(
 	input := request.Input
 	input.TurnID = turnID
 	input.SessionID = request.SessionID
+	input.AgentType = agentType
 	input.ParentTurnID = request.ParentTurnID
 	input.TurnSequence = turnSequence
 	if recordInput {
@@ -188,14 +201,14 @@ func (m *Manager) startTurn(
 
 	inbox := domain.NewMessageInbox()
 	input.Inbox = inbox
-	stream, err := registration.Agent.Turn(ctx, input)
+	stream, err := sessionAgent.Turn(ctx, input)
 	if err != nil {
 		slog.Error(
 			"turn start failed",
 			"session_id", request.SessionID,
 			"turn_id", turnID,
 			"turn_sequence", turnSequence,
-			"agent", request.AgentName,
+			"agent_type", agentType,
 			"error", err,
 		)
 		return nil, fmt.Errorf("runtime: start turn: %w", err)
@@ -233,7 +246,7 @@ func (m *Manager) startTurn(
 		"session_id", request.SessionID,
 		"turn_id", turnID,
 		"turn_sequence", turnSequence,
-		"agent", request.AgentName,
+		"agent_type", agentType,
 		"parent_turn_id", request.ParentTurnID,
 	)
 	go m.drainTurn(handle)

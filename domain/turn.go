@@ -10,6 +10,8 @@ type TurnInput struct {
 	ParentTurnID string
 	// TurnSequence 是当前轮次在会话内单调递增的序号。
 	TurnSequence uint64
+	// AgentType 是执行当前轮次的 Agent 类型。
+	AgentType AgentType
 	// Messages 是本轮开始时模型可见的历史消息及最新输入。
 	Messages []Message
 	// Inbox 接收轮次执行期间注入的跨步骤消息。

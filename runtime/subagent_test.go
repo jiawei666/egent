@@ -26,18 +26,24 @@ func TestSubagentStartsChildAndDeliversResultToRunningParent(t *testing.T) {
 		release: make(chan struct{}),
 		answer:  "parent done",
 	}
-	parent := newRuntimeTestAgent(t, "parent", parentModel)
-	child := newRuntimeTestAgent(t, "child", fakeLLM{})
-	if err := manager.RegisterAgent(AgentRegistration{Agent: child}); err != nil {
+	parent := newRuntimeTestAgent(t, parentModel)
+	child := newRuntimeTestAgent(t, fakeLLM{})
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: child,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(child) error = %v", err)
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: parent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: parent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(parent) error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "parent-session", domain.AgentTypeMain)
 
 	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "parent-session",
-		AgentName: parent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("parent task")},
 		},
@@ -54,7 +60,7 @@ func TestSubagentStartsChildAndDeliversResultToRunningParent(t *testing.T) {
 	childHandle, err := manager.StartSubagent(
 		context.Background(),
 		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
-		SubagentToolConfig{AgentName: child.Name()},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
 		"child task",
 	)
 	if err != nil {
@@ -109,17 +115,23 @@ func TestSubagentToolReturnsChildIDFromCallerContext(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager()
-	parent := newRuntimeTestAgent(t, "parent", fakeLLM{})
-	child := newRuntimeTestAgent(t, "child", fakeLLM{})
-	if err := manager.RegisterAgent(AgentRegistration{Agent: child}); err != nil {
+	parent := newRuntimeTestAgent(t, fakeLLM{})
+	child := newRuntimeTestAgent(t, fakeLLM{})
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: child,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(child) error = %v", err)
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: parent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: parent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(parent) error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "parent-session", domain.AgentTypeMain)
 	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "parent-session",
-		AgentName: parent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("parent")},
 		},
@@ -132,7 +144,7 @@ func TestSubagentToolReturnsChildIDFromCallerContext(t *testing.T) {
 	}
 
 	tool, err := NewSubagentTool(manager, SubagentToolConfig{
-		AgentName: child.Name(),
+		AgentType: domain.AgentTypeSub,
 	})
 	if err != nil {
 		t.Fatalf("NewSubagentTool() error = %v", err)
@@ -180,14 +192,17 @@ func TestManagerInterjectQueuesNextStepMessage(t *testing.T) {
 		release: make(chan struct{}),
 		answer:  "finished",
 	}
-	testAgent := newRuntimeTestAgent(t, "worker", model)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	testAgent := newRuntimeTestAgent(t, model)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-1", domain.AgentTypeMain)
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("start")},
 		},
@@ -229,14 +244,17 @@ func TestManagerInterjectNextTurnStartsFollowup(t *testing.T) {
 		release: make(chan struct{}),
 		answer:  "followup done",
 	}
-	testAgent := newRuntimeTestAgent(t, "worker", model)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	testAgent := newRuntimeTestAgent(t, model)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-1", domain.AgentTypeMain)
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("start")},
 		},
@@ -291,14 +309,17 @@ func TestFollowupTurnIncludesSessionHistory(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	testAgent := newRuntimeTestAgent(t, "worker", model)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	testAgent := newRuntimeTestAgent(t, model)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-history", domain.AgentTypeMain)
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-history",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("start")},
 		},
@@ -360,23 +381,29 @@ func TestSendMessageQueuesToRunningChild(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager()
-	parent := newRuntimeTestAgent(t, "parent", fakeLLM{})
+	parent := newRuntimeTestAgent(t, fakeLLM{})
 	childModel := &blockingLLM{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 		answer:  "child done",
 	}
-	child := newRuntimeTestAgent(t, "child", childModel)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: child}); err != nil {
+	child := newRuntimeTestAgent(t, childModel)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: child,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(child) error = %v", err)
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: parent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: parent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(parent) error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "parent-session", domain.AgentTypeMain)
 
 	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "parent-session",
-		AgentName: parent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("parent")},
 		},
@@ -391,7 +418,7 @@ func TestSendMessageQueuesToRunningChild(t *testing.T) {
 	childHandle, err := manager.StartSubagent(
 		context.Background(),
 		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
-		SubagentToolConfig{AgentName: child.Name()},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
 		"child task",
 	)
 	if err != nil {
@@ -426,18 +453,24 @@ func TestSendMessageRejectsUnauthorizedCaller(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager()
-	parent := newRuntimeTestAgent(t, "parent", fakeLLM{})
-	child := newRuntimeTestAgent(t, "child", fakeLLM{})
-	if err := manager.RegisterAgent(AgentRegistration{Agent: child}); err != nil {
+	parent := newRuntimeTestAgent(t, fakeLLM{})
+	child := newRuntimeTestAgent(t, fakeLLM{})
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: child,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(child) error = %v", err)
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: parent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: parent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent(parent) error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "parent-session", domain.AgentTypeMain)
 
 	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "parent-session",
-		AgentName: parent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("parent")},
 		},
@@ -448,7 +481,7 @@ func TestSendMessageRejectsUnauthorizedCaller(t *testing.T) {
 	childHandle, err := manager.StartSubagent(
 		context.Background(),
 		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
-		SubagentToolConfig{AgentName: child.Name()},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
 		"child task",
 	)
 	if err != nil {
@@ -562,16 +595,15 @@ func (l *historyLLM) requestAt(index int) (domain.LLMRequest, bool) {
 	return l.requests[index], true
 }
 
-// newRuntimeTestAgent 创建指定名称和模型的测试 Agent。
-func newRuntimeTestAgent(t *testing.T, name string, model domain.LLM) *agent.ReActAgent {
+// newRuntimeTestAgent 创建指定模型的测试 Agent。
+func newRuntimeTestAgent(t *testing.T, model domain.LLM) *agent.ReActAgent {
 	t.Helper()
 	testAgent, err := agent.NewReActAgent(agent.ReActConfig{
-		Name:           name,
 		Model:          model,
 		ContextManager: newRuntimeContextManager(t),
 	})
 	if err != nil {
-		t.Fatalf("NewReActAgent(%s) error = %v", name, err)
+		t.Fatalf("NewReActAgent() error = %v", err)
 	}
 	return testAgent
 }

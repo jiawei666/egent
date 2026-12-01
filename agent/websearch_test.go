@@ -22,7 +22,6 @@ func TestReActAgentForwardsWebSearch(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "writer",
 		Model:          model,
 		ContextManager: newTestContextManager(t),
 		WebSearch:      true,

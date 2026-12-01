@@ -177,6 +177,9 @@ span 名称；为空时使用默认名称 `generation llm`。
 - 子 Agent 使用独立 Trace 和 Session，父子关系通过 trace metadata 记录，
   在 Langfuse 中表现为两条可分别查询的链路。异步子 Agent 可能晚于父 span
   结束，需要在 Langfuse 的 Sessions 视图中分别验收两条链路。
+- trace 与 observation metadata 使用 `egent_root_agent_type` 和
+  `egent_agent_type` 标记 `main` / `sub`；不再写入 Agent 实例名称。恢复子会话
+  后，后续 trace 也应保持为 `sub`。
 - Langfuse 不展示 OTel span links；父子关系依赖同一 Trace 内的 span 层级。
 - 非流式模型调用没有增量事件，因此无法计算 TTFT，但总耗时仍由 span 时长
   记录。

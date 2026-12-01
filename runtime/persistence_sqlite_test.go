@@ -39,7 +39,6 @@ func TestRuntimePersistsCompactionAndRawMessages(t *testing.T) {
 		t.Fatalf("contextmgr.NewManager() error = %v", err)
 	}
 	worker, err := agent.NewReActAgent(agent.ReActConfig{
-		Name:                 "worker",
 		Model:                model,
 		ContextManager:       contextManager,
 		MessageRepository:    messages,
@@ -48,19 +47,24 @@ func TestRuntimePersistsCompactionAndRawMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent.NewReActAgent() error = %v", err)
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: worker}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: worker,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
 	if _, err := manager.CreateSession(
 		context.Background(),
-		CreateSessionRequest{ID: "session-compaction"},
+		CreateSessionRequest{
+			ID:        "session-compaction",
+			AgentType: domain.AgentTypeMain,
+		},
 	); err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-compaction",
-		AgentName: "worker",
 		Input: domain.TurnInput{
 			Messages: []domain.Message{
 				messageWithText("old", strings.Repeat("old ", 1_200)),
@@ -124,12 +128,14 @@ func TestRuntimePersistsCompactionAndRawMessages(t *testing.T) {
 	}
 
 	restarted := NewManagerWithRepositories(sessions, messages, compactions)
-	if err := restarted.RegisterAgent(AgentRegistration{Agent: worker}); err != nil {
+	if err := restarted.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: worker,
+	}); err != nil {
 		t.Fatalf("restarted RegisterAgent() error = %v", err)
 	}
 	second, err := restarted.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-compaction",
-		AgentName: "worker",
 		Input: domain.TurnInput{
 			Messages: []domain.Message{messageWithText("followup", "follow up")},
 		},

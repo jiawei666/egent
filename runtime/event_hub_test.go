@@ -17,9 +17,13 @@ func TestSessionSubscriptionBroadcastsToMultipleSubscribers(t *testing.T) {
 
 	manager := NewManager()
 	testAgent := newTestAgent(t)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-broadcast", domain.AgentTypeMain)
 	first, err := manager.SubscribeSession(context.Background(), "session-broadcast")
 	if err != nil {
 		t.Fatalf("SubscribeSession(first) error = %v", err)
@@ -33,7 +37,6 @@ func TestSessionSubscriptionBroadcastsToMultipleSubscribers(t *testing.T) {
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-broadcast",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("hello")},
 		},
@@ -80,12 +83,15 @@ func TestManagerTurnCompletesWithoutSubscribers(t *testing.T) {
 
 	manager := NewManager()
 	testAgent := newTestAgent(t)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-no-subscriber", domain.AgentTypeMain)
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-no-subscriber",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("hello")},
 		},

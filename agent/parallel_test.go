@@ -59,7 +59,6 @@ func TestReActAgentRunsParallelSafeToolsConcurrently(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:                 "worker",
 		Model:                model,
 		Tools:                tools,
 		ContextManager:       newTestContextManager(t),
@@ -140,7 +139,6 @@ func TestReActAgentConsumesNextStepInboxMessages(t *testing.T) {
 		},
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:           "worker",
 		Model:          model,
 		Tools:          tools,
 		ContextManager: newTestContextManager(t),
@@ -258,7 +256,6 @@ func TestReActAgentClassifiesEachToolCallByArguments(t *testing.T) {
 		t.Fatalf("NewToolRegistry() error = %v", err)
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:                 "worker",
 		Model:                &fakeLLM{},
 		Tools:                registry,
 		ContextManager:       newTestContextManager(t),
@@ -296,7 +293,7 @@ func TestReActAgentClassifiesEachToolCallByArguments(t *testing.T) {
 			reActAgent.toolCall(&TurnContext{
 				TurnID:    "turn-dynamic",
 				SessionID: "session-dynamic",
-				AgentName: "worker",
+				AgentType: domain.AgentTypeMain,
 			}),
 			writer,
 			1,
@@ -353,7 +350,6 @@ func TestReActAgentSerializesExclusiveToolCalls(t *testing.T) {
 		t.Fatalf("NewToolRegistry() error = %v", err)
 	}
 	reActAgent, err := NewReActAgent(ReActConfig{
-		Name:                 "worker",
 		Model:                &fakeLLM{},
 		Tools:                registry,
 		ContextManager:       newTestContextManager(t),
@@ -376,7 +372,7 @@ func TestReActAgentSerializesExclusiveToolCalls(t *testing.T) {
 		reActAgent.toolCall(&TurnContext{
 			TurnID:    "turn-exclusive",
 			SessionID: "session-exclusive",
-			AgentName: "worker",
+			AgentType: domain.AgentTypeMain,
 		}),
 		writer,
 		1,

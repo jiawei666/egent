@@ -27,8 +27,10 @@ type model struct {
 	client Client
 	// sessionID 是当前展示的会话标识。
 	sessionID string
-	// agentName 是当前会话使用的 Agent 名称。
-	agentName string
+	// agentType 是当前会话使用的 Agent 类型。
+	agentType domain.AgentType
+	// defaultAgentType 是新建会话使用的 Agent 类型。
+	defaultAgentType domain.AgentType
 	// sessionTitle 是会话标题。
 	sessionTitle string
 	// initialInstruction 是懒创建会话时使用的固定系统指令。
@@ -177,7 +179,8 @@ func newModel(
 		ctx:                ctx,
 		client:             client,
 		sessionID:          session.ID,
-		agentName:          options.AgentName,
+		agentType:          options.AgentType,
+		defaultAgentType:   options.AgentType,
 		sessionTitle:       title,
 		initialInstruction: options.InitialInstruction,
 		sessionReady:       subscription != nil,
@@ -830,7 +833,7 @@ func (m *model) handleSessionReady(message sessionReadyMessage) tea.Cmd {
 		slog.Info(
 			"tui session created",
 			"session_id", message.session.ID,
-			"agent", m.agentName,
+			"agent_type", m.agentType,
 		)
 	}
 	if oldSubscription != nil && oldSubscription != m.subscription {
@@ -911,7 +914,7 @@ func (m *model) handleTurnStarted(message turnStartedMessage) {
 		slog.Error(
 			"tui start turn failed",
 			"session_id", m.sessionID,
-			"agent", m.agentName,
+			"agent_type", m.agentType,
 			"error", message.err,
 		)
 		m.starting = false

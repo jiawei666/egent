@@ -36,7 +36,7 @@ func TestWrapLLMTracesAuxiliaryGeneration(t *testing.T) {
 		sessionID:    "session-root",
 		turnID:       "turn-root",
 		turnSequence: 1,
-		agentName:    "main",
+		agentType:    domain.AgentTypeMain,
 	}
 	ctx = context.WithValue(ctx, rootTraceContextKey{}, root)
 	ctx = context.WithValue(ctx, traceStateContextKey{}, traceState{
@@ -45,7 +45,7 @@ func TestWrapLLMTracesAuxiliaryGeneration(t *testing.T) {
 			SessionID:    "session-root",
 			TurnID:       "turn-root",
 			TurnSequence: 1,
-			AgentName:    "main",
+			AgentType:    domain.AgentTypeMain,
 		},
 		stepIndex: 1,
 	})

@@ -40,16 +40,14 @@ type TurnInfo struct {
 	ParentTurnID string
 	// SessionID 是轮次所属会话标识。
 	SessionID string
-	// AgentName 是执行该轮次的 Agent 名称。
-	AgentName string
+	// AgentType 是执行该轮次的 Agent 类型。
+	AgentType domain.AgentType
 }
 
 // StartTurnRequest 请求 Runtime 执行一个 Agent 轮次。
 type StartTurnRequest struct {
 	// SessionID 是轮次所属会话标识。
 	SessionID string
-	// AgentName 是要执行的已注册 Agent 名称。
-	AgentName string
 	// Input 中的 Messages 只包含本轮新增输入；Runtime 会在调用 Agent 前把
 	// 它与会话历史合并。
 	Input domain.TurnInput
@@ -192,7 +190,7 @@ func (h *TurnHandle) finish(result *domain.TurnResult, err error) {
 			"session_id", h.info.SessionID,
 			"turn_id", h.info.TurnID,
 			"turn_sequence", h.info.TurnSequence,
-			"agent", h.info.AgentName,
+			"agent_type", h.info.AgentType,
 			"duration", duration,
 		)
 	case TurnCanceled:
@@ -201,7 +199,7 @@ func (h *TurnHandle) finish(result *domain.TurnResult, err error) {
 			"session_id", h.info.SessionID,
 			"turn_id", h.info.TurnID,
 			"turn_sequence", h.info.TurnSequence,
-			"agent", h.info.AgentName,
+			"agent_type", h.info.AgentType,
 			"duration", duration,
 		)
 	default:
@@ -210,7 +208,7 @@ func (h *TurnHandle) finish(result *domain.TurnResult, err error) {
 			"session_id", h.info.SessionID,
 			"turn_id", h.info.TurnID,
 			"turn_sequence", h.info.TurnSequence,
-			"agent", h.info.AgentName,
+			"agent_type", h.info.AgentType,
 			"duration", duration,
 			"error", err,
 		)

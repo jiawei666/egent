@@ -52,10 +52,19 @@ func TestManagerRegistersAgents(t *testing.T) {
 	if err := manager.RegisterAgent(AgentRegistration{}); err == nil {
 		t.Fatal("RegisterAgent() with nil agent should fail")
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err == nil {
+		t.Fatal("RegisterAgent() without agent type should fail")
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); !errors.Is(
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); !errors.Is(
 		err,
 		apperrors.ErrRuntimeAgentAlreadyRegistered,
 	) {
@@ -69,9 +78,13 @@ func TestManagerStartsTurnWithRuntimeIdentity(t *testing.T) {
 
 	manager := NewManager()
 	testAgent := newTestAgent(t)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-1", domain.AgentTypeMain)
 	subscription, err := manager.SubscribeSession(context.Background(), "session-1")
 	if err != nil {
 		t.Fatalf("SubscribeSession() error = %v", err)
@@ -80,7 +93,6 @@ func TestManagerStartsTurnWithRuntimeIdentity(t *testing.T) {
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("hello")},
 		},
@@ -125,13 +137,16 @@ func TestManagerWaitsAndTracksChildTurns(t *testing.T) {
 
 	manager := NewManager()
 	testAgent := newTestAgent(t)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-1", domain.AgentTypeMain)
 
 	parent, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("parent")},
 		},
@@ -143,7 +158,6 @@ func TestManagerWaitsAndTracksChildTurns(t *testing.T) {
 
 	child, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID:    "session-1",
-		AgentName:    testAgent.Name(),
 		ParentTurnID: parentInfo.TurnID,
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("child")},
@@ -188,10 +202,16 @@ func TestManagerWaitsAndTracksChildTurns(t *testing.T) {
 func TestManagerRejectsUnknownAgent(t *testing.T) {
 	t.Parallel()
 
-	manager := NewManager()
+	manager := NewManagerWithRepositories(&fakeSessionRepository{
+		sessions: map[string]domain.Session{
+			"session-1": {
+				ID:        "session-1",
+				AgentType: "missing",
+			},
+		},
+	}, nil, nil)
 	_, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
-		AgentName: "missing",
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("hello")},
 		},
@@ -207,9 +227,13 @@ func TestTurnHandleSettlesWhileEventsAreSubscribed(t *testing.T) {
 
 	manager := NewManager()
 	testAgent := newTestAgent(t)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-1", domain.AgentTypeMain)
 	subscription, err := manager.SubscribeSession(context.Background(), "session-1")
 	if err != nil {
 		t.Fatalf("SubscribeSession() error = %v", err)
@@ -218,7 +242,6 @@ func TestTurnHandleSettlesWhileEventsAreSubscribed(t *testing.T) {
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("hello")},
 		},
@@ -249,14 +272,17 @@ func TestManagerCancelSettlesTurnImmediately(t *testing.T) {
 		release: make(chan struct{}),
 		answer:  "should not be used",
 	}
-	testAgent := newRuntimeTestAgent(t, "worker", model)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	testAgent := newRuntimeTestAgent(t, model)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
+	createRuntimeTestSession(t, manager, "session-cancel", domain.AgentTypeMain)
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-cancel",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("wait forever")},
 		},
@@ -296,6 +322,7 @@ func TestManagerLoadsAndPersistsMessages(t *testing.T) {
 		sessions: map[string]domain.Session{
 			"session-messages": {
 				ID:        "session-messages",
+				AgentType: domain.AgentTypeMain,
 				TurnCount: 1,
 			},
 		},
@@ -316,13 +343,15 @@ func TestManagerLoadsAndPersistsMessages(t *testing.T) {
 	compactions := &fakeCompactionRepository{}
 	manager := NewManagerWithRepositories(sessions, messages, compactions)
 	testAgent := newTestAgentWithMessages(t, messages)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
 
 	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-messages",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("new question")},
 		},
@@ -374,13 +403,15 @@ func TestManagerRequiresCreatedSessionWithRepositories(t *testing.T) {
 		&fakeCompactionRepository{},
 	)
 	testAgent := newTestAgent(t)
-	if err := manager.RegisterAgent(AgentRegistration{Agent: testAgent}); err != nil {
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: testAgent,
+	}); err != nil {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
 
 	_, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-missing",
-		AgentName: testAgent.Name(),
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("hello")},
 		},
@@ -596,6 +627,25 @@ func newTestAgent(t *testing.T) *agent.ReActAgent {
 	return newTestAgentWithMessages(t, nil)
 }
 
+// createRuntimeTestSession 为内存 Runtime 测试创建绑定 Agent 类型的会话。
+func createRuntimeTestSession(
+	t *testing.T,
+	manager *Manager,
+	sessionID string,
+	agentType domain.AgentType,
+) {
+	t.Helper()
+	if _, err := manager.CreateSession(
+		context.Background(),
+		CreateSessionRequest{
+			ID:        sessionID,
+			AgentType: agentType,
+		},
+	); err != nil {
+		t.Fatalf("CreateSession(%s) error = %v", sessionID, err)
+	}
+}
+
 // newTestAgentWithMessages 创建绑定指定消息仓储的测试 Agent。
 func newTestAgentWithMessages(
 	t *testing.T,
@@ -603,7 +653,6 @@ func newTestAgentWithMessages(
 ) *agent.ReActAgent {
 	t.Helper()
 	testAgent, err := agent.NewReActAgent(agent.ReActConfig{
-		Name:              "worker",
 		Model:             fakeLLM{},
 		ContextManager:    newRuntimeContextManager(t),
 		MessageRepository: messages,

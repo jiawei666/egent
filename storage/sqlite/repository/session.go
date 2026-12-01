@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -35,6 +36,10 @@ type sessionRecord struct {
 	Title string `gorm:"column:title;not null;default:''"`
 	// ParentSessionID 是子 Agent 会话的父会话标识。
 	ParentSessionID string `gorm:"column:parent_session_id;not null;default:''"`
+	// AgentType 是会话绑定的 Agent 类型。
+	AgentType string `gorm:"column:agent_type;not null;default:''"`
+	// ToolRefsJSON 是按顺序序列化的工具引用。
+	ToolRefsJSON string `gorm:"column:tool_refs;not null;default:'[]'"`
 	// InitialInstruction 是会话的基础系统指令。
 	InitialInstruction string `gorm:"column:initial_instruction;not null;default:''"`
 	// TurnCount 是已经分配的轮次数。
@@ -55,11 +60,17 @@ func (s *SessionStore) Create(ctx context.Context, session *domain.Session) erro
 	if session == nil {
 		return fmt.Errorf("session is nil")
 	}
+	toolRefs, err := marshalToolRefs(session.ToolRefs)
+	if err != nil {
+		return err
+	}
 
 	row := sessionRecord{
 		ID:                 session.ID,
 		Title:              session.Title,
 		ParentSessionID:    session.ParentSessionID,
+		AgentType:          string(session.AgentType),
+		ToolRefsJSON:       toolRefs,
 		InitialInstruction: session.InitialInstruction,
 		TurnCount:          session.TurnCount,
 		CreatedAt:          inLocation(session.CreatedAt, s.location),
@@ -83,10 +94,16 @@ func (s *SessionStore) Get(ctx context.Context, sessionID string) (*domain.Sessi
 		return nil, fmt.Errorf("get session: %w", err)
 	}
 
+	toolRefs, err := unmarshalToolRefs(row.ToolRefsJSON)
+	if err != nil {
+		return nil, err
+	}
 	return &domain.Session{
 		ID:                 row.ID,
 		Title:              row.Title,
 		ParentSessionID:    row.ParentSessionID,
+		AgentType:          domain.AgentType(row.AgentType),
+		ToolRefs:           toolRefs,
 		InitialInstruction: row.InitialInstruction,
 		TurnCount:          row.TurnCount,
 		CreatedAt:          inLocation(row.CreatedAt, s.location),
@@ -111,10 +128,16 @@ func (s *SessionStore) List(
 	}
 	sessions := make([]domain.Session, 0, len(rows))
 	for _, row := range rows {
+		toolRefs, err := unmarshalToolRefs(row.ToolRefsJSON)
+		if err != nil {
+			return nil, err
+		}
 		sessions = append(sessions, domain.Session{
 			ID:                 row.ID,
 			Title:              row.Title,
 			ParentSessionID:    row.ParentSessionID,
+			AgentType:          domain.AgentType(row.AgentType),
+			ToolRefs:           toolRefs,
 			InitialInstruction: row.InitialInstruction,
 			TurnCount:          row.TurnCount,
 			CreatedAt:          inLocation(row.CreatedAt, s.location),
@@ -161,4 +184,28 @@ func (s *SessionStore) NextTurnSequence(
 		return 0, err
 	}
 	return sequence, nil
+}
+
+// marshalToolRefs 把工具引用序列化为数据库中的 JSON 文本。
+func marshalToolRefs(tools []domain.ToolRef) (string, error) {
+	if len(tools) == 0 {
+		return "[]", nil
+	}
+	data, err := json.Marshal(tools)
+	if err != nil {
+		return "", fmt.Errorf("marshal tool refs: %w", err)
+	}
+	return string(data), nil
+}
+
+// unmarshalToolRefs 从数据库 JSON 文本恢复工具引用。
+func unmarshalToolRefs(data string) ([]domain.ToolRef, error) {
+	if data == "" || data == "null" {
+		return nil, nil
+	}
+	var tools []domain.ToolRef
+	if err := json.Unmarshal([]byte(data), &tools); err != nil {
+		return nil, fmt.Errorf("unmarshal tool refs: %w", err)
+	}
+	return tools, nil
 }

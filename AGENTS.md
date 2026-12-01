@@ -84,16 +84,25 @@
   语句。变更已应用的表结构时新增递增版本的迁移，维护对应的 Up/Down；
   不通过改写历史迁移假装已有数据库会自动更新。
 - 会话创建与消息保存是两个步骤。持久化模式先调用 `CreateSession`，保存
-  消息不隐式创建会话；轮次序号通过 `NextTurnSequence` 分配。
+  消息不隐式创建会话；创建时必须提供 Agent 类型，轮次序号通过
+  `NextTurnSequence` 分配。
+- 会话 Agent 只有 `main` 和 `sub` 两种类型，持久化字段为 `agent_type`。
+  Runtime 注册表按 `domain.AgentType` 建键；执行身份由会话类型传入
+  `TurnInput`、`TurnContext`、工具上下文和观测层，不保留 Agent 实例名称。
+- 新建会话只由调用方提供 Agent 类型，工具快照从该类型的注册项生成；调用方不
+  直接传工具列表。持久化会话恢复时只使用已保存的 Agent 类型和工具快照；绑定
+  缺失应直接报错，不能回退到调用方传入的类型或默认 Agent。
 - 消息日志只追加。`Append` 原子写入一组消息，并返回补齐 ID 和序号后的消息；
   后续处理使用返回值。压缩检查点单独保存，不删除或覆盖已有消息。
-- 工具属于代码、配置和运行时注册表，不建立工具数据表。
+- 工具实现属于代码和运行时注册表，不建立工具表。会话只保存 Agent 类型、工具
+  名称、工具种类和顺序；恢复时由 Runtime 从当前工具目录解析，目录中不存在的
+  工具跳过。`web_search` 等提供商系统工具仍由当前配置决定，不进入会话工具引用。
 
 持久化职责按以下边界维护，避免漏写或重复写入：
 
 | 记录 | 写入责任 |
 | --- | --- |
-| 会话、轮次序号、本轮新增输入、后续轮次输入 | `runtime/` 通过实体仓储处理。 |
+| 会话、Agent 与工具引用、轮次序号、本轮新增输入、后续轮次输入 | `runtime/` 通过实体仓储处理。 |
 | 模型消息、工具结果、最终助手消息、下一步骤收件箱消息 | `agent/` 的 ReAct 循环处理。 |
 | 上下文压缩检查点 | `contextmgr/` 生成，由 `agent/` 写入压缩仓储。 |
 | 最终结果的会话内存缓存 | `runtime/` 更新缓存，不再次持久化助手消息。 |
@@ -203,6 +212,7 @@
 | 更新内置模型窗口 | `config/model_catalog.go`、`config/model_catalog_generated.go`、`config/llm_test.go`；生成数据时从 models.dev 快照运行 `go run config/internal/cataloggen/main.go`，并复核主流模型校准覆盖。 |
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
+| 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`main.go`、`ui/tui/slash.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`.agents/skills/egent-npm-release/SKILL.md`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`；每轮发布结束后清理 `npm/packages/*/bin/` 与 `npm/*.tgz`。 |
