@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	runewidth "github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 )
 
 const (
@@ -509,33 +512,12 @@ func (m *model) composerFrame() string {
 	}
 
 	height := m.composerHeight()
-	inputLines := strings.Split(m.composer.View(), "\n")
-	cursorRow, _ := m.composerCursorPosition(composerVisualLines(
-		m.composer.Value(),
-		m.composer.Width(),
-	))
-	overflow := composerDisplayLineCount(
-		m.composer.Value(),
-		m.composer.Width(),
-	) > maxComposerLines
-	if overflow {
-		inputLines = m.composerOverflowLines(contentWidth)
-	}
-	attachments := m.composerAttachmentLines()
-	if len(attachments) > 0 {
-		inputLines = append(attachments, inputLines...)
-		cursorRow += len(attachments)
-	}
+	body := append(m.composerAttachmentLines(), m.composerBodyLines()...)
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
-		if index < len(inputLines) {
-			line = inputLines[index]
-			// 光标行保留 textarea 生成的反色空格，否则末尾光标会被裁掉。
-			// 溢出行已经由 composerOverflowLines 处理，不再二次裁剪。
-			if !overflow && index != cursorRow {
-				line = trimStyledRight(line)
-			}
+		if index < len(body) {
+			line = body[index]
 		}
 		lines = append(lines, m.composerCardLine(line, contentWidth))
 	}
@@ -595,24 +577,12 @@ func (m *model) composerCardLine(line string, contentWidth int) string {
 // composerCompactFrame 在极窄终端中降级为无边框输入行。
 func (m *model) composerCompactFrame(width int) string {
 	height := m.composerHeight()
-	inputLines := strings.Split(m.composer.View(), "\n")
-	cursorRow, _ := m.composerCursorPosition(composerVisualLines(
-		m.composer.Value(),
-		m.composer.Width(),
-	))
-	attachments := m.composerAttachmentLines()
-	if len(attachments) > 0 {
-		inputLines = append(attachments, inputLines...)
-		cursorRow += len(attachments)
-	}
+	body := append(m.composerAttachmentLines(), m.composerBodyLines()...)
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
-		if index < len(inputLines) {
-			line = inputLines[index]
-			if index != cursorRow {
-				line = trimStyledRight(line)
-			}
+		if index < len(body) {
+			line = body[index]
 		}
 		line = ansi.Truncate(line, width, "")
 		used := ansi.StringWidth(line)
@@ -630,36 +600,62 @@ func (m *model) composerHeight() int {
 	return m.composerAttachmentRows() + textHeight
 }
 
-// composerOverflowLines 渲染超出可视高度后的省略行和最近内容。
-func (m *model) composerOverflowLines(contentWidth int) []string {
+// composerBodyLines 渲染输入框正文的可见行，包含反色光标。
+//
+// 正文超过 maxComposerLines 时只保留结尾的窗口，并在顶部用省略行提示；
+// 光标被移动到窗口上方时窗口跟随光标，避免光标落在看不见的行上。
+func (m *model) composerBodyLines() []string {
+	if m.composer.Value() == "" {
+		return m.composerPlaceholderLines()
+	}
 	visualLines := composerVisualLines(m.composer.Value(), m.composer.Width())
 	total := 0
 	for _, wrapped := range visualLines {
 		total += len(wrapped)
 	}
-
-	visibleContentLines := max(1, maxComposerLines-1)
-	start := max(0, total-visibleContentLines)
 	cursorRow, cursorColumn := m.composerCursorPosition(visualLines)
-	lines := []string{m.theme.faint.Render("...")}
 
+	rows := make([]string, 0, total)
 	rowIndex := 0
 	for _, wrapped := range visualLines {
 		for _, line := range wrapped {
-			if rowIndex >= start {
-				if rowIndex == cursorRow &&
-					m.composer.Focused() &&
-					!m.composer.Cursor.Blink {
-					line = m.composerCursorLine(line, cursorColumn)
-				} else {
-					line = m.theme.text.Render(line)
-				}
-				lines = append(lines, line)
+			if rowIndex == cursorRow &&
+				m.composer.Focused() &&
+				!m.composer.Cursor.Blink {
+				line = m.composerCursorLine(line, cursorColumn)
+			} else {
+				line = m.theme.text.Render(line)
 			}
+			rows = append(rows, line)
 			rowIndex++
 		}
 	}
-	return lines
+	if total <= maxComposerLines {
+		return rows
+	}
+
+	visible := max(1, maxComposerLines-1)
+	start := total - visible
+	if cursorRow >= 0 {
+		start = min(start, cursorRow)
+		if cursorRow > start+visible-1 {
+			start = cursorRow - visible + 1
+		}
+	}
+	lines := []string{m.theme.faint.Render("...")}
+	return append(lines, rows[start:start+visible]...)
+}
+
+// composerPlaceholderLines 渲染空输入框中的占位提示，光标停在首字符上。
+func (m *model) composerPlaceholderLines() []string {
+	runes := []rune(textComposerPlaceholder)
+	if !m.composer.Focused() || m.composer.Cursor.Blink {
+		return []string{m.theme.faint.Render(textComposerPlaceholder)}
+	}
+	return []string{
+		m.theme.text.Reverse(true).Render(string(runes[:1])) +
+			m.theme.faint.Render(string(runes[1:])),
+	}
 }
 
 // composerCursorPosition 返回光标在软换行后的显示行列。
@@ -694,16 +690,94 @@ func (m *model) composerCursorLine(line string, column int) string {
 }
 
 // composerVisualLines 按显示宽度拆分每个逻辑输入行。
+//
+// 换行规则必须与输入框内部实现（bubbles/textarea 的 wrap）一致，否则
+// 行数、光标所在行和可视窗口会与实际内容错位，出现光标消失或跳动。
 func composerVisualLines(value string, width int) [][]string {
-	width = max(1, width)
 	logicalLines := strings.Split(value, "\n")
 	result := make([][]string, 0, len(logicalLines))
 	for _, line := range logicalLines {
-		wrapped := ansi.Wordwrap(line, width, "")
-		wrapped = ansi.Hardwrap(wrapped, width, true)
-		result = append(result, strings.Split(wrapped, "\n"))
+		wrapped := composerWrap([]rune(line), width)
+		rows := make([]string, 0, len(wrapped))
+		for _, row := range wrapped {
+			rows = append(rows, string(row))
+		}
+		result = append(result, rows)
 	}
 	return result
+}
+
+// composerWrap 把一行文本按显示宽度拆成软换行后的若干行。
+//
+// 该函数复刻 bubbles/textarea 的内部换行：按空白断词，单词超宽时独占一行，
+// 每个软换行行尾保留用于定位光标的空格。输入框的行数、光标列号都由它决定。
+func composerWrap(runes []rune, width int) [][]rune {
+	width = max(1, width)
+	var (
+		// lines 是已经拆好的显示行。
+		lines = [][]rune{{}}
+		// word 是正在累积的当前单词。
+		word = make([]rune, 0, len(runes))
+		// row 是当前写入的显示行下标。
+		row int
+		// spaces 是当前累积的空白数量。
+		spaces int
+	)
+
+	for _, current := range runes {
+		if unicode.IsSpace(current) {
+			spaces++
+		} else {
+			word = append(word, current)
+		}
+
+		if spaces == 0 {
+			// 单词超过整行宽度时另起一行，避免出现超宽行。
+			lastWidth := runewidth.RuneWidth(word[len(word)-1])
+			if uniseg.StringWidth(string(word))+lastWidth > width {
+				if len(lines[row]) > 0 {
+					row++
+					lines = append(lines, []rune{})
+				}
+				lines[row] = append(lines[row], word...)
+				word = nil
+			}
+			continue
+		}
+
+		if uniseg.StringWidth(string(lines[row]))+uniseg.StringWidth(string(word))+spaces > width {
+			row++
+			lines = append(lines, []rune{})
+			lines[row] = append(lines[row], word...)
+			lines[row] = append(lines[row], composerSpaces(spaces)...)
+			spaces = 0
+			word = nil
+			continue
+		}
+		lines[row] = append(lines[row], word...)
+		lines[row] = append(lines[row], composerSpaces(spaces)...)
+		spaces = 0
+		word = nil
+	}
+
+	if uniseg.StringWidth(string(lines[row]))+uniseg.StringWidth(string(word))+spaces >= width {
+		lines = append(lines, []rune{})
+		lines[row+1] = append(lines[row+1], word...)
+		// 行尾补一个空格，让光标可以停在软换行行的末尾。
+		spaces++
+		lines[row+1] = append(lines[row+1], composerSpaces(spaces)...)
+	} else {
+		lines[row] = append(lines[row], word...)
+		spaces++
+		lines[row] = append(lines[row], composerSpaces(spaces)...)
+	}
+
+	return lines
+}
+
+// composerSpaces 返回指定数量的空格。
+func composerSpaces(count int) []rune {
+	return []rune(strings.Repeat(" ", max(0, count)))
 }
 
 // composerDisplayLineCount 统计包含自动换行在内的输入显示行数。

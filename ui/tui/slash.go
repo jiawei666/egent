@@ -57,7 +57,8 @@ type slashCommand struct {
 
 // defaultSlashCommands 返回当前支持的斜杠命令。
 //
-// 现有命令都会切换会话，会在轮次运行中禁用，避免打断正在执行的步骤。
+// 切换会话的命令会在轮次运行中禁用，避免打断正在执行的步骤；退出进程不切换
+// 会话，显式输入即执行，与 ctrl+c 的行为保持一致。
 func defaultSlashCommands() []slashCommand {
 	return []slashCommand{
 		{
@@ -73,6 +74,11 @@ func defaultSlashCommands() []slashCommand {
 		{
 			name:         "subagent",
 			description:  textSlashCommandSubagent,
+			allowRunning: true,
+		},
+		{
+			name:         "exit",
+			description:  textSlashCommandExit,
 			allowRunning: true,
 		},
 	}
@@ -365,6 +371,8 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			m.composer.Reset()
 			m.scrollTranscriptToBottom()
 			return m.loadSubagentTreeCommand()
+		case "exit":
+			return tea.Quit
 		default:
 			m.closeSlashMenu(true)
 		}

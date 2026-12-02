@@ -709,9 +709,13 @@ func TestSlashCommandsMarkedUnavailableWhileRunning(t *testing.T) {
 	menu := ansi.Strip(current.slashMenuView(current.width))
 	for _, command := range current.slashCommands {
 		if command.allowRunning {
-			want := "› /" + command.name + "  " + command.description
+			// 可运行命令不带运行中不可用标记，但只有选中项前面有高亮箭头。
+			want := "/" + command.name + "  " + command.description
 			if !strings.Contains(menu, want) {
 				t.Fatalf("slash menu = %q, want runnable command %q", menu, want)
+			}
+			if strings.Contains(menu, want+" "+textSlashCommandBusySuffix) {
+				t.Fatalf("slash menu = %q, %q 不应带运行中不可用标记", menu, want)
 			}
 			continue
 		}
@@ -720,6 +724,9 @@ func TestSlashCommandsMarkedUnavailableWhileRunning(t *testing.T) {
 		if !strings.Contains(menu, want) {
 			t.Fatalf("slash menu = %q, want %q", menu, want)
 		}
+	}
+	if count := strings.Count(menu, "› /"); count != 1 {
+		t.Fatalf("slash menu = %q, dimmed selection count = %d, want 1", menu, count)
 	}
 	if !strings.Contains(menu, textSlashCommandsHint) {
 		t.Fatalf("slash menu = %q, want normal hint", menu)

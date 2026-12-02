@@ -19,36 +19,28 @@ const (
 	skillMentionSigil = '$'
 )
 
-// Expand 把用户输入里以 $技能名 点名的技能展开成注入消息。
+// MentionedSkillMessages 返回文本中以 $技能名 点名的技能正文消息。
 //
-// 返回的消息在原消息之后逐条追加，角色为 user、来源为 MessageSourceSkill，
-// 正文按「名称 + 路径 + SKILL.md 内容」包装。未配置技能、没有点名或名称未知
-// 时原样返回，不报错也不产生空消息。
-func (c *Catalog) Expand(messages []domain.Message) []domain.Message {
+// 每个技能最多返回一条，按首次出现顺序排列；消息角色为 user，来源为
+// MessageSourceSkill，正文按「名称 + 路径 + SKILL.md 内容」包装。
+// 没有技能目录、没有点名或名称未知时返回 nil。
+func (c *Catalog) MentionedSkillMessages(text string) []domain.Message {
 	if c.Empty() {
-		return messages
+		return nil
 	}
-
-	expanded := make([]domain.Message, 0, len(messages))
-	seen := make(map[string]struct{}, len(c.skills))
-	for _, message := range messages {
-		expanded = append(expanded, message)
-		if message.Role != domain.RoleUser {
+	names := c.mentionedSkills(text)
+	if len(names) == 0 {
+		return nil
+	}
+	messages := make([]domain.Message, 0, len(names))
+	for _, name := range names {
+		injected, ok := c.injectedMessage(name)
+		if !ok {
 			continue
 		}
-		for _, name := range c.mentionedSkills(messageText(message)) {
-			if _, exists := seen[name]; exists {
-				continue
-			}
-			injected, ok := c.injectedMessage(name)
-			if !ok {
-				continue
-			}
-			seen[name] = struct{}{}
-			expanded = append(expanded, injected)
-		}
+		messages = append(messages, injected)
 	}
-	return expanded
+	return messages
 }
 
 // mentionedSkills 按出现顺序返回消息里点名且已发现的技能名，重复只保留一次。

@@ -152,6 +152,8 @@
   `closed_at` 并取消运行中的轮次，不删除只追加的消息历史。
 - `/subagent` 展示根主会话和全部未关闭子代理会话，从子会话打开也能切回主会话；
   列表按秒刷新轮次状态，运行中显示实心圆点。
+- 退出终端有两条路径：`ctrl+c` 在输入框有草稿（含已附加图片）时只清空草稿，
+  草稿为空时才结束进程；`/exit` 命令直接退出。两者在轮次运行中同样可用。
 
 ## 上下文、模型和工具
 
@@ -198,8 +200,8 @@
 - 联网搜索使用提供商原生服务端工具：OpenAI Responses 的 `web_search`、
   Anthropic Messages 的 `web_search_20250305`，由 `EGENT_WEB_SEARCH_ENABLED`
   控制并复用模型凭据，不引入第三方搜索 API key。结果归一化为
-  `domain.WebSearchPart` 持久化和展示；回传请求时跳过服务端块，避免跨轮
-  重复搜索。
+  `domain.WebSearchPart` 持久化，由观测层展示；TUI 不把搜索来源拼进助手
+  正文；回传请求时跳过服务端块，避免跨轮重复搜索。
 
 ## 技能与 MCP
 
@@ -209,8 +211,9 @@
 - TUI 用 `$` 前缀触发技能选择菜单，选中后把 `$技能名` 填入输入框；菜单只在整段
   输入以 `$` 开头且不含空白时出现，改动这块要同步 `syncSlashMenu`、
   `slashMenuVisible` 和 `slashMenuView` 三处。
-- `$技能名` 的正文展开在组装 `domain.TurnInput` 时完成（`catalog.Expand`），由发起
-  轮次的一方调用，`runtime` 不感知技能；注入消息 `Role` 为 `user`、
+- `$技能名` 的正文注入在组装 `domain.TurnInput` 时完成
+  （`catalog.MentionedSkillMessages`），由发起轮次的一方调用，`runtime` 不感知技能；
+  注入消息 `Role` 为 `user`、
   `Source.Kind` 为 `skill`、`Source.SkillName` 记录技能名，随本轮输入一起持久化。
   正文上限 8 KB，超限截断并附说明；隐式匹配仍然走 `skill` 工具。
 - 技能根目录固定为 `~/.agents/skills` 和「仓库根目录到当前目录」逐层的

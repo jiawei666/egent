@@ -407,13 +407,42 @@ func TestWelcomeStaysAnchoredAfterFirstInput(t *testing.T) {
 	}
 }
 
-// TestHistoryNavigationScrollsTranscriptToBottom 验证上下键回填历史输入时
-// 立即回到底部，同时能在回到最新一条后恢复原草稿。
+// TestHistoryNavigationKeepsDraft 验证输入框已有草稿时上下键不回放历史输入，
+// 草稿内容原样保留。
+func TestHistoryNavigationKeepsDraft(t *testing.T) {
+	current := scrolledHistoryModel(t)
+	current.inputHistory = []string{"older request", "latest request"}
+	current.composer.SetValue("current\ndraft")
+	current.composer.CursorEnd()
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyUp})
+	current = updated.(*model)
+	if current.composer.Value() != "current\ndraft" {
+		t.Fatalf("composer after up = %q, want draft kept", current.composer.Value())
+	}
+	if current.historyIndex >= 0 {
+		t.Fatalf("history index = %d, want no history navigation", current.historyIndex)
+	}
+	if got := current.composer.Line(); got != 0 {
+		t.Fatalf("composer line after up = %d, want cursor moved inside the draft", got)
+	}
+
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
+	current = updated.(*model)
+	if current.composer.Value() != "current\ndraft" {
+		t.Fatalf("composer after down = %q, want draft kept", current.composer.Value())
+	}
+	if got := current.composer.Line(); got != 1 {
+		t.Fatalf("composer line after down = %d, want cursor moved back", got)
+	}
+}
+
+// TestHistoryNavigationScrollsTranscriptToBottom 验证输入框为空时上下键回放
+// 历史输入，并立即回到底部。
 func TestHistoryNavigationScrollsTranscriptToBottom(t *testing.T) {
 	current := scrolledHistoryModel(t)
 	current.inputHistory = []string{"older request", "latest request"}
-	current.composer.SetValue("current draft")
-	current.composer.CursorEnd()
+	current.composer.Reset()
 
 	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyUp})
 	current = updated.(*model)
@@ -441,8 +470,11 @@ func TestHistoryNavigationScrollsTranscriptToBottom(t *testing.T) {
 	}
 	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
 	current = updated.(*model)
-	if current.composer.Value() != "current draft" {
-		t.Fatalf("composer after final down = %q, want original draft", current.composer.Value())
+	if current.composer.Value() != "" {
+		t.Fatalf("composer after final down = %q, want empty composer", current.composer.Value())
+	}
+	if current.historyIndex >= 0 {
+		t.Fatalf("history index = %d, want navigation reset", current.historyIndex)
 	}
 }
 
@@ -1513,6 +1545,168 @@ func TestComposerHeightCountsSoftWrappedLines(t *testing.T) {
 
 	if got := current.composerHeight(); got != 3 {
 		t.Fatalf("composer height = %d, want 3 wrapped lines", got)
+	}
+}
+
+// TestComposerWrapMatchesTextarea 验证输入框的行数统计与 textarea 自己渲染的
+// 行数一致。两侧一旦使用不同换行算法，光标就会落到错误的显示行上。
+func TestComposerWrapMatchesTextarea(t *testing.T) {
+	current := testModel(t)
+	width := current.composer.Width()
+	cases := []string{
+		"",
+		"hello",
+		strings.Repeat("a", width),
+		strings.Repeat("a", width+1),
+		strings.Repeat("中文内容", width/4),
+		"word " + strings.Repeat("超宽单词", width) + " tail",
+		"a  b\tc\n\nd\n",
+		strings.Repeat("wrapped line words ", 20),
+	}
+	for _, value := range cases {
+		if got, want := composerDisplayLineCount(value, width), textareaRowCount(t, current, value); got != want {
+			t.Fatalf("display rows for %q = %d, want %d (textarea)", value, got, want)
+		}
+	}
+}
+
+// textareaRowCount 用 textarea 自己的渲染结果统计内容行数。
+//
+// 空行补齐写在每行行首的哨兵字符上，遇到第一个哨兵即说明内容已经结束。
+func textareaRowCount(t *testing.T, current *model, value string) int {
+	t.Helper()
+	probe := current.composer
+	probe.EndOfBufferCharacter = 0
+	probe.SetValue(value)
+	probe.SetHeight(maxTranscriptBlocks)
+	rows := 0
+	for _, line := range strings.Split(probe.View(), "\n") {
+		if strings.ContainsRune(line, 0) {
+			break
+		}
+		rows++
+	}
+	return rows
+}
+
+// TestComposerKeepsCursorVisibleAfterWrappedPaste 验证粘贴多行文本、末行发生
+// 软换行时输入框仍然显示光标，而不是少算一行把光标挤出可见区域。
+func TestComposerKeepsCursorVisibleAfterWrappedPaste(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	text := strings.Join([]string{
+		"gamma",
+		"delta",
+		"alpha",
+		"delta 中文内容 中文内容 alpha 中文内容 gamma alpha 中文内容 gamma gamma delta",
+		"epsilon",
+		strings.Repeat("delta gamma delta delta ", 6) + "tail",
+	}, "\n")
+
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune(text),
+		Paste: true,
+	})
+	current = updated.(*model)
+	current.composer.Cursor.Blink = false
+
+	frame := current.composerFrame()
+	if !strings.Contains(frame, "\x1b[7") {
+		t.Fatalf(
+			"composer frame = %q, want visible cursor after wrapped paste",
+			ansi.Strip(frame),
+		)
+	}
+	plain := ansi.Strip(frame)
+	if !strings.Contains(plain, "tail") {
+		t.Fatalf("composer frame = %q, want last wrapped row shown", plain)
+	}
+	if got, want := lipgloss.Height(frame), current.composerHeight()+2; got != want {
+		t.Fatalf("composer frame height = %d, want %d", got, want)
+	}
+}
+
+// TestComposerOverflowCursorStaysVisibleWhileDeleting 验证输入超过十行后，
+// 继续删除字符时窗口仍展示结尾内容并保留光标。
+func TestComposerOverflowCursorStaysVisibleWhileDeleting(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	lines := make([]string, 0, 24)
+	for index := 1; index <= 24; index++ {
+		lines = append(lines, fmt.Sprintf("line-%02d %s", index, strings.Repeat("补", 30)))
+	}
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune(strings.Join(lines, "\n")),
+		Paste: true,
+	})
+	current = updated.(*model)
+
+	for step := 0; step < 6; step++ {
+		current.composer.Cursor.Blink = false
+		frame := current.composerFrame()
+		plain := ansi.Strip(frame)
+		if !strings.Contains(frame, "\x1b[7") {
+			t.Fatalf("step %d: composer frame = %q, want visible cursor", step, plain)
+		}
+		if !strings.Contains(plain, "...") {
+			t.Fatalf("step %d: composer frame = %q, want overflow marker", step, plain)
+		}
+		if got, want := lipgloss.Height(frame), maxComposerLines+2; got != want {
+			t.Fatalf("step %d: composer frame height = %d, want %d", step, got, want)
+		}
+		updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		current = updated.(*model)
+	}
+}
+
+// TestComposerOverflowFollowsCursorUpwards 验证超长草稿里把光标移到上方时，
+// 窗口跟随光标移动，不会让光标停在不显示的行上。
+func TestComposerOverflowFollowsCursorUpwards(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	lines := make([]string, 0, 20)
+	for index := 1; index <= 20; index++ {
+		lines = append(lines, fmt.Sprintf("row-%02d", index))
+	}
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune(strings.Join(lines, "\n")),
+		Paste: true,
+	})
+	current = updated.(*model)
+	for step := 0; step < 15; step++ {
+		updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyUp})
+		current = updated.(*model)
+	}
+	current.composer.Cursor.Blink = false
+
+	frame := current.composerFrame()
+	if !strings.Contains(frame, "\x1b[7") {
+		t.Fatalf("composer frame = %q, want visible cursor above the tail", ansi.Strip(frame))
+	}
+	plain := ansi.Strip(frame)
+	if !strings.Contains(plain, "row-05") {
+		t.Fatalf("composer frame = %q, want window following the cursor", plain)
+	}
+	if strings.Contains(plain, "row-01") {
+		t.Fatalf("composer frame = %q, want rows above the window hidden", plain)
+	}
+}
+
+// TestComposerPasteNormalizesCRLF 验证粘贴 Windows 换行文本不会多出空行。
+func TestComposerPasteNormalizesCRLF(t *testing.T) {
+	current := testModel(t)
+	updated, _ := current.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("first\r\nsecond\r\n"),
+		Paste: true,
+	})
+	current = updated.(*model)
+
+	if got, want := current.composer.Value(), "first\nsecond\n"; got != want {
+		t.Fatalf("composer value = %q, want %q", got, want)
 	}
 }
 

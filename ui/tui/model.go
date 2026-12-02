@@ -70,10 +70,8 @@ type model struct {
 	composer textarea.Model
 	// inputHistory 保存成功发送过的用户输入，最新输入位于末尾。
 	inputHistory []string
-	// historyIndex 是当前回放的历史位置，-1 表示当前草稿。
+	// historyIndex 是当前回放的历史位置，-1 表示不在历史回放中。
 	historyIndex int
-	// historyDraft 是开始回放历史前保留的当前草稿。
-	historyDraft string
 	// pendingImages 是等待随下一条消息发送的图片引用。
 	pendingImages []domain.ImagePart
 	// imageTasks 是仍在读取剪贴板或处理图片的数量。
@@ -190,7 +188,7 @@ func newModel(
 	input.ShowLineNumbers = false
 	input.CharLimit = 0
 	// MaxHeight 同时限制可输入行数；内容应允许超过可见高度，
-	// 因此这里保持无上限，由 relayout 控制最多十行可见区域。
+	// 因此这里保持无上限，由 composerBodyLines 只展示最后十行。
 	input.MaxHeight = 0
 	input.KeyMap.InsertNewline = key.NewBinding(
 		key.WithKeys("alt+enter"),
@@ -203,7 +201,6 @@ func newModel(
 	input.FocusedStyle.Placeholder = uiTheme.faint
 	input.BlurredStyle = input.FocusedStyle
 	input.SetWidth(80)
-	input.SetHeight(1)
 
 	title := options.SessionTitle
 	if title == "" {
@@ -265,6 +262,10 @@ func (m *model) Init() tea.Cmd {
 
 // Update 处理终端输入、窗口变化和 Runtime 事件。
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	// 粘贴内容在分派前先归一化换行，handleKey 与输入框都拿到同一份文本。
+	if key, ok := message.(tea.KeyMsg); ok {
+		message = normalizePasteNewlines(key)
+	}
 	switch message := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width = message.Width
@@ -380,10 +381,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var command tea.Cmd
-	// textarea 在 Update 内按当前视口高度滚动光标。先把内部视口扩到最大，
-	// 等内容变化后再按实际行数收缩，避免新增第二行时把第一行滚出视口。
+	// 输入框正文由 composerBodyLines 自己渲染，不依赖 textarea 的内部视口，
+	// 避免视口随高度变化滚动而让光标落到看不见的行上。
 	before := m.composer.Value()
-	m.composer.SetHeight(maxComposerLines)
 	m.composer, command = m.composer.Update(message)
 	after := m.composer.Value()
 	if after != before {
@@ -399,6 +399,39 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	return m, command
 }
 
+// normalizePasteNewlines 把粘贴内容中的 CRLF 统一成 LF。
+//
+// 输入框内部会把 \r 和 \n 都替换成换行，直接粘贴 Windows 换行文本
+// 会在每次换行处多出一个空行。
+func normalizePasteNewlines(message tea.KeyMsg) tea.KeyMsg {
+	if !message.Paste || message.Type != tea.KeyRunes {
+		return message
+	}
+	text := string(message.Runes)
+	if !strings.ContainsRune(text, '\r') {
+		return message
+	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	message.Runes = []rune(strings.ReplaceAll(text, "\r", "\n"))
+	return message
+}
+
+// discardDraft 丢弃输入框草稿，返回是否确实有草稿被丢掉。
+//
+// ctrl+c 先丢草稿再退出：输入框有文字或已附加图片时只清空，不结束进程，
+// 避免误触直接丢掉正在写的长输入；草稿为空时再按一下才退出。
+func (m *model) discardDraft() bool {
+	if strings.TrimSpace(m.composer.Value()) == "" && len(m.pendingImages) == 0 {
+		return false
+	}
+	m.closeSlashMenu(true)
+	m.pendingImages = nil
+	// 递增代数丢弃正在处理的粘贴结果，避免清空后又插回输入框。
+	m.imageTasks = 0
+	m.imageGeneration++
+	return true
+}
+
 // handleKey 处理 TUI 级快捷键；未处理的按键交给 composer。
 func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 	if message.Type == tea.KeyRunes {
@@ -411,6 +444,9 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 	if m.slashMenuVisible() {
 		switch message.String() {
 		case "ctrl+c":
+			if m.discardDraft() {
+				return nil, true
+			}
 			return tea.Quit, true
 		case "esc":
 			m.cancelSlashMenu()
@@ -436,6 +472,9 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 
 	switch message.String() {
 	case "ctrl+c":
+		if m.discardDraft() {
+			return nil, true
+		}
 		return tea.Quit, true
 
 	case "?":
@@ -577,12 +616,13 @@ func (m *model) submit() tea.Cmd {
 	)
 }
 
-// turnInputMessages 构造本轮输入消息，并把 $ 点名的技能展开成注入消息。
+// turnInputMessages 构造本轮输入：用户消息后追加 $ 点名技能的正文消息。
 func (m *model) turnInputMessages(
 	text string,
 	images []domain.ImagePart,
 ) []domain.Message {
-	return m.skills.Expand([]domain.Message{userMessage(text, images)})
+	messages := []domain.Message{userMessage(text, images)}
+	return append(messages, m.skills.MentionedSkillMessages(text)...)
 }
 
 // handleMCPLoaded 应用后台 MCP 加载结果并解除启动限制。
@@ -656,16 +696,18 @@ func (m *model) rememberInput(text string) {
 }
 
 // recallPreviousInput 把输入框切换到更早的历史输入。
+//
+// 只有输入框为空时才进入历史回放：已有草稿时上下键交给输入框移动光标，
+// 避免把正在写的内容换成历史记录。
 func (m *model) recallPreviousInput() bool {
 	if len(m.inputHistory) == 0 {
 		return false
 	}
-	if m.historyIndex < 0 && m.composer.LineCount() > 1 {
+	if m.historyIndex < 0 && m.composerDraft() {
 		return false
 	}
 	switch {
 	case m.historyIndex < 0:
-		m.historyDraft = m.composer.Value()
 		m.historyIndex = len(m.inputHistory) - 1
 	case m.historyIndex > 0:
 		m.historyIndex--
@@ -674,20 +716,25 @@ func (m *model) recallPreviousInput() bool {
 	return true
 }
 
-// recallNextInput 把输入框切换到更新的一条历史输入或原草稿。
+// recallNextInput 把输入框切换到更新的一条历史输入，最后回到空输入框。
 func (m *model) recallNextInput() bool {
 	if m.historyIndex < 0 {
 		return false
 	}
-	if m.historyIndex < len(m.inputHistory)-1 {
+	switch {
+	case m.historyIndex < len(m.inputHistory)-1:
 		m.historyIndex++
 		m.setComposerFromHistory(m.inputHistory[m.historyIndex])
-		return true
+	default:
+		m.resetInputHistoryNavigation()
+		m.setComposerFromHistory("")
 	}
-	draft := m.historyDraft
-	m.resetInputHistoryNavigation()
-	m.setComposerFromHistory(draft)
 	return true
+}
+
+// composerDraft 返回输入框里是否已有未发送的内容。
+func (m *model) composerDraft() bool {
+	return strings.TrimSpace(m.composer.Value()) != "" || len(m.pendingImages) > 0
 }
 
 // setComposerFromHistory 回填历史输入并把视口带回底部。
@@ -703,10 +750,9 @@ func (m *model) scrollTranscriptToBottom() {
 	m.viewport.GotoBottom()
 }
 
-// resetInputHistoryNavigation 退出历史回放并清除暂存草稿。
+// resetInputHistoryNavigation 退出历史回放。
 func (m *model) resetInputHistoryNavigation() {
 	m.historyIndex = -1
-	m.historyDraft = ""
 }
 
 // cancelTurnCommand 异步取消当前轮次。
@@ -1497,7 +1543,6 @@ func (m *model) relayout() {
 	}
 	_, _, composerWidth := composerLayout(m.width)
 	m.composer.SetWidth(composerWidth)
-	m.composer.SetHeight(m.composerHeight())
 
 	contentWidth := max(20, m.width-2)
 	markdownWidth := max(20, contentWidth-2)
@@ -1525,10 +1570,14 @@ func (m *model) refreshViewport() {
 	m.scrollToBottom = false
 }
 
-// messageText 拼接一条消息中的文本分段和联网搜索来源。
+// messageText 拼接一条消息中的文本分段。
+//
+// 联网搜索来源（domain.WebSearchPart）不写进正文：这些来源只由提供商服务端
+// 返回，OpenAI 侧不带标题，正文里也已有模型自己给出的引用。渲染时 Glamour
+// 会在链接文字后补一遍 URL，把来源列表拼进正文会在终端里重复打印整段 URL
+// 并挤占宽度。来源仍随消息持久化，由观测层展示。
 func messageText(message domain.Message) string {
 	var text strings.Builder
-	var sources strings.Builder
 	for _, part := range message.Parts {
 		switch value := part.(type) {
 		case domain.TextPart:
@@ -1537,33 +1586,7 @@ func messageText(message domain.Message) string {
 			if value != nil {
 				text.WriteString(value.Text)
 			}
-		case domain.WebSearchPart:
-			appendWebSearchSources(&sources, value)
-		case *domain.WebSearchPart:
-			if value != nil {
-				appendWebSearchSources(&sources, *value)
-			}
 		}
 	}
-	if sources.Len() == 0 {
-		return text.String()
-	}
-	if text.Len() > 0 {
-		text.WriteString("\n\n")
-	}
-	text.WriteString("**Sources**\n\n")
-	text.WriteString(sources.String())
 	return text.String()
-}
-
-// appendWebSearchSources 把服务端搜索来源追加到来源列表。
-func appendWebSearchSources(builder *strings.Builder, part domain.WebSearchPart) {
-	sources := part.SourcesText()
-	if sources == "" {
-		return
-	}
-	if builder.Len() > 0 {
-		builder.WriteString("\n")
-	}
-	builder.WriteString(sources)
 }

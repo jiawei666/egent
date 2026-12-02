@@ -70,7 +70,7 @@ const (
 	textHelpScroll  = "scroll the transcript"
 	textHelpJump    = "jump to the transcript start or end"
 	textHelpCopy    = "select interface text and copy on release"
-	textHelpQuit    = "quit"
+	textHelpQuit    = "clear the draft, then quit on the next press"
 )
 
 // A6 底部上下文占用提示。
@@ -94,6 +94,7 @@ const (
 	textSlashCommandBusySuffix = "（运行中不可用）"
 	textSlashCommandsBusyHint  = "当前轮次运行中，命令暂不可用"
 	textSlashCommandSubagent   = "查看主/子代理会话"
+	textSlashCommandExit       = "退出 egent"
 	textSlashSubagentTitle     = "Agent 会话"
 	textSlashSubagentsLoading  = "正在加载代理会话…"
 	textSlashNoSubagents       = "还没有可显示的代理会话"

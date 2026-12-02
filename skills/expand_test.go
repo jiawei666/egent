@@ -26,14 +26,6 @@ func newExpandCatalog(t *testing.T, bodies map[string]string) *Catalog {
 	return catalog
 }
 
-// userTextMessage 构造一条用户输入消息。
-func userTextMessage(text string) domain.Message {
-	return domain.Message{
-		Role:  domain.RoleUser,
-		Parts: []domain.ContentPart{domain.TextPart{Text: text}},
-	}
-}
-
 // messageTextOf 取出消息的纯文本，便于断言。
 func messageTextOf(message domain.Message) string {
 	var builder strings.Builder
@@ -45,19 +37,17 @@ func messageTextOf(message domain.Message) string {
 	return builder.String()
 }
 
-// TestExpandInjectsMentionedSkill 验证 $name 会追加一条来源为 skill 的消息。
-func TestExpandInjectsMentionedSkill(t *testing.T) {
+// TestMentionedSkillMessagesInjectsMentionedSkill 验证 $name 会返回一条
+// 来源为 skill 的正文消息。
+func TestMentionedSkillMessagesInjectsMentionedSkill(t *testing.T) {
 	catalog := newExpandCatalog(t, map[string]string{"demo": "Follow these steps."})
 
-	messages := catalog.Expand([]domain.Message{userTextMessage("$demo 帮我干活")})
-	if len(messages) != 2 {
-		t.Fatalf("messages = %d, want 2", len(messages))
-	}
-	if messages[0].Source.Kind != "" {
-		t.Fatalf("the user message must stay untouched: %+v", messages[0].Source)
+	messages := catalog.MentionedSkillMessages("$demo 帮我干活")
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(messages))
 	}
 
-	injected := messages[1]
+	injected := messages[0]
 	if injected.Role != domain.RoleUser {
 		t.Fatalf("injected role = %q, want user", injected.Role)
 	}
@@ -85,8 +75,9 @@ func TestExpandInjectsMentionedSkill(t *testing.T) {
 	}
 }
 
-// TestExpandIgnoresUnknownMentions 验证未知名称和普通文本不产生注入。
-func TestExpandIgnoresUnknownMentions(t *testing.T) {
+// TestMentionedSkillMessagesIgnoresUnknownMentions 验证未知名称和普通文本
+// 不产生技能正文消息。
+func TestMentionedSkillMessagesIgnoresUnknownMentions(t *testing.T) {
 	catalog := newExpandCatalog(t, map[string]string{"demo": "body"})
 
 	for _, text := range []string{
@@ -95,45 +86,44 @@ func TestExpandIgnoresUnknownMentions(t *testing.T) {
 		"$5 折扣",
 		"$demo-extra 是别的技能",
 	} {
-		messages := catalog.Expand([]domain.Message{userTextMessage(text)})
-		if len(messages) != 1 {
-			t.Fatalf("%q produced %d messages, want 1", text, len(messages))
+		messages := catalog.MentionedSkillMessages(text)
+		if len(messages) != 0 {
+			t.Fatalf("%q produced %d messages, want 0", text, len(messages))
 		}
 	}
 }
 
-// TestExpandInjectsEachMentionOnce 验证多个点名按顺序注入且不重复。
-func TestExpandInjectsEachMentionOnce(t *testing.T) {
+// TestMentionedSkillMessagesInjectsEachMentionOnce 验证多个点名按顺序返回
+// 且不重复。
+func TestMentionedSkillMessagesInjectsEachMentionOnce(t *testing.T) {
 	catalog := newExpandCatalog(t, map[string]string{
 		"alpha": "alpha body",
 		"beta":  "beta body",
 	})
 
-	messages := catalog.Expand([]domain.Message{
-		userTextMessage("$beta 然后 $alpha 再 $beta"),
-	})
-	if len(messages) != 3 {
-		t.Fatalf("messages = %d, want 3", len(messages))
+	messages := catalog.MentionedSkillMessages("$beta 然后 $alpha 再 $beta")
+	if len(messages) != 2 {
+		t.Fatalf("messages = %d, want 2", len(messages))
 	}
-	if messages[1].Source.SkillName != "beta" {
-		t.Fatalf("first injected = %q, want beta", messages[1].Source.SkillName)
+	if messages[0].Source.SkillName != "beta" {
+		t.Fatalf("first injected = %q, want beta", messages[0].Source.SkillName)
 	}
-	if messages[2].Source.SkillName != "alpha" {
-		t.Fatalf("second injected = %q, want alpha", messages[2].Source.SkillName)
+	if messages[1].Source.SkillName != "alpha" {
+		t.Fatalf("second injected = %q, want alpha", messages[1].Source.SkillName)
 	}
 }
 
-// TestExpandTruncatesLongBody 验证超长正文被截断并留下说明。
-func TestExpandTruncatesLongBody(t *testing.T) {
+// TestMentionedSkillMessagesTruncatesLongBody 验证超长正文被截断并留下说明。
+func TestMentionedSkillMessagesTruncatesLongBody(t *testing.T) {
 	catalog := newExpandCatalog(t, map[string]string{
 		"huge": strings.Repeat("x", maxInjectBytes*2),
 	})
 
-	messages := catalog.Expand([]domain.Message{userTextMessage("$huge")})
-	if len(messages) != 2 {
-		t.Fatalf("messages = %d, want 2", len(messages))
+	messages := catalog.MentionedSkillMessages("$huge")
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(messages))
 	}
-	text := messageTextOf(messages[1])
+	text := messageTextOf(messages[0])
 	if !strings.Contains(text, "已截断") {
 		t.Fatalf("truncation notice is missing:\n%s", text[len(text)-200:])
 	}
@@ -142,25 +132,10 @@ func TestExpandTruncatesLongBody(t *testing.T) {
 	}
 }
 
-// TestExpandWithoutCatalog 验证没有技能目录时原样返回。
-func TestExpandWithoutCatalog(t *testing.T) {
+// TestMentionedSkillMessagesWithoutCatalog 验证没有技能目录时返回空结果。
+func TestMentionedSkillMessagesWithoutCatalog(t *testing.T) {
 	var catalog *Catalog
-	messages := []domain.Message{userTextMessage("$demo")}
-	expanded := catalog.Expand(messages)
-	if len(expanded) != 1 {
-		t.Fatalf("messages = %d, want 1", len(expanded))
-	}
-}
-
-// TestExpandLeavesAssistantMessagesAlone 验证只展开用户消息里的点名。
-func TestExpandLeavesAssistantMessagesAlone(t *testing.T) {
-	catalog := newExpandCatalog(t, map[string]string{"demo": "body"})
-
-	messages := catalog.Expand([]domain.Message{{
-		Role:  domain.RoleAssistant,
-		Parts: []domain.ContentPart{domain.TextPart{Text: "$demo"}},
-	}})
-	if len(messages) != 1 {
-		t.Fatalf("messages = %d, want 1", len(messages))
+	if messages := catalog.MentionedSkillMessages("$demo"); len(messages) != 0 {
+		t.Fatalf("messages = %d, want 0", len(messages))
 	}
 }
