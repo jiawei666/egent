@@ -15,9 +15,9 @@ import (
 	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
-// TestSubagentStartsChildAndDeliversResultToRunningParent 验证子 Agent 使用独立会话，
-// 结果在父轮次运行期间进入下一步收件箱。
-func TestSubagentStartsChildAndDeliversResultToRunningParent(t *testing.T) {
+// TestSubagentStartsChildWithoutAutomaticResultDelivery 验证子 Agent 使用独立会话，
+// 且轮次结束后 Runtime 不再自动把终态结果塞回父轮次。
+func TestSubagentStartsChildWithoutAutomaticResultDelivery(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager()
@@ -81,23 +81,8 @@ func TestSubagentStartsChildAndDeliversResultToRunningParent(t *testing.T) {
 		t.Fatalf("child Wait() error = %v", err)
 	}
 
-	deadline := time.After(2 * time.Second)
-	for !parentHandle.inbox.HasNextStep() {
-		select {
-		case <-deadline:
-			t.Fatal("subagent result was not queued to the parent")
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-	messages := parentHandle.inbox.DrainNextStep()
-	if len(messages) != 1 {
-		t.Fatalf("parent inbox messages = %d, want 1", len(messages))
-	}
-	if messages[0].Source.Kind != domain.MessageSourceSubagent {
-		t.Fatalf("result source = %q, want %q", messages[0].Source.Kind, domain.MessageSourceSubagent)
-	}
-	if !strings.Contains(messageText(messages[0]), "done") {
-		t.Fatalf("result text = %q, want child result", messageText(messages[0]))
+	if parentHandle.inbox.HasNextStep() {
+		t.Fatal("subagent result must not be auto-delivered to the parent")
 	}
 
 	close(parentModel.release)
@@ -448,57 +433,22 @@ func TestSendMessageQueuesToRunningChild(t *testing.T) {
 	}
 }
 
-// TestSendMessageRejectsUnauthorizedCaller 验证非父轮次不能向子轮次发送消息。
-func TestSendMessageRejectsUnauthorizedCaller(t *testing.T) {
+// TestSendMessageRejectsUnknownTurn 验证目标轮次不存在时直接报错。
+func TestSendMessageRejectsUnknownTurn(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager()
-	parent := newRuntimeTestAgent(t, fakeLLM{})
-	child := newRuntimeTestAgent(t, fakeLLM{})
-	if err := manager.RegisterAgent(AgentRegistration{
-		Type:  domain.AgentTypeSub,
-		Agent: child,
-	}); err != nil {
-		t.Fatalf("RegisterAgent(child) error = %v", err)
-	}
-	if err := manager.RegisterAgent(AgentRegistration{
-		Type:  domain.AgentTypeMain,
-		Agent: parent,
-	}); err != nil {
-		t.Fatalf("RegisterAgent(parent) error = %v", err)
-	}
-	createRuntimeTestSession(t, manager, "parent-session", domain.AgentTypeMain)
-
-	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
-		SessionID: "parent-session",
-		Input: domain.TurnInput{
-			Messages: []domain.Message{userMessage("parent")},
-		},
-	})
-	if err != nil {
-		t.Fatalf("StartTurn(parent) error = %v", err)
-	}
-	childHandle, err := manager.StartSubagent(
+	err := manager.SendMessage(
 		context.Background(),
-		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
-		SubagentToolConfig{AgentType: domain.AgentTypeSub},
-		"child task",
+		domain.ToolExecutionContext{TurnID: "sender-turn"},
+		"missing-turn",
+		"hello",
 	)
-	if err != nil {
-		t.Fatalf("StartSubagent() error = %v", err)
-	}
-	if _, err := childHandle.Wait(context.Background()); err != nil {
-		t.Fatalf("child Wait() error = %v", err)
-	}
-
-	err = manager.SendMessage(
-		context.Background(),
-		domain.ToolExecutionContext{TurnID: "another-turn"},
-		childHandle.Info().TurnID,
-		"steer",
-	)
-	if !errors.Is(err, apperrors.ErrRuntimeSubagentUnauthorized) {
-		t.Fatalf("SendMessage() error = %v, want ErrRuntimeSubagentUnauthorized", err)
+	if !errors.Is(err, apperrors.ErrRuntimeTurnNotFound) {
+		t.Fatalf(
+			"SendMessage() error = %v, want ErrRuntimeTurnNotFound",
+			err,
+		)
 	}
 }
 
@@ -679,5 +629,547 @@ func TestSubagentSessionTitle(t *testing.T) {
 				t.Fatalf("title runes = %d, want at most 41", len(runes))
 			}
 		})
+	}
+}
+
+// TestSessionTreeIncludesMainAndChild 验证两层架构下从子会话能回到主会话。
+func TestSessionTreeIncludesMainAndChild(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	repository := &fakeSessionRepository{sessions: map[string]domain.Session{
+		"main": {
+			ID:        "main",
+			Title:     "main task",
+			AgentType: domain.AgentTypeMain,
+			CreatedAt: now,
+		},
+		"child-a": {
+			ID:              "child-a",
+			Title:           "sub_a",
+			AgentType:       domain.AgentTypeSub,
+			ParentSessionID: "main",
+			CreatedAt:       now.Add(time.Second),
+		},
+		"closed": {
+			ID:              "closed",
+			Title:           "sub_closed",
+			AgentType:       domain.AgentTypeSub,
+			ParentSessionID: "main",
+			ClosedAt:        now,
+			CreatedAt:       now.Add(3 * time.Second),
+		},
+		"other": {
+			ID:        "other",
+			Title:     "other",
+			AgentType: domain.AgentTypeMain,
+			CreatedAt: now,
+		},
+	}}
+	manager := NewManagerWithRepositories(repository, nil, nil)
+
+	entries, err := manager.SessionTree(context.Background(), "child-a")
+	if err != nil {
+		t.Fatalf("SessionTree() error = %v", err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.Session.ID)
+	}
+	want := []string{"main", "child-a"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("SessionTree() = %v, want %v", got, want)
+	}
+}
+
+// TestSessionTreeReportsRunningChild 验证列表能区分运行中的子代理。
+func TestSessionTreeReportsRunningChild(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeSessionRepository{}
+	manager := NewManagerWithRepositories(repository, nil, nil)
+	model := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "child done",
+	}
+	child := newRuntimeTestAgent(t, model)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: child,
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "main", domain.AgentTypeMain)
+	if _, err := manager.CreateSession(context.Background(), CreateSessionRequest{
+		ID:              "child",
+		ParentSessionID: "main",
+		AgentType:       domain.AgentTypeSub,
+	}); err != nil {
+		t.Fatalf("CreateSession(child) error = %v", err)
+	}
+
+	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "child",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("child task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(child) error = %v", err)
+	}
+	select {
+	case <-model.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("child model did not start")
+	}
+
+	entries, err := manager.SessionTree(context.Background(), "main")
+	if err != nil {
+		t.Fatalf("SessionTree() error = %v", err)
+	}
+	if len(entries) < 2 || entries[1].Session.ID != "child" {
+		t.Fatalf("SessionTree() = %#v, want main and child", entries)
+	}
+	if entries[1].Status != TurnRunning {
+		t.Fatalf("child status = %q, want %q", entries[1].Status, TurnRunning)
+	}
+
+	close(model.release)
+	if _, err := handle.Wait(context.Background()); err != nil {
+		t.Fatalf("child Wait() error = %v", err)
+	}
+}
+
+// TestSendMessageAllowsLaterParentTurn 验证主会话后续轮次仍能管理之前启动的子代理。
+func TestSendMessageAllowsLaterParentTurn(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeSessionRepository{}
+	manager := NewManagerWithRepositories(repository, nil, nil)
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+
+	first, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("first")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(first) error = %v", err)
+	}
+	if _, err := first.Wait(context.Background()); err != nil {
+		t.Fatalf("first Wait() error = %v", err)
+	}
+	child, err := manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: first.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"child task",
+	)
+	if err != nil {
+		t.Fatalf("StartSubagent() error = %v", err)
+	}
+	if _, err := child.Wait(context.Background()); err != nil {
+		t.Fatalf("child Wait() error = %v", err)
+	}
+
+	second, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("second")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(second) error = %v", err)
+	}
+	if _, err := second.Wait(context.Background()); err != nil {
+		t.Fatalf("second Wait() error = %v", err)
+	}
+
+	err = manager.SendMessage(
+		context.Background(),
+		domain.ToolExecutionContext{
+			TurnID:    second.Info().TurnID,
+			SessionID: "parent",
+		},
+		child.Info().TurnID,
+		"continue",
+	)
+	if err != nil {
+		t.Fatalf("SendMessage() error = %v", err)
+	}
+}
+
+// TestSendMessageToParentQueuesMessageToRunningParent 验证子代理可以通过统一
+// 入口向运行中的父代理多次发送消息。
+func TestSendMessageToParentQueuesMessageToRunningParent(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	parentModel := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "parent done",
+	}
+	childModel := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "child done",
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, parentModel),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: newRuntimeTestAgent(t, childModel),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("parent task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(parent) error = %v", err)
+	}
+	select {
+	case <-parentModel.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("parent model did not start")
+	}
+	childHandle, err := manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"child task",
+	)
+	if err != nil {
+		t.Fatalf("StartSubagent() error = %v", err)
+	}
+	select {
+	case <-childModel.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("child model did not start")
+	}
+
+	for _, text := range []string{"progress one", "question two"} {
+		err = manager.SendMessageTo(
+			context.Background(),
+			domain.ToolExecutionContext{TurnID: childHandle.Info().TurnID},
+			"parent",
+			text,
+		)
+		if err != nil {
+			t.Fatalf("SendMessageTo() error = %v", err)
+		}
+	}
+	if !parentHandle.inbox.HasNextStep() {
+		t.Fatal("SendMessageTo() did not queue to the parent")
+	}
+	messages := parentHandle.inbox.DrainNextStep()
+	if len(messages) != 2 {
+		t.Fatalf("parent inbox messages = %d, want 2", len(messages))
+	}
+	if messages[0].Source.Kind != domain.MessageSourceSubagent {
+		t.Fatalf(
+			"message source = %q, want %q",
+			messages[0].Source.Kind,
+			domain.MessageSourceSubagent,
+		)
+	}
+
+	close(childModel.release)
+	if _, err := childHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("child Wait() error = %v", err)
+	}
+	close(parentModel.release)
+	if _, err := parentHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("parent Wait() error = %v", err)
+	}
+}
+
+// TestCloseSubagentCancelsChildAndHidesFromTree 验证关闭子代理会取消运行中的
+// 轮次、从列表移除并拒绝后续消息。
+func TestCloseSubagentCancelsChildAndHidesFromTree(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeSessionRepository{}
+	manager := NewManagerWithRepositories(repository, nil, nil)
+	parentModel := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "parent done",
+	}
+	childModel := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "child done",
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, parentModel),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: newRuntimeTestAgent(t, childModel),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("parent task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(parent) error = %v", err)
+	}
+	select {
+	case <-parentModel.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("parent model did not start")
+	}
+	childHandle, err := manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"child task",
+	)
+	if err != nil {
+		t.Fatalf("StartSubagent() error = %v", err)
+	}
+	select {
+	case <-childModel.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("child model did not start")
+	}
+
+	err = manager.CloseSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID, SessionID: "parent"},
+		childHandle.Info().TurnID,
+	)
+	if err != nil {
+		t.Fatalf("CloseSubagent() error = %v", err)
+	}
+	outcome, err := childHandle.Wait(context.Background())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("child Wait() error = %v, want context.Canceled", err)
+	}
+	if outcome.Status != TurnCanceled {
+		t.Fatalf("child status = %q, want %q", outcome.Status, TurnCanceled)
+	}
+
+	entries, err := manager.SessionTree(context.Background(), "parent")
+	if err != nil {
+		t.Fatalf("SessionTree() error = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Session.ID != "parent" {
+		t.Fatalf("SessionTree() = %#v, want only parent", entries)
+	}
+
+	err = manager.SendMessage(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID, SessionID: "parent"},
+		childHandle.Info().TurnID,
+		"still there?",
+	)
+	if !errors.Is(err, apperrors.ErrRuntimeSubagentClosed) {
+		t.Fatalf("SendMessage() error = %v, want ErrRuntimeSubagentClosed", err)
+	}
+
+	// 子轮次已经结束，释放父模型以便测试收尾。
+	close(parentModel.release)
+	if _, err := parentHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("parent Wait() error = %v", err)
+	}
+}
+
+// TestSendMessageToolRoutesBothDirections 验证父子 Agent 共用一个工具：带子轮次
+// 标识时发给子代理，省略时发给父 Agent。
+func TestSendMessageToolRoutesBothDirections(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	parentModel := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "parent done",
+	}
+	childModel := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "child done",
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, parentModel),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: newRuntimeTestAgent(t, childModel),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("parent task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(parent) error = %v", err)
+	}
+	select {
+	case <-parentModel.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("parent model did not start")
+	}
+	childHandle, err := manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"child task",
+	)
+	if err != nil {
+		t.Fatalf("StartSubagent() error = %v", err)
+	}
+	select {
+	case <-childModel.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("child model did not start")
+	}
+
+	tool := NewSendMessageTool(manager)
+	toChild := tool.Execute(
+		context.Background(),
+		domain.ToolExecutionContext{
+			TurnID:    parentHandle.Info().TurnID,
+			SessionID: "parent",
+		},
+		json.RawMessage(fmt.Sprintf(
+			`{"target":%q,"message":"hurry up"}`,
+			childHandle.Info().TurnID,
+		)),
+	)
+	if toChild.IsError {
+		t.Fatalf("send_message(child) error = %s", toChild.Content)
+	}
+	if !childHandle.inbox.HasNextStep() {
+		t.Fatal("send_message(child) did not queue to the child")
+	}
+	childHandle.inbox.DrainNextStep()
+
+	toParent := tool.Execute(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: childHandle.Info().TurnID},
+		json.RawMessage(`{"target":"parent","message":"progress"}`),
+	)
+	if toParent.IsError {
+		t.Fatalf("send_message(parent) error = %s", toParent.Content)
+	}
+	if !parentHandle.inbox.HasNextStep() {
+		t.Fatal("send_message(parent) did not queue to the parent")
+	}
+	messages := parentHandle.inbox.DrainNextStep()
+	if len(messages) != 1 ||
+		messages[0].Source.Kind != domain.MessageSourceSubagent {
+		t.Fatalf("parent inbox = %#v, want one subagent message", messages)
+	}
+
+	close(childModel.release)
+	if _, err := childHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("child Wait() error = %v", err)
+	}
+	close(parentModel.release)
+	if _, err := parentHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("parent Wait() error = %v", err)
+	}
+}
+
+// TestSubagentCannotStartNestedSubagent 验证当前 main/sub 两层架构下，子 Agent
+// 不能再创建子 Agent。
+func TestSubagentCannotStartNestedSubagent(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+
+	parentHandle, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("parent task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(parent) error = %v", err)
+	}
+	if _, err := parentHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("parent Wait() error = %v", err)
+	}
+	childHandle, err := manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"child task",
+	)
+	if err != nil {
+		t.Fatalf("StartSubagent() error = %v", err)
+	}
+	if _, err := childHandle.Wait(context.Background()); err != nil {
+		t.Fatalf("child Wait() error = %v", err)
+	}
+
+	_, err = manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: childHandle.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"nested task",
+	)
+	if !errors.Is(err, apperrors.ErrRuntimeSubagentDepth) {
+		t.Fatalf("nested StartSubagent() error = %v, want ErrRuntimeSubagentDepth", err)
 	}
 }

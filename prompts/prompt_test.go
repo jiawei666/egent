@@ -212,8 +212,11 @@ func TestBuildSubagentInstruction(t *testing.T) {
 	if !strings.HasSuffix(got, "\n") {
 		t.Fatalf("subagent instruction = %q, want trailing newline", got)
 	}
-	if strings.Count(got, "\n\n") != 1 {
-		t.Fatalf("subagent instruction = %q, want one blank separator", got)
+	if !strings.Contains(got, "send_message") {
+		t.Fatalf("subagent instruction = %q, want parent messaging guidance", got)
+	}
+	if strings.Count(got, "\n\n") != 2 {
+		t.Fatalf("subagent instruction = %q, want two paragraphs", got)
 	}
 }
 

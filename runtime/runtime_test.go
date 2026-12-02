@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -478,6 +479,8 @@ func TestManagerListsAndLoadsSessions(t *testing.T) {
 
 // fakeSessionRepository 是内存会话仓储。
 type fakeSessionRepository struct {
+	// mu 保护并发轮次对会话表的读写。
+	mu sync.Mutex
 	// sessions 按标识保存会话。
 	sessions map[string]domain.Session
 }
@@ -487,6 +490,8 @@ func (s *fakeSessionRepository) Create(
 	_ context.Context,
 	session *domain.Session,
 ) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.sessions == nil {
 		s.sessions = make(map[string]domain.Session)
 	}
@@ -502,6 +507,8 @@ func (s *fakeSessionRepository) Get(
 	_ context.Context,
 	sessionID string,
 ) (*domain.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	session, exists := s.sessions[sessionID]
 	if !exists {
 		return nil, apperrors.ErrStorageNotFound
@@ -514,6 +521,8 @@ func (s *fakeSessionRepository) List(
 	_ context.Context,
 	limit int,
 ) ([]domain.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	sessions := make([]domain.Session, 0, len(s.sessions))
 	for _, session := range s.sessions {
 		sessions = append(sessions, session)
@@ -530,11 +539,56 @@ func (s *fakeSessionRepository) List(
 	return sessions, nil
 }
 
+// ListChildren 按创建时间返回父会话下尚未关闭的子会话。
+func (s *fakeSessionRepository) ListChildren(
+	_ context.Context,
+	parentSessionID string,
+) ([]domain.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	children := make([]domain.Session, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		if session.ParentSessionID != parentSessionID ||
+			!session.ClosedAt.IsZero() {
+			continue
+		}
+		children = append(children, session)
+	}
+	sort.SliceStable(children, func(left, right int) bool {
+		if children[left].CreatedAt.Equal(children[right].CreatedAt) {
+			return children[left].ID < children[right].ID
+		}
+		return children[left].CreatedAt.Before(children[right].CreatedAt)
+	})
+	return children, nil
+}
+
+// Close 标记会话关闭并保留第一次关闭时间。
+func (s *fakeSessionRepository) Close(
+	_ context.Context,
+	sessionID string,
+	closedAt time.Time,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, exists := s.sessions[sessionID]
+	if !exists {
+		return apperrors.ErrStorageNotFound
+	}
+	if session.ClosedAt.IsZero() {
+		session.ClosedAt = closedAt
+		s.sessions[sessionID] = session
+	}
+	return nil
+}
+
 // NextTurnSequence 递增并返回会话轮次序号。
 func (s *fakeSessionRepository) NextTurnSequence(
 	_ context.Context,
 	sessionID string,
 ) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	session, exists := s.sessions[sessionID]
 	if !exists {
 		return 0, apperrors.ErrStorageNotFound

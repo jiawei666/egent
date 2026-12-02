@@ -93,11 +93,15 @@ const (
 	textSlashNewBusy           = "当前轮次运行中，无法开启新会话"
 	textSlashCommandBusySuffix = "（运行中不可用）"
 	textSlashCommandsBusyHint  = "当前轮次运行中，命令暂不可用"
-	textSlashCommandSubagent   = "查看子代理会话"
-	textSlashSubagentTitle     = "子代理会话"
-	textSlashSubagentsLoading  = "正在加载子代理会话…"
-	textSlashNoSubagents       = "当前会话还没有子代理"
-	textSlashSubagentsHint     = "↑↓ 选择 · Enter 进入 · Esc 返回"
+	textSlashCommandSubagent   = "查看主/子代理会话"
+	textSlashSubagentTitle     = "Agent 会话"
+	textSlashSubagentsLoading  = "正在加载代理会话…"
+	textSlashNoSubagents       = "还没有可显示的代理会话"
+	textSlashSubagentsHint     = "● 运行中 · ○ 空闲 · ↑↓ 选择 · Enter 切换 · Esc 返回"
+	textSlashSubagentMain      = "main"
+	textSlashSubagentChild     = "sub"
+	textSlashSubagentRunning   = "运行中"
+	textSlashSubagentCurrent   = "当前"
 	textSlashSkillTitle        = "技能"
 	textSlashSkillsHint        = "↑↓ 选择 · Enter 填入 · Esc 取消"
 )
@@ -120,6 +124,8 @@ const (
 	textToolListDirectory   = "列出目录"
 	textToolSubagent        = "启动子代理"
 	textToolMessageSubagent = "通知子代理"
+	textToolMessageParent   = "通知主代理"
+	textToolCloseSubagent   = "关闭子代理"
 	textToolSkill           = "加载技能"
 	textToolMCP             = "调用 MCP"
 	textToolFallback        = "工具"
@@ -176,7 +182,16 @@ func toolActivityTitle(name string, arguments toolViewArguments) (string, string
 	case "subagent":
 		return textToolSubagent, ""
 	case "send_message":
-		return textToolMessageSubagent, arguments.ChildTurnID
+		target := strings.TrimSpace(arguments.Target)
+		if target == "" {
+			target = strings.TrimSpace(arguments.ChildTurnID)
+		}
+		if target == "parent" || target == "main" {
+			return textToolMessageParent, ""
+		}
+		return textToolMessageSubagent, target
+	case "close_subagent":
+		return textToolCloseSubagent, strings.TrimSpace(arguments.ChildTurnID)
 	case "skill":
 		name := strings.TrimSpace(arguments.Name)
 		if name == "" {

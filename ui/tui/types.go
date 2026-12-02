@@ -115,9 +115,16 @@ type sessionClosedMessage struct {
 type sessionsLoadedMessage struct {
 	// sessions 是最近更新的历史会话。
 	sessions []domain.Session
+	// entries 是子代理树加载结果，tree 为 true 时使用。
+	entries []runtime.SessionEntry
+	// tree 表示本次加载的是子代理树而不是普通历史会话。
+	tree bool
 	// err 是加载失败原因。
 	err error
 }
+
+// subagentRefreshMessage 触发子代理列表的下一次状态刷新。
+type subagentRefreshMessage struct{}
 
 // sessionReadyMessage 是懒创建会话、建立订阅并启动首轮后的结果。
 type sessionReadyMessage struct {

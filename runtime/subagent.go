@@ -13,7 +13,7 @@ import (
 
 // SubagentToolConfig 描述一个以异步子 Agent 工具形式暴露的 Agent。
 //
-// 如果委托被有意限制为一层，子 Agent 不应再注册 SubagentTool。
+// 当前架构只有 main/sub 两层，子 Agent 的工具目录不注册 SubagentTool。
 type SubagentToolConfig struct {
 	// ToolName 是暴露给模型的工具名称。
 	ToolName string
@@ -44,7 +44,8 @@ func NewSubagentTool(manager *Manager, config SubagentToolConfig) (*SubagentTool
 	}
 	if config.Description == "" {
 		config.Description = "Start a child agent in its own turn. " +
-			"Returns the child turn ID immediately; the runtime delivers the result later."
+			"Returns the child turn ID immediately; the child reports progress and " +
+			"final results with send_message."
 	}
 	return &SubagentTool{manager: manager, config: config}, nil
 }
@@ -113,7 +114,7 @@ func (t *SubagentTool) Execute(
 	return domain.ToolResult{Content: string(data)}
 }
 
-// StartSubagent 创建子会话并启动子 Agent 轮次，同时建立结果回传监听。
+// StartSubagent 创建子会话并启动子 Agent 轮次。
 //
 // caller 是发起工具调用的轮次上下文：caller.TurnID 就是当前正在执行的
 // 父轮次，所以用它查找父轮次句柄；caller.ParentTurnID 指的是父轮次
@@ -137,6 +138,13 @@ func (m *Manager) StartSubagent(
 		return nil, fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, caller.TurnID)
 	}
 	callerInfo := callerHandle.Info()
+	if strings.TrimSpace(callerInfo.ParentTurnID) != "" {
+		return nil, fmt.Errorf(
+			"%w: turn %s is already a subagent turn",
+			apperrors.ErrRuntimeSubagentDepth,
+			callerInfo.TurnID,
+		)
+	}
 
 	childSessionID := newSessionID()
 	if _, err := m.CreateSession(
@@ -175,7 +183,6 @@ func (m *Manager) StartSubagent(
 		return nil, err
 	}
 
-	go m.watchSubagent(childHandle)
 	return childHandle, nil
 }
 
@@ -195,85 +202,6 @@ func subagentSessionTitle(prompt string) string {
 		return title
 	}
 	return string(runes[:maxRunes]) + "…"
-}
-
-// watchSubagent 等待 Runtime 完成对子事件流的消费与结算，再回传子轮次结果。
-//
-// TurnHandle 的结果并非由这里直接读取模型输出，而是由 drainTurn 消费 Agent
-// 事件流后写入；Wait 只负责等待该结算完成。
-func (m *Manager) watchSubagent(handle *TurnHandle) {
-	outcome, _ := handle.Wait(context.Background())
-	m.deliverSubagentResult(outcome)
-}
-
-// deliverSubagentResult 把子轮次结果送回仍在运行的父轮次，或为已完成父轮次
-// 启动后续轮次。
-func (m *Manager) deliverSubagentResult(outcome TurnOutcome) {
-	if outcome.Info.ParentTurnID == "" {
-		return
-	}
-
-	m.mu.RLock()
-	parent, exists := m.turnHandles[outcome.Info.ParentTurnID]
-	m.mu.RUnlock()
-	if !exists {
-		return
-	}
-
-	message := subagentResultMessage(outcome, parent.Info().SessionID)
-	if parent.Status() == TurnRunning {
-		if err := parent.enqueue(domain.InboxNextStep, message); err == nil {
-			return
-		}
-	}
-	if parent.Status() != TurnCompleted {
-		return
-	}
-	_ = m.startFollowupWithMessages(parent, []domain.Message{message})
-}
-
-// subagentResultMessage 将子轮次终态包装成发给父 Agent 的用户角色消息。
-func subagentResultMessage(outcome TurnOutcome, parentSessionID string) domain.Message {
-	content := fmt.Sprintf(
-		`<subagent_result child_turn_id="%s" status="%s">`,
-		outcome.Info.TurnID,
-		outcome.Status,
-	)
-	if outcome.Result != nil {
-		content += "\n" + turnMessageText(outcome.Result.Message)
-	} else if outcome.Err != nil {
-		content += "\n" + outcome.Err.Error()
-	}
-	content += "\n</subagent_result>"
-
-	return domain.Message{
-		ID:        nextRuntimeID("subagent"),
-		SessionID: parentSessionID,
-		Role:      domain.RoleUser,
-		Source: domain.MessageSource{
-			Kind:         domain.MessageSourceSubagent,
-			ParentTurnID: outcome.Info.ParentTurnID,
-			ChildTurnID:  outcome.Info.TurnID,
-		},
-		Parts:     []domain.ContentPart{domain.TextPart{Text: content}},
-		CreatedAt: time.Now(),
-	}
-}
-
-// turnMessageText 按顺序拼接消息中的所有文本分段。
-func turnMessageText(message domain.Message) string {
-	var text string
-	for _, part := range message.Parts {
-		switch value := part.(type) {
-		case domain.TextPart:
-			text += value.Text
-		case *domain.TextPart:
-			if value != nil {
-				text += value.Text
-			}
-		}
-	}
-	return text
 }
 
 // handleTurnFinished 在轮次成功后更新缓存，并把遗留输入升级为后续轮次。
@@ -357,29 +285,35 @@ func (m *Manager) WaitChildren(ctx context.Context, parentTurnID string) error {
 	return nil
 }
 
-// SendMessageTool 允许父 Agent 引导运行中的子 Agent，或续跑已空闲的子 Agent。
+// SendMessageTool 允许父、子 Agent 使用同一个入口互发消息。
+//
+// target 可以是 parent/main，也可以是子轮次标识；Runtime 只按目标轮次
+// 所在会话投递，不再校验调用方与目标的父子归属。
 type SendMessageTool struct {
-	// manager 是查找子轮次并投递消息的 Runtime。
+	// manager 是查找目标轮次并投递消息的 Runtime。
 	manager *Manager
 }
 
-// NewSendMessageTool 创建向子 Agent 发送消息的工具。
+// NewSendMessageTool 创建父子 Agent 共用的消息工具。
 func NewSendMessageTool(manager *Manager) *SendMessageTool {
 	return &SendMessageTool{manager: manager}
 }
 
-// Definition 返回子 Agent 消息工具的描述和参数 schema。
+// Definition 返回父子 Agent 共用消息工具的描述和参数 schema。
 func (t *SendMessageTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
-		Name:        "send_message",
-		Description: "Send a message to a child agent. A running child receives it at its next step; an idle child starts a new turn.",
+		Name: "send_message",
+		Description: "Send a message to another agent by turn id. Use target \"parent\" " +
+			"(or \"main\") from a subagent, or the child turn id returned by the subagent " +
+			"tool from the main agent. A running target reads it at its next step; an idle " +
+			"target starts a new turn with the message. You may call this multiple times.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
-				"child_turn_id":{"type":"string","description":"ID returned by a subagent tool."},
-				"message":{"type":"string","description":"Message to deliver to the child."}
+				"target":{"type":"string","description":"\"parent\"/\"main\" for the parent agent, or a child turn id."},
+				"message":{"type":"string","description":"Message to deliver to the target agent."}
 			},
-			"required":["child_turn_id","message"],
+			"required":["target","message"],
 			"additionalProperties":false
 		}`),
 	}
@@ -390,7 +324,7 @@ func (t *SendMessageTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return true
 }
 
-// Execute 解析参数并把消息发送给指定子轮次。
+// Execute 解析参数并把消息投递给目标 Agent。
 func (t *SendMessageTool) Execute(
 	ctx context.Context,
 	execution domain.ToolExecutionContext,
@@ -400,10 +334,240 @@ func (t *SendMessageTool) Execute(
 		return domain.ToolResult{Content: "runtime: send message manager is nil", IsError: true}
 	}
 	var input struct {
-		// ChildTurnID 是接收消息的子轮次标识。
-		ChildTurnID string `json:"child_turn_id"`
-		// Message 是要投递给子 Agent 的文本。
+		// Target 是 parent/main 或接收消息的轮次标识。
+		Target string `json:"target"`
+		// Message 是要投递给目标 Agent 的文本。
 		Message string `json:"message"`
+	}
+	if len(arguments) == 0 {
+		arguments = json.RawMessage(`{}`)
+	}
+	if err := json.Unmarshal(arguments, &input); err != nil {
+		return domain.ToolResult{Content: err.Error(), IsError: true}
+	}
+	if strings.TrimSpace(input.Target) == "" {
+		return domain.ToolResult{Content: "target is required", IsError: true}
+	}
+	if strings.TrimSpace(input.Message) == "" {
+		return domain.ToolResult{Content: "message is required", IsError: true}
+	}
+	if err := t.manager.SendMessageTo(ctx, execution, input.Target, input.Message); err != nil {
+		return domain.ToolResult{Content: err.Error(), IsError: true}
+	}
+	return domain.ToolResult{Content: "message delivered"}
+}
+
+// SendMessageTo 解析 parent/main，其余 target 直接作为目标轮次标识。
+func (m *Manager) SendMessageTo(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	target string,
+	text string,
+) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return fmt.Errorf("runtime: message target is required")
+	}
+	if isParentMessageTarget(target) {
+		senderHandle := m.lookupTurnHandle(sender.TurnID)
+		if senderHandle == nil {
+			return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, sender.TurnID)
+		}
+		target = strings.TrimSpace(senderHandle.Info().ParentTurnID)
+		if target == "" {
+			return fmt.Errorf(
+				"%w: turn %s has no parent",
+				apperrors.ErrRuntimeSubagentUnauthorized,
+				sender.TurnID,
+			)
+		}
+	}
+	return m.SendMessage(ctx, sender, target, text)
+}
+
+// isParentMessageTarget 报告 target 是否表示父 Agent。
+func isParentMessageTarget(target string) bool {
+	switch strings.ToLower(strings.TrimSpace(target)) {
+	case "parent", "main":
+		return true
+	default:
+		return false
+	}
+}
+
+// SendMessage 向目标轮次所在会话投递消息。
+//
+// 不校验调用方与目标的父子归属：运行中的目标轮次进入下一步收件箱，
+// 空闲目标会启动一个新轮次。存在性与会话关闭状态仍然校验。
+func (m *Manager) SendMessage(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	targetTurnID string,
+	text string,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	target := m.lookupTurnHandle(targetTurnID)
+	if target == nil {
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, targetTurnID)
+	}
+	sessionID := target.Info().SessionID
+	if m.sessionClosed(ctx, sessionID) {
+		return fmt.Errorf(
+			"%w: %s",
+			apperrors.ErrRuntimeSubagentClosed,
+			sessionID,
+		)
+	}
+
+	source := domain.MessageSource{
+		Kind:         domain.MessageSourceAgent,
+		ParentTurnID: sender.TurnID,
+		ChildTurnID:  target.Info().TurnID,
+	}
+	if senderHandle := m.lookupTurnHandle(sender.TurnID); senderHandle != nil &&
+		strings.TrimSpace(senderHandle.Info().ParentTurnID) == target.Info().TurnID {
+		source = domain.MessageSource{
+			Kind:         domain.MessageSourceSubagent,
+			ParentTurnID: target.Info().TurnID,
+			ChildTurnID:  sender.TurnID,
+		}
+	}
+
+	message := domain.Message{
+		ID:        nextRuntimeID("agent_message"),
+		SessionID: sessionID,
+		Role:      domain.RoleUser,
+		Source:    source,
+		Parts:     []domain.ContentPart{domain.TextPart{Text: text}},
+		CreatedAt: time.Now(),
+	}
+	return m.dispatchToSession(
+		ctx,
+		sessionID,
+		target.Info().ParentTurnID,
+		message,
+	)
+}
+
+// dispatchToSession 把消息交给会话中正在运行的轮次，或启动一个新轮次。
+//
+// 多次并发发送时由 sendMu 串行化“没有运行轮次就启动”的判断，避免同一
+// 会话同时出现多个后续轮次。子轮次结束后工具上下文会被取消，新轮次必须
+// 脱离该取消信号运行。
+func (m *Manager) dispatchToSession(
+	ctx context.Context,
+	sessionID string,
+	parentTurnID string,
+	message domain.Message,
+) error {
+	m.sendMu.Lock()
+	defer m.sendMu.Unlock()
+	if running := m.latestRunningTurn(sessionID); running != nil {
+		if err := running.enqueue(domain.InboxNextStep, message); err == nil {
+			return nil
+		}
+	}
+	if _, err := m.startTurn(
+		context.WithoutCancel(ctx),
+		StartTurnRequest{
+			SessionID:    sessionID,
+			ParentTurnID: parentTurnID,
+			Input: domain.TurnInput{
+				Messages: []domain.Message{message},
+			},
+		},
+		true,
+	); err != nil {
+		return fmt.Errorf("runtime: start follow-up turn: %w", err)
+	}
+	return nil
+}
+
+// CloseSubagent 关闭子 Agent 会话，并取消该会话仍在运行的轮次。
+func (m *Manager) CloseSubagent(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	childTurnID string,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	child := m.lookupTurnHandle(childTurnID)
+	if child == nil {
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, childTurnID)
+	}
+	childSessionID := child.Info().SessionID
+	if !m.callerOwnsSession(ctx, sender, childSessionID) {
+		return fmt.Errorf(
+			"%w: child session %s caller turn %s",
+			apperrors.ErrRuntimeSubagentUnauthorized,
+			childSessionID,
+			sender.TurnID,
+		)
+	}
+	// 当前只有 main/sub 两层，子会话不会再有子会话。
+	m.cancelSessionTurns(childSessionID)
+	if m.sessionRepo != nil {
+		if err := m.sessionRepo.Close(ctx, childSessionID, time.Now()); err != nil {
+			return fmt.Errorf("runtime: close subagent session: %w", err)
+		}
+	}
+	return nil
+}
+
+// CloseSubagentTool 允许父 Agent 关闭并移除一个子 Agent 会话。
+type CloseSubagentTool struct {
+	// manager 是取消子轮次并标记会话关闭的 Runtime。
+	manager *Manager
+}
+
+// NewCloseSubagentTool 创建关闭子 Agent 的工具。
+func NewCloseSubagentTool(manager *Manager) *CloseSubagentTool {
+	return &CloseSubagentTool{manager: manager}
+}
+
+// Definition 返回关闭子 Agent 工具的描述和参数 schema。
+func (t *CloseSubagentTool) Definition() domain.ToolDefinition {
+	return domain.ToolDefinition{
+		Name: "close_subagent",
+		Description: "Close a child agent started by the subagent tool. Cancels its running " +
+			"turns, removes it from the subagent list, and rejects further messages.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"child_turn_id":{"type":"string","description":"ID returned by a subagent tool."}
+			},
+			"required":["child_turn_id"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+// IsConcurrencySafe 报告关闭子 Agent 可以与其他工具并发调用。
+func (t *CloseSubagentTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return true
+}
+
+// Execute 解析参数并关闭指定子 Agent 会话。
+func (t *CloseSubagentTool) Execute(
+	ctx context.Context,
+	execution domain.ToolExecutionContext,
+	arguments json.RawMessage,
+) domain.ToolResult {
+	if t == nil || t.manager == nil {
+		return domain.ToolResult{Content: "runtime: close subagent manager is nil", IsError: true}
+	}
+	var input struct {
+		// ChildTurnID 是要关闭的子轮次标识。
+		ChildTurnID string `json:"child_turn_id"`
 	}
 	if len(arguments) == 0 {
 		arguments = json.RawMessage(`{}`)
@@ -414,63 +578,92 @@ func (t *SendMessageTool) Execute(
 	if strings.TrimSpace(input.ChildTurnID) == "" {
 		return domain.ToolResult{Content: "child_turn_id is required", IsError: true}
 	}
-	if strings.TrimSpace(input.Message) == "" {
-		return domain.ToolResult{Content: "message is required", IsError: true}
-	}
-	if err := t.manager.SendMessage(ctx, execution, input.ChildTurnID, input.Message); err != nil {
+	if err := t.manager.CloseSubagent(ctx, execution, input.ChildTurnID); err != nil {
 		return domain.ToolResult{Content: err.Error(), IsError: true}
 	}
-	return domain.ToolResult{Content: "message queued"}
+	return domain.ToolResult{Content: "subagent closed"}
 }
 
-// SendMessage 校验父子关系后向运行中的子轮次注入消息，或续跑已完成的子轮次。
-func (m *Manager) SendMessage(
-	ctx context.Context,
-	sender domain.ToolExecutionContext,
-	childTurnID string,
-	text string,
-) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	m.mu.RLock()
-	child, exists := m.turnHandles[childTurnID]
-	m.mu.RUnlock()
-	if !exists {
-		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, childTurnID)
-	}
-	if child.Info().ParentTurnID != sender.TurnID {
-		return fmt.Errorf(
-			"%w: child %s parent is %s, caller is %s",
-			apperrors.ErrRuntimeSubagentUnauthorized,
-			childTurnID,
-			child.Info().ParentTurnID,
-			sender.TurnID,
-		)
-	}
-
-	message := domain.Message{
-		ID:        nextRuntimeID("agent_message"),
-		SessionID: child.Info().SessionID,
-		Role:      domain.RoleUser,
-		Source: domain.MessageSource{
-			Kind:         domain.MessageSourceAgent,
-			ParentTurnID: sender.TurnID,
-			ChildTurnID:  childTurnID,
-		},
-		Parts:     []domain.ContentPart{domain.TextPart{Text: text}},
-		CreatedAt: time.Now(),
-	}
-	if err := child.enqueue(domain.InboxNextStep, message); err == nil {
+// lookupTurnHandle 按标识返回轮次句柄。
+func (m *Manager) lookupTurnHandle(turnID string) *TurnHandle {
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
 		return nil
 	}
-	if child.Status() != TurnCompleted {
-		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotRunning, childTurnID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.turnHandles[turnID]
+}
+
+// callerSessionID 返回工具调用方所在会话。
+func (m *Manager) callerSessionID(sender domain.ToolExecutionContext) string {
+	if sessionID := strings.TrimSpace(sender.SessionID); sessionID != "" {
+		return sessionID
 	}
-	return m.startFollowupWithMessages(child, []domain.Message{message})
+	handle := m.lookupTurnHandle(sender.TurnID)
+	if handle == nil {
+		return ""
+	}
+	return handle.Info().SessionID
+}
+
+// callerOwnsSession 报告 childSessionID 是否是调用方会话的直接子会话。
+func (m *Manager) callerOwnsSession(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	childSessionID string,
+) bool {
+	callerSessionID := m.callerSessionID(sender)
+	if callerSessionID == "" {
+		return false
+	}
+	if m.sessionRepo != nil {
+		session, err := m.sessionRepo.Get(ctx, childSessionID)
+		if err == nil && session.ParentSessionID != "" {
+			return session.ParentSessionID == callerSessionID
+		}
+	}
+
+	// 没有会话仓储时用轮次的父轮次身份兜底；同一父会话的后续轮次
+	// 仍然可以管理该子会话。
+	m.mu.RLock()
+	parentTurnID := ""
+	for _, handle := range m.turnHandles {
+		if handle.info.SessionID == childSessionID && handle.info.ParentTurnID != "" {
+			parentTurnID = handle.info.ParentTurnID
+			break
+		}
+	}
+	parent := m.turnHandles[parentTurnID]
+	m.mu.RUnlock()
+	return parent != nil && parent.info.SessionID == callerSessionID
+}
+
+// sessionClosed 报告会话是否已经被关闭。
+func (m *Manager) sessionClosed(ctx context.Context, sessionID string) bool {
+	if m.sessionRepo == nil {
+		return false
+	}
+	session, err := m.sessionRepo.Get(ctx, sessionID)
+	return err == nil && !session.ClosedAt.IsZero()
+}
+
+// cancelSessionTurns 取消会话中所有仍在运行的轮次。
+func (m *Manager) cancelSessionTurns(sessionID string) {
+	m.mu.RLock()
+	handles := make([]*TurnHandle, 0, 1)
+	for _, handle := range m.turnHandles {
+		if handle.info.SessionID == sessionID {
+			handles = append(handles, handle)
+		}
+	}
+	m.mu.RUnlock()
+	for _, handle := range handles {
+		if handle.Status() != TurnRunning {
+			continue
+		}
+		_ = handle.cancel()
+	}
 }
 
 // newSessionID 生成新的会话标识。

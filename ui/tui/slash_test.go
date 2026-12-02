@@ -27,6 +27,8 @@ type slashTestClient struct {
 	createdSessions []runtime.CreateSessionRequest
 	// startedTurns 记录实际提交给 Runtime 的首轮请求。
 	startedTurns []runtime.StartTurnRequest
+	// tree 是 SessionTree 直接返回的会话树；为空时从 sessions 推导。
+	tree []runtime.SessionEntry
 }
 
 // CreateSession 使用真实 Runtime 创建内存会话并记录请求。
@@ -66,6 +68,66 @@ func (c *slashTestClient) LoadSession(
 	string,
 ) (runtime.SessionSnapshot, error) {
 	return c.snapshot, nil
+}
+
+// SessionTree 返回配置的会话树，或按父子关系从 sessions 推导。
+func (c *slashTestClient) SessionTree(
+	_ context.Context,
+	sessionID string,
+) ([]runtime.SessionEntry, error) {
+	if c.tree != nil {
+		return append([]runtime.SessionEntry(nil), c.tree...), nil
+	}
+	byID := make(map[string]domain.Session, len(c.sessions))
+	for _, session := range c.sessions {
+		byID[session.ID] = session
+	}
+	rootID := sessionID
+	visited := map[string]struct{}{}
+	for {
+		if _, exists := visited[rootID]; exists {
+			break
+		}
+		visited[rootID] = struct{}{}
+		session, exists := byID[rootID]
+		if !exists || session.ParentSessionID == "" {
+			break
+		}
+		rootID = session.ParentSessionID
+	}
+	root, exists := byID[rootID]
+	if !exists {
+		root = domain.Session{
+			ID:        rootID,
+			Title:     rootID,
+			AgentType: domain.AgentTypeMain,
+		}
+	}
+	children := make(map[string][]domain.Session, len(c.sessions))
+	for _, session := range c.sessions {
+		if session.ParentSessionID == "" {
+			continue
+		}
+		children[session.ParentSessionID] = append(
+			children[session.ParentSessionID],
+			session,
+		)
+	}
+	entries := make([]runtime.SessionEntry, 0, len(c.sessions)+1)
+	walked := map[string]struct{}{}
+	var walk func(domain.Session)
+	walk = func(session domain.Session) {
+		if _, seen := walked[session.ID]; seen {
+			return
+		}
+		walked[session.ID] = struct{}{}
+		entries = append(entries, runtime.SessionEntry{Session: session})
+		for _, child := range children[session.ID] {
+			walk(child)
+		}
+	}
+	walk(root)
+	return entries, nil
 }
 
 // StartTurn 记录懒创建会话后的首轮请求。
@@ -759,21 +821,28 @@ func TestSlashUnavailableCommandShowsOwnNotice(t *testing.T) {
 	}
 }
 
-// TestSlashSubagentListsChildSessions 验证 /subagent 只列出挂载在当前会话下的
-// 子代理会话。
-func TestSlashSubagentListsChildSessions(t *testing.T) {
+// TestSlashSubagentListsMainAndChildSessions 验证 /subagent 列出根主会话和
+// 挂载在根会话下的全部子代理会话。
+func TestSlashSubagentListsMainAndChildSessions(t *testing.T) {
 	client := &slashTestClient{
 		sessions: []domain.Session{
-			{ID: "session-test", Title: "current", TurnCount: 3},
+			{
+				ID:        "session-test",
+				Title:     "current",
+				AgentType: domain.AgentTypeMain,
+				TurnCount: 3,
+			},
 			{
 				ID:              "child-a",
 				Title:           "sub_read login",
+				AgentType:       domain.AgentTypeSub,
 				TurnCount:       1,
 				ParentSessionID: "session-test",
 			},
 			{
 				ID:              "child-b",
 				Title:           "sub_other session",
+				AgentType:       domain.AgentTypeSub,
 				TurnCount:       1,
 				ParentSessionID: "other-session",
 			},
@@ -800,14 +869,116 @@ func TestSlashSubagentListsChildSessions(t *testing.T) {
 	if current.slashMode != slashMenuSubagents {
 		t.Fatalf("slash mode = %d, want subagents list", current.slashMode)
 	}
-	if len(current.sessionChoices) != 1 ||
-		current.sessionChoices[0].ID != "child-a" {
-		t.Fatalf("subagent choices = %#v, want only the current child", current.sessionChoices)
+	if len(current.sessionChoices) != 2 ||
+		current.sessionChoices[0].ID != "session-test" ||
+		current.sessionChoices[1].ID != "child-a" {
+		t.Fatalf(
+			"subagent choices = %#v, want main and its child",
+			current.sessionChoices,
+		)
 	}
 	menu := ansi.Strip(current.slashMenuView(current.width))
-	if !strings.Contains(menu, textSlashSubagentTitle) ||
-		!strings.Contains(menu, "sub_read login") {
-		t.Fatalf("subagent menu = %q, want child session", menu)
+	for _, want := range []string{
+		textSlashSubagentTitle,
+		"current",
+		"sub_read login",
+		textSlashSubagentMain,
+	} {
+		if !strings.Contains(menu, want) {
+			t.Fatalf("subagent menu = %q, want %q", menu, want)
+		}
+	}
+}
+
+// TestSlashSubagentMenuShowsRunningState 验证子代理行用实心圆点标记运行中的会话。
+func TestSlashSubagentMenuShowsRunningState(t *testing.T) {
+	current := testModel(t)
+	current.slashMode = slashMenuSubagents
+	current.sessionChoices = []domain.Session{
+		{
+			ID:        "session-test",
+			Title:     "main task",
+			AgentType: domain.AgentTypeMain,
+		},
+		{
+			ID:              "child-a",
+			Title:           "sub_working",
+			AgentType:       domain.AgentTypeSub,
+			ParentSessionID: "session-test",
+		},
+	}
+	current.sessionStatuses = map[string]runtime.TurnStatus{
+		"child-a": runtime.TurnRunning,
+	}
+
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "●") ||
+		!strings.Contains(menu, textSlashSubagentRunning) {
+		t.Fatalf("subagent menu = %q, want running dot and label", menu)
+	}
+	if !strings.Contains(menu, "○") {
+		t.Fatalf("subagent menu = %q, want idle dot for main", menu)
+	}
+
+	indent, _, contentWidth := composerLayout(current.width)
+	prefixWidth := min(indent+2, current.width-1)
+	menuWidth := max(1, min(contentWidth, current.width-prefixWidth))
+	for _, line := range strings.Split(current.slashMenuView(current.width), "\n") {
+		if !strings.Contains(ansi.Strip(line), "›") {
+			continue
+		}
+		if width := ansi.StringWidth(line); width != prefixWidth+menuWidth {
+			t.Fatalf(
+				"selected subagent row width = %d, want %d",
+				width,
+				prefixWidth+menuWidth,
+			)
+		}
+	}
+}
+
+// TestSlashSubagentFromChildShowsMain 验证从子代理会话打开列表仍能看到主会话。
+func TestSlashSubagentFromChildShowsMain(t *testing.T) {
+	client := &slashTestClient{
+		tree: []runtime.SessionEntry{
+			{Session: domain.Session{
+				ID:        "session-main",
+				Title:     "main task",
+				AgentType: domain.AgentTypeMain,
+			}},
+			{Session: domain.Session{
+				ID:              "child-a",
+				Title:           "sub_work",
+				AgentType:       domain.AgentTypeSub,
+				ParentSessionID: "session-main",
+			}},
+		},
+	}
+	current := testModel(t)
+	current.sessionID = "child-a"
+	current.agentType = domain.AgentTypeSub
+	current.client = client
+
+	current.composer.SetValue("/subagent")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("/subagent returned nil load command")
+	}
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if len(current.sessionChoices) != 2 ||
+		current.sessionChoices[0].ID != "session-main" {
+		t.Fatalf(
+			"subagent choices = %#v, want main first",
+			current.sessionChoices,
+		)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	if !strings.Contains(menu, "main task") {
+		t.Fatalf("subagent menu = %q, want main session", menu)
 	}
 }
 
@@ -818,6 +989,7 @@ func TestSlashResumeFiltersSubagentSessions(t *testing.T) {
 			{
 				ID:              "child-a",
 				Title:           "sub_read login",
+				AgentType:       domain.AgentTypeSub,
 				TurnCount:       1,
 				ParentSessionID: "session-test",
 			},
@@ -851,6 +1023,7 @@ func TestSlashSubagentResumesChildSession(t *testing.T) {
 			{
 				ID:              "child-a",
 				Title:           "sub_read login",
+				AgentType:       domain.AgentTypeSub,
 				TurnCount:       1,
 				ParentSessionID: "session-test",
 			},
@@ -885,8 +1058,15 @@ func TestSlashSubagentResumesChildSession(t *testing.T) {
 	}
 	updated, _ = current.Update(command())
 	current = updated.(*model)
-	if len(current.sessionChoices) != 1 {
-		t.Fatalf("subagent choices = %#v, want one child session", current.sessionChoices)
+	if len(current.sessionChoices) != 2 {
+		t.Fatalf(
+			"subagent choices = %#v, want main and child",
+			current.sessionChoices,
+		)
+	}
+	// 根主会话排在第一行，向下移动到子会话后再进入。
+	if !current.moveSlashSelection(1) {
+		t.Fatal("moveSlashSelection() = false, want movable subagent list")
 	}
 
 	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})

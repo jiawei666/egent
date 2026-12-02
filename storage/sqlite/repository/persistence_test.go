@@ -449,3 +449,118 @@ func TestSessionStorePersistsAgentAndToolRefs(t *testing.T) {
 		t.Fatalf("empty tool refs = %#v, want none", storedEmpty.ToolRefs)
 	}
 }
+
+// TestSessionStorePersistsClosedAt 验证子代理关闭时间可以写入、读取并保留
+// 第一次关闭结果。
+func TestSessionStorePersistsClosedAt(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	session := domain.Session{
+		ID:        "session-close",
+		Title:     "sub_task",
+		AgentType: domain.AgentTypeSub,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := store.Create(ctx, &session); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := store.Close(ctx, session.ID, now); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	// 重复关闭保持第一次时间。
+	if err := store.Close(ctx, session.ID, now.Add(time.Hour)); err != nil {
+		t.Fatalf("Close(second) error = %v", err)
+	}
+
+	got, err := store.Get(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if !got.ClosedAt.Equal(now) {
+		t.Fatalf("closed at = %s, want %s", got.ClosedAt, now)
+	}
+
+	sessions, err := store.List(ctx, 10)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	for _, listed := range sessions {
+		if listed.ID == session.ID && !listed.ClosedAt.Equal(now) {
+			t.Fatalf("listed closed at = %s, want %s", listed.ClosedAt, now)
+		}
+	}
+}
+
+// TestSessionStoreCloseMissingSession 验证关闭不存在的会话返回未找到错误。
+func TestSessionStoreCloseMissingSession(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+
+	err := store.Close(context.Background(), "missing", time.Now())
+	if err == nil {
+		t.Fatal("Close(missing) error = nil, want not found")
+	}
+}
+
+// TestSessionStoreListChildren 验证按父会话直接读取未关闭子会话。
+func TestSessionStoreListChildren(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	sessions := []domain.Session{
+		{ID: "main", Title: "main", AgentType: domain.AgentTypeMain, CreatedAt: now, UpdatedAt: now},
+		{
+			ID:              "child-b",
+			Title:           "sub_b",
+			ParentSessionID: "main",
+			AgentType:       domain.AgentTypeSub,
+			CreatedAt:       now.Add(2 * time.Second),
+			UpdatedAt:       now.Add(2 * time.Second),
+		},
+		{
+			ID:              "child-a",
+			Title:           "sub_a",
+			ParentSessionID: "main",
+			AgentType:       domain.AgentTypeSub,
+			CreatedAt:       now.Add(time.Second),
+			UpdatedAt:       now.Add(time.Second),
+		},
+		{
+			ID:              "child-closed",
+			Title:           "sub_closed",
+			ParentSessionID: "main",
+			AgentType:       domain.AgentTypeSub,
+			ClosedAt:        now,
+			CreatedAt:       now.Add(3 * time.Second),
+			UpdatedAt:       now.Add(3 * time.Second),
+		},
+		{
+			ID:        "other",
+			Title:     "other",
+			AgentType: domain.AgentTypeMain,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+	for index := range sessions {
+		if err := store.Create(ctx, &sessions[index]); err != nil {
+			t.Fatalf("Create(%s) error = %v", sessions[index].ID, err)
+		}
+	}
+
+	children, err := store.ListChildren(ctx, "main")
+	if err != nil {
+		t.Fatalf("ListChildren() error = %v", err)
+	}
+	if len(children) != 2 ||
+		children[0].ID != "child-a" ||
+		children[1].ID != "child-b" {
+		t.Fatalf("children = %#v, want child-a then child-b", children)
+	}
+}

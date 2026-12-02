@@ -13,6 +13,10 @@ var (
 	ErrRuntimeTurnNotRunning = errors.New("runtime: turn is not running")
 	// ErrRuntimeSubagentUnauthorized 表示调用方无权操作指定子 Agent。
 	ErrRuntimeSubagentUnauthorized = errors.New("runtime: subagent is not owned by the caller")
+	// ErrRuntimeSubagentClosed 表示子 Agent 会话已经关闭，不能再收发消息。
+	ErrRuntimeSubagentClosed = errors.New("runtime: subagent is closed")
+	// ErrRuntimeSubagentDepth 表示子 Agent 试图继续创建子 Agent。
+	ErrRuntimeSubagentDepth = errors.New("runtime: subagents cannot create subagents")
 	// ErrRuntimeSubscriberLagged 表示事件订阅者积压并超过缓冲上限。
 	ErrRuntimeSubscriberLagged = errors.New("runtime: event subscriber lagged")
 	// ErrRuntimeNotImplemented 表示 Runtime 功能尚未实现。

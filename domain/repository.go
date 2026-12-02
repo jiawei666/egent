@@ -1,6 +1,9 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // SessionRepository 持久化会话生命周期事实。
 type SessionRepository interface {
@@ -10,6 +13,10 @@ type SessionRepository interface {
 	Get(ctx context.Context, sessionID string) (*Session, error)
 	// List 按最近更新时间倒序返回会话；limit 小于等于零时返回全部。
 	List(ctx context.Context, limit int) ([]Session, error)
+	// ListChildren 按创建时间升序返回指定父会话下尚未关闭的子会话。
+	ListChildren(ctx context.Context, parentSessionID string) ([]Session, error)
+	// Close 把会话标记为关闭；已经关闭的会话保留历史但不再参与子代理列表。
+	Close(ctx context.Context, sessionID string, closedAt time.Time) error
 	// NextTurnSequence 为会话分配下一个单调递增的轮次序号。
 	NextTurnSequence(ctx context.Context, sessionID string) (uint64, error)
 }

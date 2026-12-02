@@ -20,6 +20,8 @@ type toolViewArguments struct {
 	Pattern string `json:"pattern"`
 	// Glob 是搜索文件过滤模式。
 	Glob string `json:"glob"`
+	// Target 是发送消息的目标 Agent。
+	Target string `json:"target"`
 	// ChildTurnID 是发消息目标子轮次。
 	ChildTurnID string `json:"child_turn_id"`
 	// Name 是技能等按名称操作的请求参数。

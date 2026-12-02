@@ -27,6 +27,8 @@ type Client interface {
 	ListSessions(ctx context.Context, limit int) ([]domain.Session, error)
 	// LoadSession 返回历史会话及其原始消息。
 	LoadSession(ctx context.Context, sessionID string) (runtime.SessionSnapshot, error)
+	// SessionTree 返回当前会话所在根会话及全部子代理会话，并带上轮次状态。
+	SessionTree(ctx context.Context, sessionID string) ([]runtime.SessionEntry, error)
 	// StartTurn 启动一个 Agent 轮次。
 	StartTurn(
 		ctx context.Context,

@@ -423,14 +423,26 @@ func (a *application) newManager(ctx context.Context) (*runtime.Manager, error) 
 		ToolName:  "subagent",
 		AgentType: domain.AgentTypeSub,
 		Description: "Delegate an independent, self-contained task to a child agent " +
-			"running in its own session. Returns a child turn id immediately; " +
-			"the child result is delivered later as a new user-role message.",
+			"running in its own session. Returns a child turn id immediately; the " +
+			"child reports progress and final results with the shared send_message tool.",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create subagent tool: %w", err)
 	}
 	if err := mainToolRegistry.Register(subagentTool); err != nil {
 		return nil, fmt.Errorf("register subagent tool: %w", err)
+	}
+	// 父子 Agent 共用同一个 send_message 工具：target 填 parent/main 时发给
+	// 父 Agent，填子轮次标识时发给对应子代理。
+	sendMessageTool := runtime.NewSendMessageTool(manager)
+	if err := mainToolRegistry.Register(sendMessageTool); err != nil {
+		return nil, fmt.Errorf("register send_message tool: %w", err)
+	}
+	if err := subagentToolRegistry.Register(sendMessageTool); err != nil {
+		return nil, fmt.Errorf("register subagent send_message tool: %w", err)
+	}
+	if err := mainToolRegistry.Register(runtime.NewCloseSubagentTool(manager)); err != nil {
+		return nil, fmt.Errorf("register close_subagent tool: %w", err)
 	}
 
 	// 后台加载必须放在所有同步注册之后：ToolRegistry 没有锁，协程只能在

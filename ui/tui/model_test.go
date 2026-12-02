@@ -1643,3 +1643,47 @@ func TestRunningStatusShowsSpinner(t *testing.T) {
 		t.Fatalf("composer frame = %q, want status outside the border", frame)
 	}
 }
+
+// TestInjectedSubagentMessageAppearsInTranscript 验证子代理在运行中发回的消息
+// 会显示在父会话 transcript 中，而不是被当成普通用户输入忽略。
+func TestInjectedSubagentMessageAppearsInTranscript(t *testing.T) {
+	current := testModel(t)
+	message := domain.Message{
+		ID:   "subagent-message",
+		Role: domain.RoleUser,
+		Source: domain.MessageSource{
+			Kind:        domain.MessageSourceSubagent,
+			ChildTurnID: "child-turn",
+		},
+		Parts: []domain.ContentPart{
+			domain.TextPart{Text: "子代理进度：已完成第一项"},
+		},
+	}
+	current.pendingSteers = []pendingSteer{{
+		display: "用户插话",
+		text:    "用户插话",
+		turnID:  "turn-1",
+	}}
+	current.handleSessionEvent(sessionEvent(
+		"turn-1",
+		1,
+		domain.TurnEvent{
+			Type:    domain.EventInputInjected,
+			Message: &message,
+		},
+	))
+
+	if len(current.pendingSteers) != 1 {
+		t.Fatalf(
+			"pending steers = %d, want the user steer untouched",
+			len(current.pendingSteers),
+		)
+	}
+	transcript := plainTranscript(current)
+	if !strings.Contains(transcript, "子代理进度：已完成第一项") {
+		t.Fatalf("transcript = %q, want injected subagent message", transcript)
+	}
+	if !strings.Contains(transcript, "subagent") {
+		t.Fatalf("transcript = %q, want subagent marker", transcript)
+	}
+}

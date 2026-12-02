@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jiawei666/egent/domain"
@@ -44,6 +45,8 @@ type sessionRecord struct {
 	InitialInstruction string `gorm:"column:initial_instruction;not null;default:''"`
 	// TurnCount 是已经分配的轮次数。
 	TurnCount uint64 `gorm:"column:turn_count;not null;default:0"`
+	// ClosedAt 是会话被关闭的时间；空值表示会话仍然可用。
+	ClosedAt *time.Time `gorm:"column:closed_at"`
 	// CreatedAt 是会话创建时间。
 	CreatedAt time.Time `gorm:"column:created_at;not null"`
 	// UpdatedAt 是会话最后更新时间。
@@ -73,6 +76,7 @@ func (s *SessionStore) Create(ctx context.Context, session *domain.Session) erro
 		ToolRefsJSON:       toolRefs,
 		InitialInstruction: session.InitialInstruction,
 		TurnCount:          session.TurnCount,
+		ClosedAt:           optionalTime(session.ClosedAt, s.location),
 		CreatedAt:          inLocation(session.CreatedAt, s.location),
 		UpdatedAt:          inLocation(session.UpdatedAt, s.location),
 	}
@@ -94,21 +98,11 @@ func (s *SessionStore) Get(ctx context.Context, sessionID string) (*domain.Sessi
 		return nil, fmt.Errorf("get session: %w", err)
 	}
 
-	toolRefs, err := unmarshalToolRefs(row.ToolRefsJSON)
+	session, err := s.domainSession(row)
 	if err != nil {
 		return nil, err
 	}
-	return &domain.Session{
-		ID:                 row.ID,
-		Title:              row.Title,
-		ParentSessionID:    row.ParentSessionID,
-		AgentType:          domain.AgentType(row.AgentType),
-		ToolRefs:           toolRefs,
-		InitialInstruction: row.InitialInstruction,
-		TurnCount:          row.TurnCount,
-		CreatedAt:          inLocation(row.CreatedAt, s.location),
-		UpdatedAt:          inLocation(row.UpdatedAt, s.location),
-	}, nil
+	return &session, nil
 }
 
 // List 按最近更新时间倒序返回会话。
@@ -128,23 +122,95 @@ func (s *SessionStore) List(
 	}
 	sessions := make([]domain.Session, 0, len(rows))
 	for _, row := range rows {
-		toolRefs, err := unmarshalToolRefs(row.ToolRefsJSON)
+		session, err := s.domainSession(row)
 		if err != nil {
 			return nil, err
 		}
-		sessions = append(sessions, domain.Session{
-			ID:                 row.ID,
-			Title:              row.Title,
-			ParentSessionID:    row.ParentSessionID,
-			AgentType:          domain.AgentType(row.AgentType),
-			ToolRefs:           toolRefs,
-			InitialInstruction: row.InitialInstruction,
-			TurnCount:          row.TurnCount,
-			CreatedAt:          inLocation(row.CreatedAt, s.location),
-			UpdatedAt:          inLocation(row.UpdatedAt, s.location),
-		})
+		sessions = append(sessions, session)
 	}
 	return sessions, nil
+}
+
+// ListChildren 按创建时间升序返回指定父会话下尚未关闭的子会话。
+func (s *SessionStore) ListChildren(
+	ctx context.Context,
+	parentSessionID string,
+) ([]domain.Session, error) {
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return nil, fmt.Errorf("list child sessions: parent session id is required")
+	}
+	var rows []sessionRecord
+	if err := s.db.WithContext(ctx).
+		Where("parent_session_id = ? AND closed_at IS NULL", parentSessionID).
+		Order("created_at ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list child sessions: %w", err)
+	}
+	sessions := make([]domain.Session, 0, len(rows))
+	for _, row := range rows {
+		session, err := s.domainSession(row)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, nil
+}
+
+// domainSession 把会话行转换为领域模型。
+func (s *SessionStore) domainSession(row sessionRecord) (domain.Session, error) {
+	toolRefs, err := unmarshalToolRefs(row.ToolRefsJSON)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	return domain.Session{
+		ID:                 row.ID,
+		Title:              row.Title,
+		ParentSessionID:    row.ParentSessionID,
+		AgentType:          domain.AgentType(row.AgentType),
+		ToolRefs:           toolRefs,
+		InitialInstruction: row.InitialInstruction,
+		TurnCount:          row.TurnCount,
+		ClosedAt:           storedTime(row.ClosedAt, s.location),
+		CreatedAt:          inLocation(row.CreatedAt, s.location),
+		UpdatedAt:          inLocation(row.UpdatedAt, s.location),
+	}, nil
+}
+
+// Close 标记会话已关闭；已经关闭时保持第一次关闭时间。
+func (s *SessionStore) Close(
+	ctx context.Context,
+	sessionID string,
+	closedAt time.Time,
+) error {
+	if sessionID == "" {
+		return fmt.Errorf("close session: id is required")
+	}
+	result := s.db.WithContext(ctx).
+		Model(&sessionRecord{}).
+		Where("id = ? AND closed_at IS NULL", sessionID).
+		Updates(map[string]any{
+			"closed_at":  inLocation(closedAt, s.location),
+			"updated_at": inLocation(time.Now(), s.location),
+		})
+	if result.Error != nil {
+		return fmt.Errorf("close session: %w", result.Error)
+	}
+	if result.RowsAffected > 0 {
+		return nil
+	}
+	var count int64
+	if err := s.db.WithContext(ctx).
+		Model(&sessionRecord{}).
+		Where("id = ?", sessionID).
+		Count(&count).Error; err != nil {
+		return fmt.Errorf("check session: %w", err)
+	}
+	if count == 0 {
+		return fmt.Errorf("%w: %s", apperrors.ErrStorageNotFound, sessionID)
+	}
+	return nil
 }
 
 // NextTurnSequence 原子地递增并返回会话的轮次序号。
@@ -184,6 +250,23 @@ func (s *SessionStore) NextTurnSequence(
 		return 0, err
 	}
 	return sequence, nil
+}
+
+// optionalTime 把可选时间转换为数据库值；零值写为 NULL。
+func optionalTime(value time.Time, location *time.Location) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	converted := inLocation(value, location)
+	return &converted
+}
+
+// storedTime 把数据库中的可选时间转换为领域值。
+func storedTime(value *time.Time, location *time.Location) time.Time {
+	if value == nil {
+		return time.Time{}
+	}
+	return inLocation(*value, location)
 }
 
 // marshalToolRefs 把工具引用序列化为数据库中的 JSON 文本。

@@ -28,6 +28,8 @@ type Session struct {
 	InitialInstruction string
 	// TurnCount 是已经分配的轮次数量，用于生成单调递增的轮次序号。
 	TurnCount uint64
+	// ClosedAt 是子 Agent 会话被关闭的时间；零值表示会话仍然可用。
+	ClosedAt time.Time
 	// CreatedAt 是会话创建时间。
 	CreatedAt time.Time
 	// UpdatedAt 是会话最后更新时间。

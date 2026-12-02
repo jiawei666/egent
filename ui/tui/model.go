@@ -149,6 +149,8 @@ type model struct {
 	sessionChoices []domain.Session
 	// sessionSelection 是恢复会话选择器的选中项。
 	sessionSelection int
+	// sessionStatuses 是子代理选择器最近一次加载的会话轮次状态。
+	sessionStatuses map[string]runtime.TurnStatus
 	// skills 是本次启动的技能目录，用于展开 $ 点名的技能正文。
 	skills *skills.Catalog
 	// skillChoices 是 $ 技能选择器中的技能清单。
@@ -227,6 +229,7 @@ func newModel(
 		spinner:            spinner.New(spinner.WithSpinner(spinner.Dot)),
 		theme:              uiTheme,
 		blockIndex:         make(map[string]*block),
+		sessionStatuses:    make(map[string]runtime.TurnStatus),
 		eventGeneration:    1,
 		imageGeneration:    1,
 		slashCommands:      defaultSlashCommands(),
@@ -322,7 +325,16 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionsLoadedMessage:
 		m.handleSessionsLoaded(message)
 		m.relayout()
+		if message.tree && m.subagentMenuVisible() {
+			return m, subagentRefreshTick()
+		}
 		return m, nil
+
+	case subagentRefreshMessage:
+		if !m.subagentMenuVisible() {
+			return m, nil
+		}
+		return m, m.loadSubagentTreeCommand()
 
 	case sessionReadyMessage:
 		command := m.handleSessionReady(message)
@@ -748,6 +760,14 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 		m.commitPendingSteersExcept(turnID)
 
 	case domain.EventInputInjected:
+		// 只有用户插话才认领待插入块；子 Agent 消息不能把仍在排队的
+		// 用户输入误标成已送达。
+		if event.Message != nil &&
+			event.Message.Source.Kind != "" &&
+			event.Message.Source.Kind != domain.MessageSourceUser {
+			m.addInjectedMessage(*event.Message)
+			return nil
+		}
 		m.commitPendingSteer(turnID)
 
 	case domain.EventStepStarted:

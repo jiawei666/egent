@@ -71,10 +71,33 @@ func (m *model) restoreUserMessage(message domain.Message) {
 		return
 	}
 	meta := ""
-	if message.Source.Kind == domain.MessageSourceSubagent {
+	switch message.Source.Kind {
+	case domain.MessageSourceSubagent:
 		meta = "subagent"
+	case domain.MessageSourceAgent:
+		meta = "agent"
 	}
 	m.addUserBlock(display, meta)
+}
+
+// addInjectedMessage 把子 Agent 或 Agent 注入的消息显示为提示块。
+//
+// 直接用户输入已经在提交时显示，这里只处理运行中才送达的非用户来源消息。
+func (m *model) addInjectedMessage(message domain.Message) {
+	switch message.Source.Kind {
+	case domain.MessageSourceSubagent, domain.MessageSourceAgent:
+	default:
+		return
+	}
+	display := userInputDisplay(
+		messageText(message),
+		imagePartCount(message.Parts),
+		documentPartCount(message.Parts),
+	)
+	if strings.TrimSpace(display) == "" {
+		return
+	}
+	m.addUserBlock(display, string(message.Source.Kind))
 }
 
 // restoreAssistantMessage 恢复助手正文、工具调用和计划更新调用。

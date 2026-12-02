@@ -138,9 +138,20 @@
 - Agent 发布模型增量前合并连续同类型 delta：首条立即发送，后续按约 40ms
   或 256 字节的阈值发送，并在步骤或轮次终态前强制 flush。TUI 按批消费会话
   事件，每个批次只重绘一次，避免慢渲染让订阅者积压。
-- 子 Agent 通过 Runtime 创建独立会话和轮次，以 `ParentTurnID` 关联，结果由
-  Runtime 回传。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
+- 当前架构只有 `main` 和 `sub` 两层 Agent。`subagent` 工具只注册给主 Agent，
+  子 Agent 不能再创建子 Agent；Runtime 的 `StartSubagent` 会拒绝在子轮次里
+  继续启动子轮次，不要为子 Agent 增加委托入口或嵌套能力。`SessionTree` 只
+  向上取一层父会话，不支持多层嵌套。
+- 子 Agent 通过 Runtime 创建独立会话和轮次，以 `ParentTurnID` 关联。Runtime
+  不再自动回传子轮次终态；父子 Agent 共用 `send_message`：`target` 为
+  `parent`/`main` 时发给父 Agent，其余值按子轮次标识投递。Runtime 不校验
+  调用方与目标的父子归属，只校验目标轮次存在且目标会话未关闭。子 Agent
+  必须在结束前用 `send_message` 发送最终报告。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
   状态，等待后代使用 `WaitChildren`。
+- `close_subagent` 只由主 Agent 使用，用于取消并关闭子会话。关闭只写入会话的
+  `closed_at` 并取消运行中的轮次，不删除只追加的消息历史。
+- `/subagent` 展示根主会话和全部未关闭子代理会话，从子会话打开也能切回主会话；
+  列表按秒刷新轮次状态，运行中显示实心圆点。
 
 ## 上下文、模型和工具
 
@@ -265,7 +276,7 @@
 | 修改链路追踪 | `observability/`、`config/` 的 `Observability`、`.env.example`、`cmd/trace-smoke/`、`docs/observability.md`；验证 span 层级、内容开关、OTLP 认证头和关闭刷新。 |
 | 更新内置模型窗口 | `config/model_catalog.go`、`config/model_catalog_generated.go`、`config/llm_test.go`；生成数据时从 models.dev 快照运行 `go run config/internal/cataloggen/main.go`，并复核主流模型校准覆盖。 |
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
-| 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/interject.go`、`runtime/subagent_test.go`。 |
+| 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/slash.go`。 |
 | 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`main.go`、`ui/tui/slash.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |

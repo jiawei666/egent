@@ -67,8 +67,19 @@ func TestToolActivityTitleUsesEGENTLanguage(t *testing.T) {
 		},
 		{
 			name:      "send_message",
-			arguments: toolViewArguments{ChildTurnID: "child-1"},
+			arguments: toolViewArguments{Target: "child-1"},
 			title:     "通知子代理",
+			detail:    "child-1",
+		},
+		{
+			name:      "send_message",
+			arguments: toolViewArguments{Target: "parent"},
+			title:     "通知主代理",
+		},
+		{
+			name:      "close_subagent",
+			arguments: toolViewArguments{ChildTurnID: "child-1"},
+			title:     "关闭子代理",
 			detail:    "child-1",
 		},
 		{

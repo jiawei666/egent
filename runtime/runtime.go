@@ -31,6 +31,8 @@ type AgentRegistration struct {
 type Manager struct {
 	// mu 保护 Runtime 的内存索引和缓存。
 	mu sync.RWMutex
+	// sendMu 串行化跨 Agent 消息的“检查运行状态并启动后续轮次”。
+	sendMu sync.Mutex
 	// agents 按类型保存已注册的 Agent。
 	agents map[domain.AgentType]AgentRegistration
 	// turnHandles 按轮次标识保存活跃或近期轮次的句柄。
