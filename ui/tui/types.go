@@ -17,6 +17,11 @@ const (
 	maxComposerLines = 10
 	// maxInputHistory 是输入框保留的历史输入条数。
 	maxInputHistory = 100
+	// maxTranscriptBlocks 是 TUI 在内存和界面上保留的最大 transcript 块数。
+	//
+	// 只限制展示窗口：Runtime 与 SQLite 保留完整历史。超出后丢弃最旧的块，
+	// 避免每帧重建整段 transcript 的成本随对话线性增长（实测 400 块约 16 ms/帧）。
+	maxTranscriptBlocks = 400
 )
 
 // blockKind 标识 transcript 中一个块的类型。
@@ -137,6 +142,15 @@ type sessionResumedMessage struct {
 	// err 是恢复失败原因。
 	err error
 }
+
+// mcpLoadedMessage 是后台 MCP 加载的结束通知。
+type mcpLoadedMessage struct {
+	// result 是加载结果。
+	result MCPLoadResult
+}
+
+// mcpStatusExpiredMessage 表示 MCP 启动状态的展示时间已到。
+type mcpStatusExpiredMessage struct{}
 
 // turnStartedMessage 是异步启动轮次的结果。
 type turnStartedMessage struct {

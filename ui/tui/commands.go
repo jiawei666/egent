@@ -57,6 +57,20 @@ func waitForSessionEvents(
 	}
 }
 
+// waitForMCPLoad 等待后台 MCP 加载结果。
+func waitForMCPLoad(ready <-chan MCPLoadResult) tea.Cmd {
+	if ready == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		result, ok := <-ready
+		if !ok {
+			return mcpLoadedMessage{}
+		}
+		return mcpLoadedMessage{result: result}
+	}
+}
+
 // startTurnCommand 异步启动一个新的 Agent 轮次。
 func (m *model) startTurnCommand(
 	text string,

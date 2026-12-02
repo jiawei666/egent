@@ -75,42 +75,109 @@ func assertWelcomeWidth(t *testing.T, value string, width int) {
 	}
 }
 
-// TestWelcomeShowsMCPStatus 验证欢迎页展示 MCP 加载结果。
-func TestWelcomeShowsMCPStatus(t *testing.T) {
+// TestMCPStatusShowsLoading 验证加载期间输入框上方显示加载提示。
+func TestMCPStatusShowsLoading(t *testing.T) {
+	current := testModel(t)
+	current.mcpLoading = true
+
+	status := ansi.Strip(current.mcpStatusView(current.width))
+	if !strings.Contains(status, textMCPStatusLoading) {
+		t.Fatalf("status = %q, want the loading hint", status)
+	}
+	if strings.Contains(status, textMCPStatusFailure) {
+		t.Fatalf("status = %q, want no failure lines while loading", status)
+	}
+}
+
+// TestMCPStatusShowsResult 验证加载完成后展示就绪数量和失败清单。
+func TestMCPStatusShowsResult(t *testing.T) {
 	current := testModel(t)
 	current.mcpReadyServers = 2
 	current.mcpTools = 20
 	current.mcpFailures = []string{"github（connect server: connection refused）"}
 
-	view := ansi.Strip(current.welcomeView(current.width))
+	status := ansi.Strip(current.mcpStatusView(current.width))
 	for _, want := range []string{
 		"MCP 2 个服务器 · 20 个工具",
 		"MCP 未连接：github（connect server: connection refused）",
 	} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("welcome view = %q, want %q", view, want)
+		if !strings.Contains(status, want) {
+			t.Fatalf("status = %q, want %q", status, want)
 		}
 	}
 }
 
-// TestWelcomeShowsOnlyFailures 验证全部服务器失败时仍然有可见提示。
-func TestWelcomeShowsOnlyFailures(t *testing.T) {
+// TestMCPStatusShowsOnlyFailures 验证全部失败时仍然有可见提示。
+func TestMCPStatusShowsOnlyFailures(t *testing.T) {
 	current := testModel(t)
 	current.mcpFailures = []string{"worker（not found）"}
 
-	view := ansi.Strip(current.welcomeView(current.width))
-	if strings.Contains(view, "MCP 0 个服务器") {
-		t.Fatalf("welcome view = %q, want no ready line", view)
+	status := ansi.Strip(current.mcpStatusView(current.width))
+	if strings.Contains(status, "MCP 0 个服务器") {
+		t.Fatalf("status = %q, want no ready line", status)
 	}
-	if !strings.Contains(view, "MCP 未连接：worker（not found）") {
-		t.Fatalf("welcome view = %q, want failure line", view)
+	if !strings.Contains(status, "MCP 未连接：worker（not found）") {
+		t.Fatalf("status = %q, want failure line", status)
 	}
 }
 
-// TestWelcomeHidesMCPStatusWhenEmpty 验证没有 MCP 配置时欢迎页不出现 MCP 行。
-func TestWelcomeHidesMCPStatusWhenEmpty(t *testing.T) {
+// TestMCPStatusHiddenWhenEmpty 验证没有 MCP 配置时不占位。
+func TestMCPStatusHiddenWhenEmpty(t *testing.T) {
 	current := testModel(t)
-	if view := ansi.Strip(current.welcomeView(current.width)); strings.Contains(view, "MCP") {
-		t.Fatalf("welcome view = %q, want no MCP line", view)
+	if status := current.mcpStatusView(current.width); status != "" {
+		t.Fatalf("status = %q, want empty", status)
+	}
+}
+
+// TestMCPStatusHiddenAfterTimeout 验证启动状态到时间后自动消失。
+func TestMCPStatusHiddenAfterTimeout(t *testing.T) {
+	current := testModel(t)
+	current.mcpReadyServers = 1
+	current.mcpTools = 25
+
+	if status := current.mcpStatusView(current.width); status == "" {
+		t.Fatalf("status must be visible before the timer fires")
+	}
+
+	updated, _ := current.Update(mcpStatusExpiredMessage{})
+	current = updated.(*model)
+	if status := current.mcpStatusView(current.width); status != "" {
+		t.Fatalf("status = %q, want hidden after expiry", status)
+	}
+}
+
+// TestMCPLoadedSchedulesExpiry 验证加载结果送达后会安排自动隐藏。
+func TestMCPLoadedSchedulesExpiry(t *testing.T) {
+	current := testModel(t)
+	current.mcpLoading = true
+
+	updated, command := current.Update(mcpLoadedMessage{result: MCPLoadResult{
+		ReadyServers: 1,
+		Tools:        25,
+	}})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatalf("expected a timer command after the MCP result")
+	}
+	if current.mcpStatusView(current.width) == "" {
+		t.Fatalf("status must stay visible until the timer fires")
+	}
+}
+
+// TestMCPStatusHiddenAfterFirstMessage 验证发出首条消息后立即隐藏启动状态。
+func TestMCPStatusHiddenAfterFirstMessage(t *testing.T) {
+	current := testModel(t)
+	current.mcpReadyServers = 1
+	current.mcpTools = 25
+	current.composer.SetValue("开始干活")
+	current.composer.CursorEnd()
+
+	if status := current.mcpStatusView(current.width); status == "" {
+		t.Fatalf("status must be visible before the first message")
+	}
+
+	current.submit()
+	if status := current.mcpStatusView(current.width); status != "" {
+		t.Fatalf("status = %q, want hidden after the first message", status)
 	}
 }

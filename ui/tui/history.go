@@ -37,6 +37,8 @@ func (m *model) restoreHistory(messages []domain.Message) {
 			current.running = false
 		}
 	}
+	// 恢复的历史可能远超展示上限，先裁到窗口大小再渲染首帧。
+	m.trimBlocks()
 }
 
 // restoreUserMessage 把历史用户消息或压缩摘要恢复为对应显示块。

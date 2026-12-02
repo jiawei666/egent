@@ -58,12 +58,24 @@ type Options struct {
 	LogPath string
 	// Skills 是输入框以 $ 引用时可选择的技能清单。
 	Skills []skills.Skill
-	// MCPReadyServers 是启动时成功连接的 MCP 服务器数量。
-	MCPReadyServers int
-	// MCPTools 是 MCP 服务器提供的工具数量。
-	MCPTools int
-	// MCPFailures 是未连接成功的 MCP 服务器说明。
-	MCPFailures []string
+	// MCPLoading 表示 MCP 服务器仍在后台连接，加载完成前不允许启动轮次。
+	MCPLoading bool
+	// MCPReady 在后台 MCP 加载结束时投递一次结果。
+	//
+	// 为空表示没有需要等待的 MCP 加载。
+	MCPReady <-chan MCPLoadResult
+}
+
+// MCPLoadResult 描述后台 MCP 加载的最终结果。
+type MCPLoadResult struct {
+	// ReadyServers 是成功连接的服务器数量。
+	ReadyServers int
+	// Tools 是暴露给模型的工具数量。
+	Tools int
+	// Failures 是未连接成功的服务器说明，已格式化为可展示文本。
+	Failures []string
+	// Err 是整体加载失败的原因，单个服务器失败不放在这里。
+	Err error
 }
 
 // Run 启动 Bubble Tea 程序；会话在首条消息发送时才创建。

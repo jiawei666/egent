@@ -1008,3 +1008,123 @@ func TestDollarPrefixEscapeClearsInput(t *testing.T) {
 		t.Fatalf("composer = %q, want empty", got)
 	}
 }
+
+// TestSubmitBlockedWhileMCPLoading 验证 MCP 加载完成前不能启动轮次。
+func TestSubmitBlockedWhileMCPLoading(t *testing.T) {
+	current := testModel(t)
+	current.mcpLoading = true
+
+	current.composer.SetValue("先跑一轮")
+	current.composer.CursorEnd()
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+
+	if command != nil {
+		t.Fatalf("submit returned a command while MCP is loading")
+	}
+	if current.running || current.starting {
+		t.Fatalf("running = %t starting = %t, want both false", current.running, current.starting)
+	}
+	if current.findBlock("notice:mcp-loading") == nil {
+		t.Fatalf("expected an MCP loading notice")
+	}
+	if got := current.composer.Value(); got != "先跑一轮" {
+		t.Fatalf("composer = %q, want the draft preserved", got)
+	}
+}
+
+// TestMCPLoadedUnblocksSubmit 验证加载结果送达后可以正常启动轮次。
+func TestMCPLoadedUnblocksSubmit(t *testing.T) {
+	client := &slashTestClient{manager: newTUITestManager(t)}
+	current := testModel(t)
+	current.client = client
+	current.mcpLoading = true
+	current.composer.SetValue("先跑一轮")
+	current.composer.CursorEnd()
+
+	// 加载中先被拦一次。
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command != nil {
+		t.Fatalf("submit returned a command while MCP is loading")
+	}
+
+	// 投递加载结果后解除限制。
+	updated, _ = current.Update(mcpLoadedMessage{result: MCPLoadResult{
+		ReadyServers: 1,
+		Tools:        25,
+	}})
+	current = updated.(*model)
+	if current.mcpLoading {
+		t.Fatalf("mcp loading flag was not cleared")
+	}
+	// 可以正常提交，且 MCP 就绪信息落到了欢迎页数据里。
+	current.composer.SetValue("再试一次")
+	current.composer.CursorEnd()
+	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatalf("submit returned no command after MCP was ready")
+	}
+	if !current.running {
+		t.Fatalf("running = false, want a started turn")
+	}
+	if current.mcpReadyServers != 1 || current.mcpTools != 25 {
+		t.Fatalf(
+			"mcp status = %d servers / %d tools, want 1 / 25",
+			current.mcpReadyServers,
+			current.mcpTools,
+		)
+	}
+}
+
+// TestDollarPrefixAllowsTypingToFilter 验证技能菜单打开时仍可继续打字过滤。
+func TestDollarPrefixAllowsTypingToFilter(t *testing.T) {
+	current := testModel(t)
+	current.skillChoices = []skills.Skill{
+		{Name: "egent-npm-release", Description: "Release egent to npm."},
+		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
+	}
+
+	current.composer.SetValue("$")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	if current.slashMode != slashMenuSkills {
+		t.Fatalf("slash mode = %d, want skill menu", current.slashMode)
+	}
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("lang")})
+	current = updated.(*model)
+
+	if got := current.composer.Value(); got != "$lang" {
+		t.Fatalf("composer = %q, want the typed filter", got)
+	}
+	if current.slashMode != slashMenuSkills {
+		t.Fatalf("slash mode = %d, want skill menu still open", current.slashMode)
+	}
+	matches := current.matchingSkillChoices()
+	if len(matches) != 1 || matches[0].Name != "egent-langfuse-debugging" {
+		t.Fatalf("matches = %v, want the langfuse skill", matches)
+	}
+
+	// 回车把过滤后的唯一项填入输入框。
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if got := current.composer.Value(); got != "$egent-langfuse-debugging " {
+		t.Fatalf("composer = %q, want the completed skill", got)
+	}
+}
+
+// TestSessionSelectorSwallowsTyping 验证会话选择器仍然拦截普通输入。
+func TestSessionSelectorSwallowsTyping(t *testing.T) {
+	current := testModel(t)
+	current.slashMode = slashMenuSessions
+	current.sessionChoices = []domain.Session{{ID: "a", Title: "one", TurnCount: 1}}
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	current = updated.(*model)
+
+	if got := current.composer.Value(); got != "" {
+		t.Fatalf("composer = %q, want the selector to swallow typing", got)
+	}
+}

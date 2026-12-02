@@ -155,38 +155,13 @@ func (m *model) welcomeView(width int) string {
 		)),
 		logoWidth,
 	), "  ")
-	lines := []string{"", logo, subtitle, "", hint}
-	if mcp := m.welcomeMCPLines(width - 2); len(mcp) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, prefixLines(centerWelcomeLines(
-			strings.Join(mcp, "\n"),
-			logoWidth,
-		), "  "))
-	}
-	return strings.Join(lines, "\n")
-}
-
-// welcomeMCPLines 渲染欢迎页里的 MCP 加载结果。
-//
-// 就绪的服务器只报数量和工具数，未连上的逐条列出，避免启动失败没有痕迹。
-func (m *model) welcomeMCPLines(width int) []string {
-	if m.mcpReadyServers == 0 && len(m.mcpFailures) == 0 {
-		return nil
-	}
-	lines := make([]string, 0, len(m.mcpFailures)+1)
-	if m.mcpReadyServers > 0 {
-		lines = append(lines, m.theme.muted.Render(truncateWelcomeText(
-			fmt.Sprintf(textWelcomeMCPReady, m.mcpReadyServers, m.mcpTools),
-			width,
-		)))
-	}
-	for _, failure := range m.mcpFailures {
-		lines = append(lines, m.theme.error.Render(truncateWelcomeText(
-			fmt.Sprintf(textWelcomeMCPFailure, failure),
-			width,
-		)))
-	}
-	return lines
+	return strings.Join([]string{
+		"",
+		logo,
+		subtitle,
+		"",
+		hint,
+	}, "\n")
 }
 
 // needsBlockGap 报告两类相邻 transcript 块之间是否需要空行。
@@ -420,6 +395,60 @@ func (m *model) statusText(width int) string {
 	}
 }
 
+// mcpStatusLingerTime 是 MCP 启动状态在加载完成后的停留时间。
+const mcpStatusLingerTime = 5 * time.Second
+
+// mcpStatusVisible 报告是否需要展示 MCP 启动状态。
+func (m *model) mcpStatusVisible() bool {
+	if m.mcpStatusDismissed {
+		return false
+	}
+	return m.mcpLoading || m.mcpReadyServers > 0 || len(m.mcpFailures) > 0
+}
+
+// mcpStatusView 渲染输入框上方的 MCP 启动状态。
+//
+// 加载期间一直显示；加载完成后停留 mcpStatusLingerTime，发送消息则立即隐藏。
+func (m *model) mcpStatusView(width int) string {
+	if !m.mcpStatusVisible() {
+		return ""
+	}
+
+	width = max(1, width)
+	indent, _, contentWidth := composerLayout(width)
+	prefix := strings.Repeat(" ", indent+2)
+	prefixWidth := min(ansi.StringWidth(prefix), max(0, width-1))
+	prefix = strings.Repeat(" ", prefixWidth)
+	menuWidth := max(1, min(contentWidth, width-prefixWidth))
+
+	if m.mcpLoading {
+		return prefix + m.theme.muted.Render(
+			ansi.Truncate(textMCPStatusLoading, menuWidth, "…"),
+		)
+	}
+
+	lines := make([]string, 0, len(m.mcpFailures)+1)
+	if m.mcpReadyServers > 0 {
+		lines = append(lines, prefix+m.theme.muted.Render(
+			ansi.Truncate(
+				fmt.Sprintf(textMCPStatusReady, m.mcpReadyServers, m.mcpTools),
+				menuWidth,
+				"…",
+			),
+		))
+	}
+	for _, failure := range m.mcpFailures {
+		lines = append(lines, prefix+m.theme.error.Render(
+			ansi.Truncate(
+				fmt.Sprintf(textMCPStatusFailure, failure),
+				menuWidth,
+				"…",
+			),
+		))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // latestReasoningLine 提取推理摘要最后一个非空行，并压缩为单行文本。
 func latestReasoningLine(value string) string {
 	lines := strings.Split(value, "\n")
@@ -451,7 +480,10 @@ func (m *model) composerDock() string {
 	width := max(1, m.width)
 	_, cardWidth, contentWidth := composerLayout(width)
 	leftInset, _ := composerContentInsets(width)
-	parts := make([]string, 0, 2)
+	parts := make([]string, 0, 3)
+	if status := m.mcpStatusView(width); status != "" {
+		parts = append(parts, status)
+	}
 	if menu := m.slashMenuView(width); menu != "" {
 		parts = append(parts, menu)
 	}

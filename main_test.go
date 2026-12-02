@@ -164,9 +164,9 @@ func TestMCPHelperProcess(t *testing.T) {
 	}
 }
 
-// TestRegisterMCPToolsAddsServerTools 验证 MCP 配置转换后同时注册到主/子 Agent
-// 的工具目录，并且模型侧工具名带服务器前缀。
-func TestRegisterMCPToolsAddsServerTools(t *testing.T) {
+// TestLoadMCPRegistersTools 验证 MCP 工具同时注册到主/子 Agent 的工具目录，
+// 并且模型侧工具名带服务器前缀。
+func TestLoadMCPRegistersTools(t *testing.T) {
 	// 子进程直接继承本进程环境变量，不需要逐服务器配置 env。
 	t.Setenv("EGENT_MAIN_MCP_HELPER", "1")
 
@@ -182,6 +182,11 @@ func TestRegisterMCPToolsAddsServerTools(t *testing.T) {
 			}},
 		},
 	}}
+	t.Cleanup(func() {
+		if err := app.close(); err != nil {
+			t.Fatalf("close application: %v", err)
+		}
+	})
 
 	mainTools, err := tools.New()
 	if err != nil {
@@ -192,18 +197,16 @@ func TestRegisterMCPToolsAddsServerTools(t *testing.T) {
 		t.Fatalf("create subagent tools: %v", err)
 	}
 
-	if err := app.registerMCPTools(
-		context.Background(),
-		mainTools,
-		subagentTools,
-	); err != nil {
-		t.Fatalf("register mcp tools: %v", err)
+	result := app.loadMCP(context.Background(), mainTools, subagentTools)
+	if result.Err != nil {
+		t.Fatalf("load mcp: %v", result.Err)
 	}
-	t.Cleanup(func() {
-		if err := app.close(); err != nil {
-			t.Fatalf("close application: %v", err)
-		}
-	})
+	if result.ReadyServers != 1 || result.Tools != 1 {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if len(result.Failures) != 0 {
+		t.Fatalf("unexpected failures: %v", result.Failures)
+	}
 
 	const toolName = "mcp__helper__echo"
 	if !mainTools.Has(toolName) {
@@ -214,30 +217,22 @@ func TestRegisterMCPToolsAddsServerTools(t *testing.T) {
 	}
 
 	tool, _ := mainTools.Lookup(toolName)
-	result := mainTools.Execute(
+	executed := mainTools.Execute(
 		context.Background(),
 		domain.ToolExecutionContext{},
 		tool.Definition().Name,
 		json.RawMessage(`{"text":"hello"}`),
 	)
-	if result.IsError {
-		t.Fatalf("unexpected tool error: %s", result.Content)
+	if executed.IsError {
+		t.Fatalf("unexpected tool error: %s", executed.Content)
 	}
-	if result.Content != "echoed" {
-		t.Fatalf("unexpected tool content: %q", result.Content)
-	}
-
-	// 成功连接的服务器进入就绪列表，没有失败项。
-	if servers := app.mcpClient.Servers(); len(servers) != 1 || servers[0] != "helper" {
-		t.Fatalf("unexpected ready servers: %v", servers)
-	}
-	if failures := app.mcpFailures(); len(failures) != 0 {
-		t.Fatalf("unexpected failures: %v", failures)
+	if executed.Content != "echoed" {
+		t.Fatalf("unexpected tool content: %q", executed.Content)
 	}
 }
 
-// TestRegisterMCPToolsListsFailedServers 验证连不上的服务器会被单独列出。
-func TestRegisterMCPToolsListsFailedServers(t *testing.T) {
+// TestLoadMCPReportsFailures 验证连不上的服务器会被单独列出。
+func TestLoadMCPReportsFailures(t *testing.T) {
 	app := &application{cfg: config.Config{
 		MCP: config.MCP{Servers: []config.MCPServer{
 			{
@@ -247,37 +242,143 @@ func TestRegisterMCPToolsListsFailedServers(t *testing.T) {
 			},
 		}},
 	}}
+	t.Cleanup(func() { _ = app.close() })
 
 	mainTools, err := tools.New()
 	if err != nil {
 		t.Fatalf("create main tools: %v", err)
 	}
-	if err := app.registerMCPTools(context.Background(), mainTools, mainTools); err != nil {
-		t.Fatalf("register mcp tools: %v", err)
+	result := app.loadMCP(context.Background(), mainTools, mainTools)
+	if result.Err != nil {
+		t.Fatalf("load mcp: %v", result.Err)
 	}
-	t.Cleanup(func() { _ = app.close() })
-
-	if servers := app.mcpClient.Servers(); len(servers) != 0 {
-		t.Fatalf("unexpected ready servers: %v", servers)
+	if result.ReadyServers != 0 || result.Tools != 0 {
+		t.Fatalf("unexpected result: %+v", result)
 	}
-	failures := app.mcpFailures()
-	if len(failures) != 1 || !strings.HasPrefix(failures[0], "worker（") {
-		t.Fatalf("unexpected failures: %v", failures)
+	if len(result.Failures) != 1 || !strings.HasPrefix(result.Failures[0], "worker（") {
+		t.Fatalf("unexpected failures: %v", result.Failures)
 	}
 }
 
-// TestRegisterMCPToolsWithoutServersIsNoop 验证未配置服务器时不注册任何工具。
-func TestRegisterMCPToolsWithoutServersIsNoop(t *testing.T) {
+// TestStartMCPLoadPublishesResult 验证后台加载会投递结果并关闭完成信号。
+func TestStartMCPLoadPublishesResult(t *testing.T) {
+	t.Setenv("EGENT_MAIN_MCP_HELPER", "1")
+
+	app := &application{cfg: config.Config{
+		MCP: config.MCP{
+			StartupTimeout: config.Duration(60 * time.Second),
+			Servers: []config.MCPServer{{
+				Name:      "helper",
+				Transport: config.MCPTransportStdio,
+				Command:   os.Args[0],
+				Args:      []string{"-test.run=TestMCPHelperProcess"},
+			}},
+		},
+	}}
+	t.Cleanup(func() { _ = app.close() })
+
+	mainTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create main tools: %v", err)
+	}
+	subagentTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create subagent tools: %v", err)
+	}
+
+	app.startMCPLoad(context.Background(), mainTools, subagentTools)
+	if !app.mcpLoading {
+		t.Fatalf("mcp loading flag must be set while loading")
+	}
+	if app.mcpReady == nil || app.mcpDone == nil {
+		t.Fatalf("mcp channels must be initialised")
+	}
+
+	select {
+	case result := <-app.mcpReady:
+		if result.Err != nil {
+			t.Fatalf("load mcp: %v", result.Err)
+		}
+		if result.ReadyServers != 1 || result.Tools != 1 {
+			t.Fatalf("unexpected result: %+v", result)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("mcp load did not publish a result")
+	}
+
+	select {
+	case <-app.mcpDone:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("mcp load did not finish")
+	}
+	if !mainTools.Has("mcp__helper__echo") {
+		t.Fatalf("tools were not registered before mcpDone closed")
+	}
+}
+
+// TestStartMCPLoadWithoutServersIsNoop 验证未配置服务器时不启动后台加载。
+func TestStartMCPLoadWithoutServersIsNoop(t *testing.T) {
 	app := &application{}
 	mainTools, err := tools.New()
 	if err != nil {
 		t.Fatalf("create main tools: %v", err)
 	}
 	before := len(mainTools.Definitions())
-	if err := app.registerMCPTools(context.Background(), mainTools, mainTools); err != nil {
-		t.Fatalf("register mcp tools: %v", err)
+	app.startMCPLoad(context.Background(), mainTools, mainTools)
+
+	if app.mcpLoading || app.mcpReady != nil || app.mcpDone != nil {
+		t.Fatalf("mcp load must not start without servers")
 	}
 	if got := len(mainTools.Definitions()); got != before {
 		t.Fatalf("unexpected tool count: %d", got)
+	}
+}
+
+// TestStartMCPLoadDoesNotBlock 验证后台加载立即返回，界面不必等服务器连上。
+func TestStartMCPLoadDoesNotBlock(t *testing.T) {
+	app := &application{cfg: config.Config{
+		MCP: config.MCP{
+			StartupTimeout: config.Duration(time.Second),
+			Servers: []config.MCPServer{{
+				Name:      "stuck",
+				Transport: config.MCPTransportStdio,
+				Command:   "sh",
+				Args:      []string{"-c", "sleep 5"},
+			}},
+		},
+	}}
+	t.Cleanup(func() { _ = app.close() })
+
+	mainTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create main tools: %v", err)
+	}
+	subagentTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create subagent tools: %v", err)
+	}
+
+	started := time.Now()
+	app.startMCPLoad(context.Background(), mainTools, subagentTools)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("startMCPLoad blocked for %s", elapsed)
+	}
+	if !app.mcpLoading {
+		t.Fatalf("mcp loading flag must be set")
+	}
+
+	select {
+	case result := <-app.mcpReady:
+		if result.Err != nil {
+			t.Fatalf("load mcp: %v", result.Err)
+		}
+		if result.ReadyServers != 0 || result.Tools != 0 {
+			t.Fatalf("unexpected result: %+v", result)
+		}
+		if len(result.Failures) != 1 || !strings.HasPrefix(result.Failures[0], "stuck（") {
+			t.Fatalf("unexpected failures: %v", result.Failures)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("mcp load did not publish a result")
 	}
 }

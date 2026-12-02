@@ -29,7 +29,7 @@
 | `skills/` | Agent Skills 发现、`SKILL.md` frontmatter 解析、技能清单渲染和 `skill` 工具；只依赖标准库和 `domain`。 |
 | `mcp/` | MCP 客户端：stdio 与 streamable HTTP 连接、工具命名、结果投影和连接关闭。 |
 | `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`$` 技能选择和会话恢复；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`$` 技能选择和会话恢复；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
@@ -223,9 +223,13 @@
   并发开关，因为同一服务器的不同工具可并发性往往不同。`isError` 必须映射为
   `ToolResult.IsError`，图片经 `pkg/imageproc` 处理，其余富内容降级为显式文本说明。
 - 服务器连不上或列工具失败只记录告警并跳过其工具，不阻断启动；配置本身非法才
-  直接报错。连接在启动时建立，工具注册完成后再创建会话，保证工具快照稳定。
-- 加载结果通过 `tui.Options` 的 `MCPReadyServers`/`MCPTools`/`MCPFailures` 展示在
-  欢迎页，不写到标准输出，避免和终端界面抢屏。
+  直接报错。
+- MCP 在后台加载，界面先启动；加载完成前 TUI 拦截 `submit()`，保证工具集合在任何
+  轮次读取注册表之前就已确定。`startMCPLoad` 必须在 `newManager` 的所有同步工具
+  注册之后调用，因为 `domain.ToolRegistry` 没有锁，协程不能和同步注册并发写。
+- 加载结果在输入框上方展示：`tui.Options.MCPLoading` 与 `MCPReady` 投递结果，
+  由 `mcpStatusView` 渲染，加载完成后停留 `mcpStatusLingerTime` 自动消失，发消息
+  也会立即隐藏。不写到标准输出，避免和终端界面抢屏。
 
 ## Go 代码规范
 

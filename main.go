@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,6 +37,8 @@ const (
 	maxSteps = 100
 	// traceShutdownTimeout 是关闭链路追踪的最长等待时间。
 	traceShutdownTimeout = 10 * time.Second
+	// mcpShutdownTimeout 是退出时等待后台 MCP 加载收尾的最长时间。
+	mcpShutdownTimeout = 5 * time.Second
 )
 
 // version 是发布时通过 -ldflags 注入的版本号。
@@ -90,8 +93,16 @@ type application struct {
 	middlewares []agent.Middleware
 	// skills 是本次启动可用的技能目录。
 	skills *skills.Catalog
-	// mcpClient 保存 MCP 服务器连接，未配置时为空。
+	// mcpClient 保存 MCP 服务器连接，未配置或加载中时为空。
 	mcpClient *mcp.Client
+	// mcpMu 保护 mcpClient 的跨 goroutine 读写。
+	mcpMu sync.Mutex
+	// mcpLoading 表示 MCP 仍在后台连接，加载完成前 TUI 不允许启动轮次。
+	mcpLoading bool
+	// mcpReady 在后台 MCP 加载结束后投递一次结果。
+	mcpReady chan tui.MCPLoadResult
+	// mcpDone 在后台加载协程退出时关闭。
+	mcpDone chan struct{}
 	// shutdownTrace 关闭链路追踪，未启用追踪时为空。
 	shutdownTrace func(context.Context) error
 	// closeLog 关闭进程日志文件。
@@ -241,9 +252,19 @@ func (a *application) attachObservability(ctx context.Context) (domain.LLM, erro
 // close 按启动的逆序关闭 MCP 连接、链路追踪、数据库和进程日志。
 func (a *application) close() error {
 	var closeErr error
-	if a.mcpClient != nil {
-		closeErr = errors.Join(closeErr, a.mcpClient.Close())
-		a.mcpClient = nil
+	if a.mcpDone != nil {
+		select {
+		case <-a.mcpDone:
+		case <-time.After(mcpShutdownTimeout):
+			slog.Warn("mcp loading did not stop in time")
+		}
+	}
+	a.mcpMu.Lock()
+	mcpClient := a.mcpClient
+	a.mcpClient = nil
+	a.mcpMu.Unlock()
+	if mcpClient != nil {
+		closeErr = errors.Join(closeErr, mcpClient.Close())
 	}
 	if a.shutdownTrace != nil {
 		ctx, cancel := context.WithTimeout(
@@ -325,10 +346,6 @@ func (a *application) newManager(ctx context.Context) (*runtime.Manager, error) 
 		return nil, fmt.Errorf("create subagent tools: %w", err)
 	}
 
-	// MCP 工具和技能工具在 Agent 创建前注册，保证会话工具快照完整。
-	if err := a.registerMCPTools(ctx, mainToolRegistry, subagentToolRegistry); err != nil {
-		return nil, err
-	}
 	// 没有发现技能时不注册 skill 工具，避免向模型暴露无法使用的入口。
 	if !a.skills.Empty() {
 		skillTool := skills.NewTool(a.skills)
@@ -415,52 +432,88 @@ func (a *application) newManager(ctx context.Context) (*runtime.Manager, error) 
 	if err := mainToolRegistry.Register(subagentTool); err != nil {
 		return nil, fmt.Errorf("register subagent tool: %w", err)
 	}
+
+	// 后台加载必须放在所有同步注册之后：ToolRegistry 没有锁，协程只能在
+	// 同步注册全部完成后才开始写，之后到首个轮次之前也不会再有人读它。
+	a.startMCPLoad(ctx, mainToolRegistry, subagentToolRegistry)
 	return manager, nil
 }
 
-// registerMCPTools 连接配置的 MCP 服务器，并把其工具加入主/子 Agent 注册表。
-func (a *application) registerMCPTools(
+// startMCPLoad 在后台连接 MCP 服务器，不阻塞界面启动。
+//
+// 工具在加载完成后一次性注册。TUI 在收到结果前禁止启动轮次，因此工具集合在
+// 任何轮次读取注册表之前就已经确定，不会出现边用边改的竞态。
+func (a *application) startMCPLoad(
 	ctx context.Context,
 	mainRegistry *domain.ToolRegistry,
 	subagentRegistry *domain.ToolRegistry,
-) error {
+) {
 	if len(a.cfg.MCP.Servers) == 0 {
-		return nil
+		return
 	}
+	a.mcpLoading = true
+	a.mcpReady = make(chan tui.MCPLoadResult, 1)
+	a.mcpDone = make(chan struct{})
 
+	go func() {
+		defer close(a.mcpDone)
+		a.mcpReady <- a.loadMCP(ctx, mainRegistry, subagentRegistry)
+	}()
+}
+
+// loadMCP 连接服务器、注册工具并返回可展示的结果。
+func (a *application) loadMCP(
+	ctx context.Context,
+	mainRegistry *domain.ToolRegistry,
+	subagentRegistry *domain.ToolRegistry,
+) tui.MCPLoadResult {
 	client, err := mcp.New(ctx, a.cfg.MCP, mcp.Options{Version: version})
 	if err != nil {
-		return fmt.Errorf("connect mcp servers: %w", err)
+		slog.Error("mcp load failed", "error", err)
+		return tui.MCPLoadResult{Err: err}
 	}
 
-	mcpTools := client.Tools()
-	for _, tool := range mcpTools {
+	for _, tool := range client.Tools() {
 		if err := mainRegistry.Register(tool); err != nil {
 			_ = client.Close()
-			return fmt.Errorf("register mcp tool: %w", err)
+			return tui.MCPLoadResult{
+				Err: fmt.Errorf("register mcp tool: %w", err),
+			}
 		}
 		if err := subagentRegistry.Register(tool); err != nil {
 			_ = client.Close()
-			return fmt.Errorf("register subagent mcp tool: %w", err)
+			return tui.MCPLoadResult{
+				Err: fmt.Errorf("register subagent mcp tool: %w", err),
+			}
 		}
 	}
 
+	a.mcpMu.Lock()
 	a.mcpClient = client
+	a.mcpMu.Unlock()
+
 	slog.Info(
 		"mcp tools registered",
 		"servers", client.Servers(),
-		"tools", len(mcpTools),
+		"tools", len(client.Tools()),
 	)
-	return nil
+	return tui.MCPLoadResult{
+		ReadyServers: len(client.Servers()),
+		Tools:        len(client.Tools()),
+		Failures:     a.mcpFailures(),
+	}
 }
 
 // mcpFailures 返回未连接成功的 MCP 服务器说明，供欢迎页展示。
 func (a *application) mcpFailures() []string {
-	if a.mcpClient == nil {
+	a.mcpMu.Lock()
+	client := a.mcpClient
+	a.mcpMu.Unlock()
+	if client == nil {
 		return nil
 	}
-	failures := make([]string, 0, len(a.mcpClient.Failures()))
-	for _, failure := range a.mcpClient.Failures() {
+	failures := make([]string, 0, len(client.Failures()))
+	for _, failure := range client.Failures() {
 		failures = append(
 			failures,
 			fmt.Sprintf("%s（%v）", failure.Name, failure.Err),
@@ -480,9 +533,8 @@ func (a *application) runTUI(ctx context.Context, manager *runtime.Manager) erro
 		WorkingDirectory:   a.workingDirectory,
 		LogPath:            a.logPath,
 		Skills:             a.skills.List(),
-		MCPReadyServers:    len(a.mcpClient.Servers()),
-		MCPTools:           len(a.mcpClient.Tools()),
-		MCPFailures:        a.mcpFailures(),
+		MCPLoading:         a.mcpLoading,
+		MCPReady:           a.mcpReady,
 	})
 	if errors.Is(uiErr, context.Canceled) {
 		slog.Info("tui canceled")

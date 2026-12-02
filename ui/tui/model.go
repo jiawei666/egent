@@ -153,7 +153,13 @@ type model struct {
 	skillChoices []skills.Skill
 	// skillSelection 是 $ 技能选择器的选中项。
 	skillSelection int
-	// mcpReadyServers 是启动时成功连接的 MCP 服务器数量。
+	// mcpLoading 表示 MCP 服务器仍在后台连接，完成前禁止启动轮次。
+	mcpLoading bool
+	// mcpStatusDismissed 表示用户已发出首条消息，启动状态不再展示。
+	mcpStatusDismissed bool
+	// mcpReady 是后台 MCP 加载结果的投递通道。
+	mcpReady <-chan MCPLoadResult
+	// mcpReadyServers 是成功连接的 MCP 服务器数量。
 	mcpReadyServers int
 	// mcpTools 是 MCP 服务器提供的工具数量。
 	mcpTools int
@@ -223,9 +229,8 @@ func newModel(
 		imageGeneration:    1,
 		slashCommands:      defaultSlashCommands(),
 		skillChoices:       options.Skills,
-		mcpReadyServers:    options.MCPReadyServers,
-		mcpTools:           options.MCPTools,
-		mcpFailures:        append([]string(nil), options.MCPFailures...),
+		mcpLoading:         options.MCPLoading,
+		mcpReady:           options.MCPReady,
 		writeClipboard:     clipboard.WriteAll,
 		readClipboardImage: readClipboardImage,
 		readClipboardText:  clipboard.ReadAll,
@@ -244,6 +249,9 @@ func newModel(
 func (m *model) Init() tea.Cmd {
 	commands := []tea.Cmd{m.composer.Focus()}
 	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
+		commands = append(commands, wait)
+	}
+	if wait := waitForMCPLoad(m.mcpReady); wait != nil {
 		commands = append(commands, wait)
 	}
 	return tea.Batch(commands...)
@@ -287,6 +295,24 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.handleSessionClosed()
+		m.relayout()
+		return m, nil
+
+	case mcpLoadedMessage:
+		m.handleMCPLoaded(message)
+		m.relayout()
+		if m.mcpStatusVisible() {
+			return m, tea.Tick(mcpStatusLingerTime, func(time.Time) tea.Msg {
+				return mcpStatusExpiredMessage{}
+			})
+		}
+		return m, nil
+
+	case mcpStatusExpiredMessage:
+		if m.mcpStatusDismissed {
+			return m, nil
+		}
+		m.mcpStatusDismissed = true
 		m.relayout()
 		return m, nil
 
@@ -386,7 +412,9 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 			m.moveSlashSelection(1)
 			return nil, true
 		}
-		if m.slashMode != slashMenuCommands {
+		// 会话选择器只允许上下选择；命令菜单和技能菜单都要放行其余按键，
+		// 否则用户无法继续输入过滤词。
+		if m.slashMode != slashMenuCommands && m.slashMode != slashMenuSkills {
 			return nil, true
 		}
 	}
@@ -488,6 +516,10 @@ func (m *model) submit() tea.Cmd {
 	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return nil
 	}
+	if m.mcpLoading {
+		m.addNotice(textMCPLoadingNotice, "notice:mcp-loading")
+		return nil
+	}
 	if m.starting {
 		m.addNotice(textTurnStarting, "turn-starting")
 		return nil
@@ -497,6 +529,7 @@ func (m *model) submit() tea.Cmd {
 		return nil
 	}
 
+	m.mcpStatusDismissed = true
 	m.clearCompletedElapsed()
 	m.rememberInput(text)
 	m.composer.Reset()
@@ -528,6 +561,21 @@ func (m *model) submit() tea.Cmd {
 	)
 }
 
+// handleMCPLoaded 应用后台 MCP 加载结果并解除启动限制。
+func (m *model) handleMCPLoaded(message mcpLoadedMessage) {
+	m.mcpLoading = false
+	m.mcpReady = nil
+	m.mcpReadyServers = message.result.ReadyServers
+	m.mcpTools = message.result.Tools
+	m.mcpFailures = append([]string(nil), message.result.Failures...)
+	if message.result.Err != nil {
+		m.addNotice(
+			fmt.Sprintf(textMCPLoadFailed, message.result.Err),
+			"notice:mcp-load-failed",
+		)
+	}
+}
+
 // queueMessage 把当前草稿排到运行中轮次之后。
 func (m *model) queueMessage() tea.Cmd {
 	display := strings.TrimRight(m.composer.Value(), "\r\n")
@@ -536,6 +584,10 @@ func (m *model) queueMessage() tea.Cmd {
 		text = strings.TrimSpace(text)
 	}
 	if (strings.TrimSpace(text) == "" && len(images) == 0) || !m.running {
+		return nil
+	}
+	if m.mcpLoading {
+		m.addNotice(textMCPLoadingNotice, "notice:mcp-loading")
 		return nil
 	}
 	if m.starting {
@@ -1373,6 +1425,27 @@ func (m *model) addBlock(value *block) {
 		m.blockIndex = make(map[string]*block)
 	}
 	m.blockIndex[value.key] = value
+	m.trimBlocks()
+}
+
+// trimBlocks 丢弃超出展示上限的最旧块。
+//
+// 这里裁的是界面窗口，不是会话历史：Runtime 与持久化层不受影响，滚动到底部
+// 之前的旧内容只是不再显示。
+func (m *model) trimBlocks() {
+	excess := len(m.blocks) - maxTranscriptBlocks
+	if excess <= 0 {
+		return
+	}
+	for _, dropped := range m.blocks[:excess] {
+		if dropped == nil {
+			continue
+		}
+		if m.blockIndex[dropped.key] == dropped {
+			delete(m.blockIndex, dropped.key)
+		}
+	}
+	m.blocks = append(m.blocks[:0], m.blocks[excess:]...)
 }
 
 // invalidateBlocks 清空所有 transcript 渲染缓存。
