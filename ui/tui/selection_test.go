@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -112,6 +113,82 @@ func TestMouseSelectionUsesViewportOffset(t *testing.T) {
 	if copied != lines[21] {
 		t.Fatalf("copied text = %q, want history line %q", copied, lines[21])
 	}
+}
+
+// TestSelectionFollowsScroll 验证选择锚定在内容行上：滚动后高亮跟着文字一起
+// 移动，不会停在被选中时的那几行屏幕位置上。
+func TestSelectionFollowsScroll(t *testing.T) {
+	current := testModel(t)
+	current.width = 60
+	current.height = 10
+	current.relayout()
+	lines := make([]string, 30)
+	for index := range lines {
+		lines[index] = fmt.Sprintf("history-%02d", index)
+	}
+	setSelectableTranscript(current, strings.Join(lines, "\n"))
+	current.viewport.SetYOffset(20)
+
+	dragSelect(current, 0, 0, current.width, 1)
+	if got := reverseTexts(current.View()); len(got) != 2 ||
+		got[0] != "history-20" ||
+		got[1] != "history-21" {
+		t.Fatalf("highlighted text = %#v, want history-20 and history-21", got)
+	}
+
+	// 向上滚动三行：内容第 20、21 行换到屏幕第 3、4 行，高亮应跟过去。
+	current.viewport.ScrollUp(3)
+	if got := reverseTexts(current.View()); len(got) != 2 ||
+		got[0] != "history-20" ||
+		got[1] != "history-21" {
+		t.Fatalf("highlighted text after scroll = %#v, want the same lines", got)
+	}
+
+	// 滚出视口后不再显示高亮，但仍保留选择本身。
+	current.viewport.ScrollUp(len(lines))
+	if got := reverseTexts(current.View()); len(got) != 0 {
+		t.Fatalf("highlighted text off screen = %#v, want nothing", got)
+	}
+	if _, _, ok := current.selection.bounds(); !ok {
+		t.Fatal("scrolling away dropped the selection")
+	}
+}
+
+// dragSelect 模拟一次从起点拖到终点的鼠标选择。
+func dragSelect(current *model, fromX, fromY, toX, toY int) {
+	current.Update(tea.MouseMsg{
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+		X:      fromX,
+		Y:      fromY,
+	})
+	current.Update(tea.MouseMsg{
+		Action: tea.MouseActionMotion,
+		Button: tea.MouseButtonLeft,
+		X:      toX,
+		Y:      toY,
+	})
+	current.Update(tea.MouseMsg{
+		Action: tea.MouseActionRelease,
+		Button: tea.MouseButtonNone,
+		X:      toX,
+		Y:      toY,
+	})
+}
+
+// reverseTexts 返回界面中所有反色高亮片段的可见文本。
+func reverseTexts(view string) []string {
+	spans := make([]string, 0, 4)
+	for _, chunk := range strings.Split(view, selectionReverseOn)[1:] {
+		end := strings.Index(chunk, selectionReverseOff)
+		if end < 0 {
+			end = len(chunk)
+		}
+		if text := strings.TrimSpace(ansi.Strip(chunk[:end])); text != "" {
+			spans = append(spans, text)
+		}
+	}
+	return spans
 }
 
 // TestMouseSelectionCoversComposerAndFooter 验证跨区拖选可以复制对话、

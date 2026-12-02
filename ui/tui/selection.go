@@ -15,15 +15,18 @@ const (
 	selectionReverseOff = "\x1b[27m"
 )
 
-// selectionPoint 是完整终端界面中的屏幕位置。
+// selectionPoint 是滚动内容中的一个文本位置。
 type selectionPoint struct {
-	// line 是从终端界面顶部开始的行号。
+	// line 是滚动内容（对话、状态行和输入框）中的显示行号，与视口偏移无关。
 	line int
 	// column 是终端显示列，从零开始。
 	column int
 }
 
 // textSelection 保存鼠标拖选的锚点、当前焦点和拖动状态。
+//
+// 位置记录在滚动内容内的行列上而不是屏幕行列上：滚动只改变视口偏移，
+// 高亮因此始终跟着选中文字移动，不会钉在原来的屏幕位置。
 type textSelection struct {
 	// anchor 是按下鼠标时的固定位置。
 	anchor selectionPoint
@@ -118,7 +121,7 @@ func (m *model) handleMouse(message tea.MouseMsg) tea.Cmd {
 			m.selection = textSelection{}
 			return nil
 		}
-		text := m.selectedText(m.viewBase(), start, end)
+		text := m.selectedText(m.transcript, start, end)
 		if strings.TrimSpace(text) == "" || m.writeClipboard == nil {
 			return nil
 		}
@@ -134,7 +137,7 @@ func (m *model) handleMouse(message tea.MouseMsg) tea.Cmd {
 	return nil
 }
 
-// mouseSelectionPoint 把终端坐标转换为完整界面中的屏幕位置。
+// mouseSelectionPoint 把终端坐标转换为滚动内容中的文本位置。
 func (m *model) mouseSelectionPoint(
 	x int,
 	y int,
@@ -150,7 +153,6 @@ func (m *model) mouseSelectionPoint(
 		return selectionPoint{}, false
 	}
 
-	lineCount := strings.Count(m.viewBase(), "\n") + 1
 	if allowScroll {
 		switch {
 		case y < 0:
@@ -163,10 +165,20 @@ func (m *model) mouseSelectionPoint(
 	}
 	x = min(max(0, x), width)
 	y = min(max(0, y), height-1)
-	if y < 0 || y >= lineCount {
+	// 视口下方是固定不滚动的帮助面板，不属于可选择的滚动内容。
+	if y >= m.viewport.Height {
 		return selectionPoint{}, false
 	}
-	return selectionPoint{line: y, column: x}, true
+	line := m.viewport.YOffset + y
+	if line < 0 || line >= m.scrollContentLines() {
+		return selectionPoint{}, false
+	}
+	return selectionPoint{line: line, column: x}, true
+}
+
+// scrollContentLines 返回滚动内容的显示行数。
+func (m *model) scrollContentLines() int {
+	return strings.Count(m.transcript, "\n") + 1
 }
 
 // selectedText 提取选择范围内的纯文本，不包含终端样式。
@@ -205,7 +217,7 @@ func (m *model) selectedText(
 
 // applySelection 在完整界面副本上应用当前选择高亮。
 func (m *model) applySelection(source string) string {
-	start, end, ok := m.selection.bounds()
+	start, end, ok := m.selectionScreenBounds()
 	if !ok {
 		return source
 	}
@@ -232,6 +244,44 @@ func (m *model) applySelection(source string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// selectionScreenBounds 把内容坐标的选择范围映射成当前屏幕行。
+//
+// 选择记录在滚动内容的行号上，视口偏移只决定它当时画在第几行，因此滚动的
+// 内容与高亮始终对齐。选到视口外的部分被裁掉，既不会溢出到固定不滚动的
+// 帮助面板，也不会在高亮里出现空白行。
+func (m *model) selectionScreenBounds() (selectionPoint, selectionPoint, bool) {
+	start, end, ok := m.selection.bounds()
+	if !ok {
+		return selectionPoint{}, selectionPoint{}, false
+	}
+	height := m.viewport.Height
+	if height <= 0 {
+		return selectionPoint{}, selectionPoint{}, false
+	}
+	offset := m.viewport.YOffset
+	first := start.line - offset
+	last := end.line - offset
+	if last < 0 || first > height-1 {
+		return selectionPoint{}, selectionPoint{}, false
+	}
+	firstColumn := start.column
+	if first < 0 {
+		first = 0
+		firstColumn = 0
+	}
+	lastColumn := end.column
+	if last > height-1 {
+		last = height - 1
+		lastColumn = max(0, m.width)
+	}
+	if first > last {
+		return selectionPoint{}, selectionPoint{}, false
+	}
+	return selectionPoint{line: first, column: firstColumn},
+		selectionPoint{line: last, column: lastColumn},
+		true
 }
 
 // highlightSelection 用反色标记指定显示列范围，同时保留原有 ANSI 样式。

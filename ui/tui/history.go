@@ -14,6 +14,8 @@ func (m *model) restoreHistory(messages []domain.Message) {
 	m.blockIndex = make(map[string]*block)
 	m.nextBlockID = 0
 	m.lastTurnID = ""
+	// 选择锚定在旧内容的行号上，内容整体重建后必须丢弃，否则会高亮错行。
+	m.selection = textSelection{}
 
 	calls := make(map[string]domain.ToolCallPart)
 	callTurns := make(map[string]string)
