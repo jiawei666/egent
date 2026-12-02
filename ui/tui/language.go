@@ -81,7 +81,7 @@ const (
 
 // 输入框斜杠命令和会话文案。
 const (
-	textSlashCommandNew        = "开启新会话"
+	textSlashCommandClear      = "清空当前界面并开始新会话"
 	textSlashCommandResume     = "恢复历史会话"
 	textSlashResumeTitle       = "恢复会话"
 	textSlashSessionsLoading   = "正在加载历史会话…"
@@ -90,7 +90,7 @@ const (
 	textSlashCommandsHint      = "↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭"
 	textSlashSessionsHint      = "↑↓ 选择 · Enter 恢复 · Esc 返回"
 	textSlashBusy              = "当前轮次运行中，无法恢复会话"
-	textSlashNewBusy           = "当前轮次运行中，无法开启新会话"
+	textSlashClearBusy         = "当前轮次运行中，无法开始新会话"
 	textSlashCommandBusySuffix = "（运行中不可用）"
 	textSlashCommandsBusyHint  = "当前轮次运行中，命令暂不可用"
 	textSlashCommandSubagent   = "查看主/子代理会话"

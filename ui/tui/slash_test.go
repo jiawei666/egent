@@ -257,7 +257,7 @@ func TestSlashMenuArrowSelectionSupportsMultipleCommands(t *testing.T) {
 	current := testModel(t)
 	current.slashCommands = []slashCommand{
 		{name: "resume", description: "restore"},
-		{name: "new", description: "new session"},
+		{name: "clear", description: "clear session"},
 	}
 
 	updated, _ := current.Update(tea.KeyMsg{
@@ -271,7 +271,7 @@ func TestSlashMenuArrowSelectionSupportsMultipleCommands(t *testing.T) {
 		t.Fatalf("slash selection = %d, want second command", current.slashSelection)
 	}
 	menu := ansi.Strip(current.slashMenuView(current.width))
-	if !strings.Contains(menu, "› /new") {
+	if !strings.Contains(menu, "› /clear") {
 		t.Fatalf("slash menu = %q, want selected second command", menu)
 	}
 
@@ -288,7 +288,7 @@ func TestSlashMenuTabCompletesSelectedCommand(t *testing.T) {
 	current := testModel(t)
 	current.slashCommands = []slashCommand{
 		{name: "resume", description: "restore"},
-		{name: "new", description: "new session"},
+		{name: "clear", description: "clear session"},
 	}
 
 	updated, _ := current.Update(tea.KeyMsg{
@@ -304,8 +304,8 @@ func TestSlashMenuTabCompletesSelectedCommand(t *testing.T) {
 	if command != nil {
 		t.Fatal("Tab completion executed a command")
 	}
-	if value := current.composer.Value(); value != "/new" {
-		t.Fatalf("composer value = %q, want completed /new", value)
+	if value := current.composer.Value(); value != "/clear" {
+		t.Fatalf("composer value = %q, want completed /clear", value)
 	}
 	if current.slashMode != slashMenuCommands {
 		t.Fatalf("slash mode = %d, want command menu after completion", current.slashMode)
@@ -317,7 +317,7 @@ func TestSlashMenuTabCompletesSelectedCommand(t *testing.T) {
 		)
 	}
 	menu := ansi.Strip(current.slashMenuView(current.width))
-	if !strings.Contains(menu, "› /new") {
+	if !strings.Contains(menu, "› /clear") {
 		t.Fatalf("slash menu = %q, want highlighted completed command", menu)
 	}
 }
@@ -329,7 +329,7 @@ func TestSlashMenuSelectedCommandUsesFullRowHighlight(t *testing.T) {
 	current := testModel(t)
 	current.slashCommands = []slashCommand{
 		{name: "resume", description: "restore"},
-		{name: "new", description: "new session"},
+		{name: "clear", description: "clear session"},
 	}
 	current.composer.SetValue("/")
 	current.syncSlashMenu()
@@ -549,9 +549,9 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 	}
 }
 
-// TestNewSessionResetsAgentAfterSubagentResume 验证从子会话切回新会话时恢复
+// TestClearSessionResetsAgentAfterSubagentResume 验证从子会话切回新会话时恢复
 // 默认 Agent，不会把新会话继续绑定到子 Agent。
-func TestNewSessionResetsAgentAfterSubagentResume(t *testing.T) {
+func TestClearSessionResetsAgentAfterSubagentResume(t *testing.T) {
 	current := testModel(t)
 	current.agentType = domain.AgentTypeSub
 
@@ -589,9 +589,9 @@ func TestStaleSessionMessagesAreIgnored(t *testing.T) {
 	}
 }
 
-// TestSlashNewStartsFreshLazySession 验证 /new 关闭当前订阅、清空会话状态和
+// TestSlashClearStartsFreshLazySession 验证 /clear 关闭当前订阅、清空会话状态和
 // transcript，回到下次提交才创建会话的初始状态。
-func TestSlashNewStartsFreshLazySession(t *testing.T) {
+func TestSlashClearStartsFreshLazySession(t *testing.T) {
 	manager := newTUITestManager(t)
 	session, err := manager.CreateSession(
 		context.Background(),
@@ -618,7 +618,7 @@ func TestSlashNewStartsFreshLazySession(t *testing.T) {
 	current.inputHistory = []string{"旧输入"}
 	current.addUserBlock("旧会话内容", "")
 
-	current.composer.SetValue("/new")
+	current.composer.SetValue("/clear")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
 	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -667,12 +667,12 @@ func TestSlashNewStartsFreshLazySession(t *testing.T) {
 	}
 }
 
-// TestSlashNewBlockedWhileRunning 验证运行中的轮次不会被 /new 中断。
-func TestSlashNewBlockedWhileRunning(t *testing.T) {
+// TestSlashClearBlockedWhileRunning 验证运行中的轮次不会被 /clear 中断。
+func TestSlashClearBlockedWhileRunning(t *testing.T) {
 	current := testModel(t)
 	current.sessionID = "session-running"
 	current.running = true
-	current.composer.SetValue("/new")
+	current.composer.SetValue("/clear")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
 
@@ -691,7 +691,7 @@ func TestSlashNewBlockedWhileRunning(t *testing.T) {
 	}
 	if transcript := ansi.Strip(current.transcriptView()); !strings.Contains(
 		transcript,
-		textSlashNewBusy,
+		textSlashClearBusy,
 	) {
 		t.Fatalf("transcript = %q, want busy notice", transcript)
 	}
@@ -759,7 +759,7 @@ func TestSlashSelectionSkipsUnavailableCommands(t *testing.T) {
 	current := testModel(t)
 	current.running = true
 	current.slashCommands = []slashCommand{
-		{name: "new", description: "new session", busyNotice: textSlashNewBusy},
+		{name: "clear", description: "clear session", busyNotice: textSlashClearBusy},
 		{name: "demo", description: "safe demo", allowRunning: true},
 	}
 	current.composer.SetValue("/")
@@ -792,7 +792,7 @@ func TestSlashSelectionSkipsUnavailableCommands(t *testing.T) {
 	}
 	if !strings.Contains(
 		menu,
-		"/new  new session "+textSlashCommandBusySuffix,
+		"/clear  clear session "+textSlashCommandBusySuffix,
 	) {
 		t.Fatalf("slash menu = %q, want unavailable command marked", menu)
 	}

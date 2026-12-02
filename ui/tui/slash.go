@@ -62,9 +62,9 @@ type slashCommand struct {
 func defaultSlashCommands() []slashCommand {
 	return []slashCommand{
 		{
-			name:        "new",
-			description: textSlashCommandNew,
-			busyNotice:  textSlashNewBusy,
+			name:        "clear",
+			description: textSlashCommandClear,
+			busyNotice:  textSlashClearBusy,
 		},
 		{
 			name:        "resume",
@@ -353,7 +353,7 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			return nil
 		}
 		switch command.name {
-		case "new":
+		case "clear":
 			m.startNewSession()
 		case "resume":
 			m.slashMode = slashMenuSessionsLoading
