@@ -22,6 +22,8 @@ type toolViewArguments struct {
 	Glob string `json:"glob"`
 	// ChildTurnID 是发消息目标子轮次。
 	ChildTurnID string `json:"child_turn_id"`
+	// Name 是技能等按名称操作的请求参数。
+	Name string `json:"name"`
 }
 
 // renderToolBlock 渲染一次工具活动及其可展开输出。

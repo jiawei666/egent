@@ -27,6 +27,7 @@ egent 在终端中运行 ReAct 循环：模型决定下一步，egent 调用文�
 - [配置](#配置)
 - [使用](#使用)
 - [内置工具](#内置工具)
+- [技能与 MCP](#技能与-mcp)
 - [架构](#架构)
 - [上下文管理](#上下文管理)
 - [可观测性](#可观测性)
@@ -92,6 +93,15 @@ SQLite 消息日志 · 上下文压缩 · Langfuse trace
   缓冲耗尽时只关闭该订阅，不阻塞执行主循环。
 - **输入注入与子 Agent**：运行中的轮次可以接收补充输入；Runtime 支持创建独立
   会话的子轮次，并把结果回传父轮次。
+
+**可扩展能力**
+
+- **Agent Skills**：启动时从项目 `.agents/skills` 和用户 `~/.agents/skills` 发现
+  `SKILL.md`，把「名称 + 一行说明」清单注入运行时上下文，正文由 `skill` 工具按需
+  加载，避免一次性撑大提示词。
+- **MCP 服务器**：通过 `~/.egent/mcp.json` 接入 stdio 与 streamable HTTP 两类
+  MCP 服务器，其工具自动注册为 `mcp__<server>__<tool>`，与内置工具共用并发、
+  裁剪和持久化流程。
 
 **终端与可观测性**
 
@@ -295,6 +305,7 @@ go build -o egent .
 | `Alt+Enter` | 输入换行 |
 | `Ctrl+V` | 读取剪贴板图片或图片路径并生成 `[图片N]` 引用；没有图片时粘贴剪贴板文本 |
 | `/` | 打开斜杠命令菜单，当前提供 `/new`、`/resume` 和 `/subagent` |
+| `$` | 打开技能选择菜单，回车把 `$技能名` 填入输入框 |
 | `Esc` | 中断当前轮次（帮助面板打开时先关闭面板） |
 | `Tab` | 运行中把草稿排入队列；斜杠命令菜单中补全当前选择 |
 | `Home` / `End` | 跳到 transcript 顶部 / 底部 |
@@ -315,6 +326,11 @@ transcript 并回到空白界面，下一条消息发送时再创建新会话；
 恢复子会话时会使用它持久化的 Agent 类型和工具引用，因此不会因为恢复界面默认使用
 主 Agent 而重新获得 `subagent` 工具。
 命令菜单出现时，`Tab` 会把当前高亮命令补全到输入框，但不会直接执行。
+
+输入 `$` 会列出本次启动发现的技能，继续输入可按名称子串过滤；`↑↓` 选择、
+`Enter`（或 `Tab`）把 `$技能名` 填入输入框，`Esc` 取消。填入后可以接着描述
+任务再发送，例如 `$egent-npm-release 发布 0.4.0`；模型看到 `$技能名` 时会先调用
+`skill` 工具加载正文再执行。只有整段输入以 `$` 开头且不含空白时才会弹出菜单。
 启动界面本身不会写入会话记录；只有发送第一条非空消息时才创建新会话并启动
 首轮，因此反复打开后直接退出不会堆积空会话。
 
@@ -370,6 +386,9 @@ transcript 并回到空白界面，下一条消息发送时再创建新会话；
 | `edit` | 对单个文件做精确文本替换，每处 `oldText` 必须唯一匹配 | 独占 |
 | `write` | 创建或覆盖文件，自动创建父目录 | 独占 |
 
+另有 `skill` 工具（`skills/`）按名称加载技能正文，MCP 工具（`mcp/`）按配置注册，
+见 [技能与 MCP](#技能与-mcp)。
+
 `read` 的文本输出限制为 2000 行或 50KB（从头读取，超出时提示用 `offset` 继续）；
 图片会限制原始大小、像素和边长，必要时缩放并编码为 data URL；PDF 上限 10MB，
 以裸 base64 作为文档附件返回。`offset` 和 `limit` 只适用于文本文件。
@@ -390,6 +409,131 @@ Anthropic Messages 使用 `web_search_20250305` server tool。搜索由提供商
 展示；跨轮回传时跳过这些服务端块，避免重复搜索。该能力要求实际端点支持对应
 原生工具，OpenAI 兼容网关和 Anthropic 兼容服务不一定都支持。
 
+## 技能与 MCP
+
+### Agent Skills
+
+启动时按优先级扫描两类技能根目录：
+
+1. `~/.agents/skills`（用户级，优先级最低）
+2. 从仓库根目录到当前工作目录逐层的 `.agents/skills`，越靠近工作目录优先级越高
+
+每个根目录只扫描直接子项：含 `SKILL.md` 的子目录，或根目录下的单个 `.md` 文件。
+`SKILL.md` 使用 `---` 围栏的 frontmatter，`name`（小写 kebab-case）和
+`description` 必填；其余字段被忽略，嵌套字段不影响解析，`name` 也不要求与目录名
+一致。同名技能以后发现的为准，单个文件不合法只记录告警并跳过，不影响其他技能。
+
+技能清单以 `## Skills` 小节注入运行时上下文，只包含名称和一行说明（折叠换行并
+截断到 400 字）。用户在输入框输入 `$` 可以直接从这份清单里选一个技能，选中后得到
+`$技能名` 的引用；模型看到 `$技能名` 或任务与说明匹配时调用 `skill` 工具，工具
+返回完整正文和该技能目录，正文里的相对路径（`scripts/`、`references/` 等）以这个
+目录为基准。
+正文在每次调用时重新读取，编辑后无需重启；清单本身在启动时确定，新增技能需要
+重启会话。
+
+### MCP 服务器
+
+MCP 服务器配置在独立文件 `~/.egent/mcp.json`，可用 `EGENT_MCP_CONFIG` 指向其他
+路径。开发模式和用户模式都会读取它，文件不存在表示不启用；字段未知时直接报错。
+
+```json
+{
+  "startup_timeout_seconds": 45,
+  "tool_timeout_seconds": 120,
+  "servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    },
+    "remote": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {"Authorization": "Bearer {{MCP_TOKEN}}"}
+    }
+  }
+}
+```
+
+顶层字段对全部服务器生效：
+
+| 字段 | 说明 |
+| --- | --- |
+| `startup_timeout_seconds` | 握手与首次工具发现的超时，默认 30 秒，必须大于 0 |
+| `tool_timeout_seconds` | 单次工具调用超时，默认 60 秒；`0` 表示只受轮次取消约束 |
+
+服务器条目字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `enabled` | 是否启用该服务器，默认 `true` |
+| `transport` | `stdio` 或 `http`，留空时按 `command` / `url` 推断 |
+| `command`、`args`、`cwd` | stdio 传输的子进程命令、参数和工作目录；子进程继承 egent 的进程环境变量 |
+| `url`、`headers` | http 传输的端点与请求头 |
+| `enabled_tools`、`disabled_tools` | 工具白名单与黑名单，`disabled_tools` 最后生效 |
+
+`command`、`args`、`cwd`、`url` 和 `headers` 的值都支持 `{{VAR}}` 引用环境变量，
+在加载配置时展开，因此凭证不需要写进 `mcp.json`：
+
+```json
+{
+  "servers": {
+    "github": {
+      "command": "{{NPX}}",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "headers": {"Authorization": "Bearer {{GITHUB_TOKEN}}"}
+    }
+  }
+}
+```
+
+两类字段的缺值行为不同，取决于缺了之后还能不能正常连接：
+
+- `command`、`args`、`cwd`、`url` 引用的变量未设置时**直接报错**——少了这些值，
+  命令会变形或连到错误端点，静默继续只会更难排查。
+- `headers` 引用的变量未设置时**丢弃整条请求头**——不发这个头通常仍能连上，而
+  发 `Bearer ` 这种残缺值只会被服务端拒绝。
+
+占位符本身写错（`{{TOKEN`、`{{1TOKEN}}`）在两种字段上都直接报错，避免把字面量
+当成凭证发出去。
+
+展开只做一次：变量值里的 `{{...}}` 不会被继续展开。
+
+stdio 子进程通过 `exec` 直接启动，**不经过 shell**，因此 `command` 只能放一个
+可执行文件路径，参数一律放进 `args`；`|`、`&&`、引号都不会被解释。变量值本身
+带空格没有问题（它仍然是一个路径或一个参数），但不要把两个值拼进 `command`：
+
+```json
+{"command": "{{NPX}} {{FLAGS}}", "args": []}   // 错：会去找名为 "npx -y" 的文件
+{"command": "{{NPX}}", "args": ["{{FLAGS}}"]}  // 对
+```
+
+启动时并发连接全部已启用服务器，「连接成功且首次列出工具完成」才算就绪。连不上
+或列工具失败的服务器只跳过其工具，不阻断启动；配置本身非法（缺少 `command`、
+`url`，传输方式不认识等）则直接报错，不静默忽略。加载结果展示在 TUI 欢迎页上（字标下方的第一块，随对话内容一起上移）：
+
+```text
+MCP 2 个服务器 · 20 个工具
+MCP 未连接：github（mcp: connect server "github": executable file not found in $PATH）
+```
+
+就绪的服务器只报数量和工具数，未连上的逐条列出原因，避免 MCP 失败变成无声降级；
+进程日志里同时留有告警。窄屏下过长的失败原因会被截断。
+
+工具在模型侧的命名是 `mcp__<server>__<tool>`；服务器名限定
+`^[A-Za-z0-9_-]{1,32}$`，合并后超过 64 个字符或含非法字符时会清理并追加 12 位
+稳定哈希，避免不同服务器的同名工具互相覆盖，调用时仍使用服务器侧原始工具名。
+
+并发判定沿用通用规则：默认独占，只有工具自己声明 `readOnlyHint` 时才允许与其他
+工具并发。并发能力以工具为单位判定，不提供服务级开关——同一个第三方服务器的不同
+工具是否可并发往往不一样，服务级开关只能整体放开或整体收起。
+
+工具结果按 text、image、audio、resource、resource_link 分类投影：文本原样拼接，
+图片经 `pkg/imageproc` 缩放后作为图片附件，音频、二进制资源和未知类型降级为显式
+文本说明，`isError` 保留为失败结果。
+
+MCP 的 resources 订阅、prompts、sampling、elicitation 和 roots 暂未实现；客户端
+不向服务器声明这些能力。工具列表变更通知也不做自动刷新，修改服务器配置后需要
+重启 egent。
+
 ## 架构
 
 ```text
@@ -401,12 +545,15 @@ main.go                 启动、配置加载与依赖装配
 ├── runtime/            会话与轮次生命周期、事件广播、输入注入、子 Agent
 ├── llm/                OpenAI Responses / Anthropic Messages 适配
 ├── prompts/            系统提示词模板、运行时上下文和 AGENTS.md 注入
+├── skills/             Agent Skills 发现、清单渲染与 skill 工具
+├── mcp/                MCP 客户端、工具命名与结果投影
 ├── tools/              read、ls、find、grep、bash、edit、write
 ├── storage/sqlite/     SQLite 连接、Goose 迁移、实体仓储
 ├── observability/      OTLP / Langfuse 导出与观测中间件
 ├── ui/tui/             Bubble Tea 终端界面
 ├── pkg/errors/         可跨包匹配的哨兵错误
-└── pkg/imageproc/      图片尺寸预算、缩放和 data URL 编码
+├── pkg/imageproc/      图片尺寸预算、缩放和 data URL 编码
+└── pkg/workspace/      仓库根目录与逐层目录解析
 ```
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用 `domain`
@@ -625,6 +772,13 @@ npm 命令，缺少登录时直接失败。真实发布成功结束后脚本会�
 - 子 Agent 是 Runtime 能力，默认 TUI 装配尚未注册子 Agent 工具。
 - 链路追踪只支持 OTLP/HTTP，不支持 OTLP/gRPC；内容采集开启后，提示词、工具参数
   与结果、模型输出会复制到 Langfuse。
+- 技能清单在启动时一次性生成，运行中新增或删除技能需要重启；`skill` 工具读取的
+  正文本身每次调用都会重新读盘。恢复历史会话时按当前分支的 `.agents/skills`
+  重新发现，不保存技能快照。`$` 技能菜单只在整段输入以 `$` 开头且不含空白时弹出，
+  不支持在句子中间引用技能。
+- MCP 服务器在启动时连接，之后不自动响应 `tools/list_changed`；修改 `mcp.json`
+  需要重启。恢复历史会话时按当前配置解析工具，服务器不存在或工具已移除的引用
+  会被跳过。
 - 模型调用需要真实 `.env`/环境变量和可用的提供商接口，单元测试不会覆盖真实调用。
 
 ## 相关文档

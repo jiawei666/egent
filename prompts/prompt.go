@@ -12,6 +12,8 @@ import (
 	"text/template"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jiawei666/egent/pkg/workspace"
 )
 
 const (
@@ -30,6 +32,8 @@ type RuntimeOptions struct {
 	Shell string
 	// StartedAt 是当前应用实例的启动时间。
 	StartedAt time.Time
+	// SkillsCatalog 是已渲染的技能清单小节；为空时不注入技能说明。
+	SkillsCatalog string
 }
 
 // instructionFile 保存一个待注入模型的 AGENTS.md 文件。
@@ -77,7 +81,7 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 		startedAt = time.Now()
 	}
 
-	root, err := repositoryRoot(absoluteDirectory)
+	root, err := workspace.RepositoryRoot(absoluteDirectory)
 	if err != nil {
 		return "", err
 	}
@@ -116,6 +120,12 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 		fmt.Fprintf(&builder, "- Git repository root: `%s`\n", root)
 	}
 
+	if catalog := strings.TrimSpace(options.SkillsCatalog); catalog != "" {
+		builder.WriteString("\n")
+		builder.WriteString(catalog)
+		builder.WriteString("\n")
+	}
+
 	if len(instructions) > 0 {
 		builder.WriteString("\n## AGENTS.md instructions\n\n")
 		builder.WriteString(
@@ -130,30 +140,9 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 	return strings.TrimRight(builder.String(), "\n") + "\n", nil
 }
 
-// repositoryRoot 从起始目录向上查找包含 .git 的目录。
-func repositoryRoot(start string) (string, error) {
-	directory := filepath.Clean(start)
-	for {
-		_, err := os.Stat(filepath.Join(directory, ".git"))
-		switch {
-		case err == nil:
-			return directory, nil
-		case errors.Is(err, os.ErrNotExist):
-		default:
-			return "", fmt.Errorf("prompts: stat repository marker: %w", err)
-		}
-
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			return "", nil
-		}
-		directory = parent
-	}
-}
-
 // loadAgentInstructions 按仓库根目录到工作目录的顺序读取 AGENTS.md。
 func loadAgentInstructions(root, workingDirectory string) ([]instructionFile, error) {
-	directories, err := directoriesBetween(root, workingDirectory)
+	directories, err := workspace.Directories(root, workingDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -204,38 +193,6 @@ func loadAgentInstructions(root, workingDirectory string) ([]instructionFile, er
 		}
 	}
 	return files, nil
-}
-
-// directoriesBetween 返回从根目录到工作目录的逐层目录列表。
-func directoriesBetween(root, workingDirectory string) ([]string, error) {
-	workingDirectory = filepath.Clean(workingDirectory)
-	if root == "" {
-		return []string{workingDirectory}, nil
-	}
-	root = filepath.Clean(root)
-
-	relative, err := filepath.Rel(root, workingDirectory)
-	if err != nil {
-		return nil, fmt.Errorf("prompts: resolve working directory relative to root: %w", err)
-	}
-	if relative == ".." ||
-		strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-		return []string{workingDirectory}, nil
-	}
-
-	directories := []string{root}
-	current := root
-	if relative == "." {
-		return directories, nil
-	}
-	for _, part := range strings.Split(relative, string(os.PathSeparator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		current = filepath.Join(current, part)
-		directories = append(directories, current)
-	}
-	return directories, nil
 }
 
 // truncateUTF8 在字节上限内截断文本并保持 UTF-8 边界。

@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
+	"github.com/jiawei666/egent/skills"
 )
 
 // Client 是 TUI 使用的最小 Runtime 操作集合。
@@ -55,6 +56,14 @@ type Options struct {
 	GitBranch string
 	// LogPath 是进程日志文件路径。
 	LogPath string
+	// Skills 是输入框以 $ 引用时可选择的技能清单。
+	Skills []skills.Skill
+	// MCPReadyServers 是启动时成功连接的 MCP 服务器数量。
+	MCPReadyServers int
+	// MCPTools 是 MCP 服务器提供的工具数量。
+	MCPTools int
+	// MCPFailures 是未连接成功的 MCP 服务器说明。
+	MCPFailures []string
 }
 
 // Run 启动 Bubble Tea 程序；会话在首条消息发送时才创建。

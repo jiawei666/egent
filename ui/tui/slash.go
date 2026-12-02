@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/skills"
 )
 
 const (
@@ -35,6 +36,8 @@ const (
 	slashMenuSubagentsLoading
 	// slashMenuSubagents 表示正在查看当前会话的子代理会话。
 	slashMenuSubagents
+	// slashMenuSkills 表示正在选择 $ 引用的技能。
+	slashMenuSkills
 )
 
 // slashCommand 是输入框可执行的斜杠命令。
@@ -115,9 +118,26 @@ func (m *model) alignSlashSelection(matches []slashCommand) {
 
 // syncSlashMenu 根据输入框内容更新命令菜单的候选和显隐状态。
 func (m *model) syncSlashMenu() {
-	if m.slashMode != slashMenuHidden && m.slashMode != slashMenuCommands {
+	switch m.slashMode {
+	case slashMenuHidden, slashMenuCommands, slashMenuSkills:
+	default:
 		return
 	}
+
+	// $ 前缀用于选择技能，其余斜杠命令仍由 / 前缀触发。
+	if _, ok := m.skillMentionQuery(); ok {
+		choices := m.matchingSkillChoices()
+		if len(choices) == 0 {
+			m.slashMode = slashMenuHidden
+			m.skillSelection = 0
+			return
+		}
+		m.slashMode = slashMenuSkills
+		m.helpVisible = false
+		m.skillSelection = min(max(0, m.skillSelection), len(choices)-1)
+		return
+	}
+
 	matches := m.matchingSlashCommands()
 	if len(matches) == 0 {
 		m.slashMode = slashMenuHidden
@@ -146,10 +166,39 @@ func (m *model) matchingSlashCommands() []slashCommand {
 	return matches
 }
 
+// skillMentionQuery 返回输入框中 $ 开头的技能查询词。
+//
+// 只有整段输入以 $ 开头且不含空白时才算技能引用，与 / 命令的触发条件一致。
+func (m *model) skillMentionQuery() (string, bool) {
+	value := m.composer.Value()
+	if !strings.HasPrefix(value, "$") || strings.ContainsAny(value, "\r\n \t") {
+		return "", false
+	}
+	return strings.ToLower(strings.TrimPrefix(value, "$")), true
+}
+
+// matchingSkillChoices 返回名称包含查询词的技能。
+//
+// 技能名通常带项目前缀（如 egent-npm-release），用子串匹配才能只键入
+// release 就找到它。
+func (m *model) matchingSkillChoices() []skills.Skill {
+	query, ok := m.skillMentionQuery()
+	if !ok {
+		return nil
+	}
+	matches := make([]skills.Skill, 0, len(m.skillChoices))
+	for _, skill := range m.skillChoices {
+		if strings.Contains(strings.ToLower(skill.Name), query) {
+			matches = append(matches, skill)
+		}
+	}
+	return matches
+}
+
 // slashMenuVisible 报告是否需要拦截回车和上下键。
 func (m *model) slashMenuVisible() bool {
 	switch m.slashMode {
-	case slashMenuCommands, slashMenuSessionsLoading,
+	case slashMenuCommands, slashMenuSkills, slashMenuSessionsLoading,
 		slashMenuSessions, slashMenuResuming,
 		slashMenuSubagentsLoading, slashMenuSubagents:
 		return true
@@ -158,7 +207,7 @@ func (m *model) slashMenuVisible() bool {
 	}
 }
 
-// moveSlashSelection 在斜杠命令或会话列表中移动选中项。
+// moveSlashSelection 在斜杠命令、技能或会话列表中移动选中项。
 func (m *model) moveSlashSelection(delta int) bool {
 	switch m.slashMode {
 	case slashMenuCommands:
@@ -174,6 +223,13 @@ func (m *model) moveSlashSelection(delta int) bool {
 				break
 			}
 		}
+		return true
+	case slashMenuSkills:
+		matches := m.matchingSkillChoices()
+		if len(matches) == 0 {
+			return true
+		}
+		m.skillSelection = wrapSelection(m.skillSelection, delta, len(matches))
 		return true
 	case slashMenuSessions, slashMenuSubagents:
 		if len(m.sessionChoices) == 0 {
@@ -194,6 +250,9 @@ func (m *model) moveSlashSelection(delta int) bool {
 
 // completeSlashSelection 把当前选中的斜杠命令补全到输入框。
 func (m *model) completeSlashSelection() bool {
+	if m.slashMode == slashMenuSkills {
+		return m.insertSelectedSkill()
+	}
 	if m.slashMode != slashMenuCommands {
 		return false
 	}
@@ -233,7 +292,7 @@ func (m *model) cancelSlashMenu() {
 		m.sessionSelection = 0
 		m.sessionError = nil
 		m.setComposerValue("/subagent")
-	case slashMenuCommands:
+	case slashMenuCommands, slashMenuSkills:
 		m.closeSlashMenu(true)
 	}
 }
@@ -245,6 +304,7 @@ func (m *model) closeSlashMenu(clearInput bool) {
 	m.sessionChoices = nil
 	m.sessionSelection = 0
 	m.sessionError = nil
+	m.skillSelection = 0
 	if clearInput {
 		m.composer.Reset()
 		m.resetInputHistoryNavigation()
@@ -262,6 +322,9 @@ func (m *model) setComposerValue(value string) {
 // acceptSlashSelection 执行当前选中的斜杠命令或恢复会话。
 func (m *model) acceptSlashSelection() tea.Cmd {
 	switch m.slashMode {
+	case slashMenuSkills:
+		m.insertSelectedSkill()
+		return nil
 	case slashMenuCommands:
 		matches := m.matchingSlashCommands()
 		if len(matches) == 0 {
@@ -323,6 +386,19 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 		return m.resumeSessionCommand(session.ID)
 	}
 	return nil
+}
+
+// insertSelectedSkill 把选中的技能以 $name 形式填入输入框。
+//
+// 只做补全不直接提交，用户可以继续补充任务描述再发送。
+func (m *model) insertSelectedSkill() bool {
+	matches := m.matchingSkillChoices()
+	if len(matches) == 0 {
+		return false
+	}
+	m.setComposerValue("$" + matches[m.skillSelection].Name + " ")
+	m.closeSlashMenu(false)
+	return true
 }
 
 // startNewSession 关闭当前会话，回到等待懒创建的新会话状态。
@@ -531,6 +607,30 @@ func (m *model) slashMenuView(width int) string {
 		}
 		lines = append(lines, prefix+m.theme.faint.Render(
 			ansi.Truncate(hint, menuWidth, "…"),
+		))
+	case slashMenuSkills:
+		lines = append(lines, prefix+m.theme.tool.Render(
+			ansi.Truncate(textSlashSkillTitle, menuWidth, "…"),
+		))
+		choices := m.matchingSkillChoices()
+		start, end := sessionChoiceWindow(m.skillSelection, len(choices))
+		for index := start; index < end; index++ {
+			body := choices[index].Name
+			if description := oneLine(choices[index].Description); description != "" {
+				body += "  " + description
+			}
+			if index == m.skillSelection {
+				lines = append(
+					lines,
+					m.slashSelectedLine(prefix, "› "+body, menuWidth),
+				)
+				continue
+			}
+			line := ansi.Truncate("  "+body, menuWidth, "…")
+			lines = append(lines, prefix+m.theme.muted.Render(line))
+		}
+		lines = append(lines, prefix+m.theme.faint.Render(
+			ansi.Truncate(textSlashSkillsHint, menuWidth, "…"),
 		))
 	case slashMenuSessionsLoading:
 		lines = append(lines, prefix+m.theme.muted.Render(

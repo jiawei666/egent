@@ -15,6 +15,17 @@ func TestToolActivityTitleUsesEGENTLanguage(t *testing.T) {
 		detail string
 	}{
 		{
+			name:      "skill",
+			arguments: toolViewArguments{Name: "egent-npm-release"},
+			title:     "加载技能",
+			detail:    "egent-npm-release",
+		},
+		{
+			name:   "mcp__github__create_issue",
+			title:  "调用 MCP",
+			detail: "github/create_issue",
+		},
+		{
 			name:      "read",
 			arguments: toolViewArguments{Path: "main.go"},
 			title:     "读取 main.go",

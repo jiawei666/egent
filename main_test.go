@@ -2,12 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	mcpgo "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/tools"
 )
 
 // TestSetupProcessLogWritesStandardAndStructuredLogs 验证标准日志和 slog
@@ -122,5 +131,153 @@ func TestRunConfigInitWritesTemplate(t *testing.T) {
 	}
 	if _, err := runCommand([]string{"config", "init", "--force"}, &out); err != nil {
 		t.Fatalf("config init --force error = %v", err)
+	}
+}
+
+// TestMCPHelperProcess 在子进程中充当 MCP 服务器，供装配测试使用。
+func TestMCPHelperProcess(t *testing.T) {
+	if os.Getenv("EGENT_MAIN_MCP_HELPER") != "1" {
+		return
+	}
+	server := mcpgo.NewServer(&mcpgo.Implementation{
+		Name:    "helper",
+		Version: "1.0.0",
+	}, nil)
+	server.AddTool(&mcpgo.Tool{
+		Name:        "echo",
+		Description: "Echo the given text.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{"text":{"type":"string"}},
+			"required":["text"]
+		}`),
+	}, func(
+		context.Context,
+		*mcpgo.CallToolRequest,
+	) (*mcpgo.CallToolResult, error) {
+		return &mcpgo.CallToolResult{
+			Content: []mcpgo.Content{&mcpgo.TextContent{Text: "echoed"}},
+		}, nil
+	})
+	if err := server.Run(context.Background(), &mcpgo.StdioTransport{}); err != nil {
+		t.Fatalf("run helper server: %v", err)
+	}
+}
+
+// TestRegisterMCPToolsAddsServerTools 验证 MCP 配置转换后同时注册到主/子 Agent
+// 的工具目录，并且模型侧工具名带服务器前缀。
+func TestRegisterMCPToolsAddsServerTools(t *testing.T) {
+	// 子进程直接继承本进程环境变量，不需要逐服务器配置 env。
+	t.Setenv("EGENT_MAIN_MCP_HELPER", "1")
+
+	app := &application{cfg: config.Config{
+		MCP: config.MCP{
+			StartupTimeout: config.Duration(60 * time.Second),
+			ToolTimeout:    config.Duration(10 * time.Second),
+			Servers: []config.MCPServer{{
+				Name:      "helper",
+				Transport: config.MCPTransportStdio,
+				Command:   os.Args[0],
+				Args:      []string{"-test.run=TestMCPHelperProcess"},
+			}},
+		},
+	}}
+
+	mainTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create main tools: %v", err)
+	}
+	subagentTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create subagent tools: %v", err)
+	}
+
+	if err := app.registerMCPTools(
+		context.Background(),
+		mainTools,
+		subagentTools,
+	); err != nil {
+		t.Fatalf("register mcp tools: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := app.close(); err != nil {
+			t.Fatalf("close application: %v", err)
+		}
+	})
+
+	const toolName = "mcp__helper__echo"
+	if !mainTools.Has(toolName) {
+		t.Fatalf("main tools are missing %s", toolName)
+	}
+	if !subagentTools.Has(toolName) {
+		t.Fatalf("subagent tools are missing %s", toolName)
+	}
+
+	tool, _ := mainTools.Lookup(toolName)
+	result := mainTools.Execute(
+		context.Background(),
+		domain.ToolExecutionContext{},
+		tool.Definition().Name,
+		json.RawMessage(`{"text":"hello"}`),
+	)
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %s", result.Content)
+	}
+	if result.Content != "echoed" {
+		t.Fatalf("unexpected tool content: %q", result.Content)
+	}
+
+	// 成功连接的服务器进入就绪列表，没有失败项。
+	if servers := app.mcpClient.Servers(); len(servers) != 1 || servers[0] != "helper" {
+		t.Fatalf("unexpected ready servers: %v", servers)
+	}
+	if failures := app.mcpFailures(); len(failures) != 0 {
+		t.Fatalf("unexpected failures: %v", failures)
+	}
+}
+
+// TestRegisterMCPToolsListsFailedServers 验证连不上的服务器会被单独列出。
+func TestRegisterMCPToolsListsFailedServers(t *testing.T) {
+	app := &application{cfg: config.Config{
+		MCP: config.MCP{Servers: []config.MCPServer{
+			{
+				Name:      "worker",
+				Transport: config.MCPTransportStdio,
+				Command:   "egent-command-that-does-not-exist",
+			},
+		}},
+	}}
+
+	mainTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create main tools: %v", err)
+	}
+	if err := app.registerMCPTools(context.Background(), mainTools, mainTools); err != nil {
+		t.Fatalf("register mcp tools: %v", err)
+	}
+	t.Cleanup(func() { _ = app.close() })
+
+	if servers := app.mcpClient.Servers(); len(servers) != 0 {
+		t.Fatalf("unexpected ready servers: %v", servers)
+	}
+	failures := app.mcpFailures()
+	if len(failures) != 1 || !strings.HasPrefix(failures[0], "worker（") {
+		t.Fatalf("unexpected failures: %v", failures)
+	}
+}
+
+// TestRegisterMCPToolsWithoutServersIsNoop 验证未配置服务器时不注册任何工具。
+func TestRegisterMCPToolsWithoutServersIsNoop(t *testing.T) {
+	app := &application{}
+	mainTools, err := tools.New()
+	if err != nil {
+		t.Fatalf("create main tools: %v", err)
+	}
+	before := len(mainTools.Definitions())
+	if err := app.registerMCPTools(context.Background(), mainTools, mainTools); err != nil {
+		t.Fatalf("register mcp tools: %v", err)
+	}
+	if got := len(mainTools.Definitions()); got != before {
+		t.Fatalf("unexpected tool count: %d", got)
 	}
 }

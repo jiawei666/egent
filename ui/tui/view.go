@@ -155,13 +155,38 @@ func (m *model) welcomeView(width int) string {
 		)),
 		logoWidth,
 	), "  ")
-	return strings.Join([]string{
-		"",
-		logo,
-		subtitle,
-		"",
-		hint,
-	}, "\n")
+	lines := []string{"", logo, subtitle, "", hint}
+	if mcp := m.welcomeMCPLines(width - 2); len(mcp) > 0 {
+		lines = append(lines, "")
+		lines = append(lines, prefixLines(centerWelcomeLines(
+			strings.Join(mcp, "\n"),
+			logoWidth,
+		), "  "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// welcomeMCPLines 渲染欢迎页里的 MCP 加载结果。
+//
+// 就绪的服务器只报数量和工具数，未连上的逐条列出，避免启动失败没有痕迹。
+func (m *model) welcomeMCPLines(width int) []string {
+	if m.mcpReadyServers == 0 && len(m.mcpFailures) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(m.mcpFailures)+1)
+	if m.mcpReadyServers > 0 {
+		lines = append(lines, m.theme.muted.Render(truncateWelcomeText(
+			fmt.Sprintf(textWelcomeMCPReady, m.mcpReadyServers, m.mcpTools),
+			width,
+		)))
+	}
+	for _, failure := range m.mcpFailures {
+		lines = append(lines, m.theme.error.Render(truncateWelcomeText(
+			fmt.Sprintf(textWelcomeMCPFailure, failure),
+			width,
+		)))
+	}
+	return lines
 }
 
 // needsBlockGap 报告两类相邻 transcript 块之间是否需要空行。

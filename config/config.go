@@ -112,6 +112,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	mcpConfig, err := loadMCPConfig(configDir)
+	if err != nil {
+		return Config{}, err
+	}
+
 	databasePath := expandUserPath(pickString(
 		env("EGENT_SQLITE_PATH", ""),
 		settings.Storage.Database,
@@ -149,6 +154,7 @@ func Load() (Config, error) {
 		},
 		Context:       contextConfig,
 		Observability: observabilityConfig,
+		MCP:           mcpConfig,
 	}
 
 	Default = cfg

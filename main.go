@@ -19,9 +19,11 @@ import (
 	"github.com/jiawei666/egent/contextmgr"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/llm"
+	"github.com/jiawei666/egent/mcp"
 	"github.com/jiawei666/egent/observability"
 	"github.com/jiawei666/egent/prompts"
 	"github.com/jiawei666/egent/runtime"
+	"github.com/jiawei666/egent/skills"
 	"github.com/jiawei666/egent/storage/sqlite/database"
 	"github.com/jiawei666/egent/tools"
 	"github.com/jiawei666/egent/ui/tui"
@@ -86,6 +88,10 @@ type application struct {
 	summarizer *contextmgr.LLMSummarizer
 	// middlewares 是按注册顺序应用的中间件。
 	middlewares []agent.Middleware
+	// skills 是本次启动可用的技能目录。
+	skills *skills.Catalog
+	// mcpClient 保存 MCP 服务器连接，未配置时为空。
+	mcpClient *mcp.Client
 	// shutdownTrace 关闭链路追踪，未启用追踪时为空。
 	shutdownTrace func(context.Context) error
 	// closeLog 关闭进程日志文件。
@@ -110,7 +116,7 @@ func run(ctx context.Context) (runErr error) {
 		runErr = errors.Join(runErr, app.close())
 	}()
 
-	manager, err := app.newManager()
+	manager, err := app.newManager(ctx)
 	if err != nil {
 		return err
 	}
@@ -170,10 +176,24 @@ func newApplication(
 	if err != nil {
 		return nil, err
 	}
+	homeDirectory, err := os.UserHomeDir()
+	if err != nil {
+		slog.Warn("resolve home directory for skills", "error", err)
+		homeDirectory = ""
+	}
+	app.skills, err = skills.Load(skills.Options{
+		WorkingDirectory: app.workingDirectory,
+		HomeDirectory:    homeDirectory,
+	})
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("skills loaded", "count", len(app.skills.List()))
 	app.runtimeContext, err = prompts.BuildRuntimeContext(prompts.RuntimeOptions{
 		WorkingDirectory: app.workingDirectory,
 		Shell:            "bash",
 		StartedAt:        app.startedAt,
+		SkillsCatalog:    app.skills.PromptSection(),
 	})
 	if err != nil {
 		return nil, err
@@ -218,9 +238,13 @@ func (a *application) attachObservability(ctx context.Context) (domain.LLM, erro
 	return provider.WrapLLM(a.model, "generation compaction"), nil
 }
 
-// close 按启动的逆序关闭链路追踪、数据库和进程日志。
+// close 按启动的逆序关闭 MCP 连接、链路追踪、数据库和进程日志。
 func (a *application) close() error {
 	var closeErr error
+	if a.mcpClient != nil {
+		closeErr = errors.Join(closeErr, a.mcpClient.Close())
+		a.mcpClient = nil
+	}
 	if a.shutdownTrace != nil {
 		ctx, cancel := context.WithTimeout(
 			context.Background(),
@@ -289,11 +313,33 @@ func (a *application) newAgentFactory(
 }
 
 // newManager 创建主/子 Agent，注册工具和 subagent 入口，返回可用的 Runtime。
-func (a *application) newManager() (*runtime.Manager, error) {
+func (a *application) newManager(ctx context.Context) (*runtime.Manager, error) {
 	mainToolRegistry, err := tools.New()
 	if err != nil {
 		return nil, fmt.Errorf("create tools: %w", err)
 	}
+	// 子 Agent 使用独立的工具注册表，只包含内置编码工具，
+	// 避免子轮次再次拿到 subagent 工具形成无限嵌套。
+	subagentToolRegistry, err := tools.New()
+	if err != nil {
+		return nil, fmt.Errorf("create subagent tools: %w", err)
+	}
+
+	// MCP 工具和技能工具在 Agent 创建前注册，保证会话工具快照完整。
+	if err := a.registerMCPTools(ctx, mainToolRegistry, subagentToolRegistry); err != nil {
+		return nil, err
+	}
+	// 没有发现技能时不注册 skill 工具，避免向模型暴露无法使用的入口。
+	if !a.skills.Empty() {
+		skillTool := skills.NewTool(a.skills)
+		if err := mainToolRegistry.Register(skillTool); err != nil {
+			return nil, fmt.Errorf("register skill tool: %w", err)
+		}
+		if err := subagentToolRegistry.Register(skillTool); err != nil {
+			return nil, fmt.Errorf("register subagent skill tool: %w", err)
+		}
+	}
+
 	mainContextManager, err := contextmgr.NewManager(a.contextConfig)
 	if err != nil {
 		return nil, fmt.Errorf("create context manager: %w", err)
@@ -308,12 +354,6 @@ func (a *application) newManager() (*runtime.Manager, error) {
 		return nil, fmt.Errorf("create agent: %w", err)
 	}
 
-	// 子 Agent 使用独立的工具注册表，只包含内置编码工具，
-	// 避免子轮次再次拿到 subagent 工具形成无限嵌套。
-	subagentToolRegistry, err := tools.New()
-	if err != nil {
-		return nil, fmt.Errorf("create subagent tools: %w", err)
-	}
 	subagentContextManager, err := contextmgr.NewManager(a.contextConfig)
 	if err != nil {
 		return nil, fmt.Errorf("create subagent context manager: %w", err)
@@ -378,6 +418,57 @@ func (a *application) newManager() (*runtime.Manager, error) {
 	return manager, nil
 }
 
+// registerMCPTools 连接配置的 MCP 服务器，并把其工具加入主/子 Agent 注册表。
+func (a *application) registerMCPTools(
+	ctx context.Context,
+	mainRegistry *domain.ToolRegistry,
+	subagentRegistry *domain.ToolRegistry,
+) error {
+	if len(a.cfg.MCP.Servers) == 0 {
+		return nil
+	}
+
+	client, err := mcp.New(ctx, a.cfg.MCP, mcp.Options{Version: version})
+	if err != nil {
+		return fmt.Errorf("connect mcp servers: %w", err)
+	}
+
+	mcpTools := client.Tools()
+	for _, tool := range mcpTools {
+		if err := mainRegistry.Register(tool); err != nil {
+			_ = client.Close()
+			return fmt.Errorf("register mcp tool: %w", err)
+		}
+		if err := subagentRegistry.Register(tool); err != nil {
+			_ = client.Close()
+			return fmt.Errorf("register subagent mcp tool: %w", err)
+		}
+	}
+
+	a.mcpClient = client
+	slog.Info(
+		"mcp tools registered",
+		"servers", client.Servers(),
+		"tools", len(mcpTools),
+	)
+	return nil
+}
+
+// mcpFailures 返回未连接成功的 MCP 服务器说明，供欢迎页展示。
+func (a *application) mcpFailures() []string {
+	if a.mcpClient == nil {
+		return nil
+	}
+	failures := make([]string, 0, len(a.mcpClient.Failures()))
+	for _, failure := range a.mcpClient.Failures() {
+		failures = append(
+			failures,
+			fmt.Sprintf("%s（%v）", failure.Name, failure.Err),
+		)
+	}
+	return failures
+}
+
 // runTUI 启动终端界面，并把取消视为正常退出。
 func (a *application) runTUI(ctx context.Context, manager *runtime.Manager) error {
 	uiErr := tui.Run(ctx, manager, tui.Options{
@@ -388,6 +479,10 @@ func (a *application) runTUI(ctx context.Context, manager *runtime.Manager) erro
 		ContextWindow:      a.cfg.LLM.ContextWindow,
 		WorkingDirectory:   a.workingDirectory,
 		LogPath:            a.logPath,
+		Skills:             a.skills.List(),
+		MCPReadyServers:    len(a.mcpClient.Servers()),
+		MCPTools:           len(a.mcpClient.Tools()),
+		MCPFailures:        a.mcpFailures(),
 	})
 	if errors.Is(uiErr, context.Canceled) {
 		slog.Info("tui canceled")

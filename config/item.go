@@ -34,6 +34,8 @@ type Config struct {
 	Context Context
 	// Observability 是 Langfuse/OTLP 链路追踪配置。
 	Observability Observability
+	// MCP 是外部 MCP 服务器配置。
+	MCP MCP
 }
 
 // Default 由 Load 填充一次，供应用其他部分引用。
@@ -118,4 +120,53 @@ type Observability struct {
 	CaptureContent bool
 	// SampleRatio 是根 trace 的采样比例，范围是 [0, 1]。
 	SampleRatio float64
+}
+
+// MCP 保存外部 MCP 服务器配置。
+type MCP struct {
+	// File 是实际读取的 MCP 配置文件路径。
+	File string
+	// StartupTimeout 是握手和首次工具发现的超时，对所有服务器生效。
+	StartupTimeout Duration
+	// ToolTimeout 是单次工具调用的超时，零值表示不额外限制，对所有服务器生效。
+	ToolTimeout Duration
+	// Servers 是已启用服务器，按名称排序。
+	Servers []MCPServer
+}
+
+// MCPTransport 标识 MCP 服务器的传输方式。
+type MCPTransport string
+
+const (
+	// MCPTransportStdio 表示通过子进程标准输入输出通信。
+	MCPTransportStdio MCPTransport = "stdio"
+	// MCPTransportHTTP 表示通过 streamable HTTP 端点通信。
+	MCPTransportHTTP MCPTransport = "http"
+)
+
+// MCPServer 描述一个 MCP 服务器的连接和工具策略。
+//
+// 该结构体同时是 mcp.json 中一条服务器配置和运行配置：解析时先填入默认值
+// 再覆盖用户填写的字段，随后补齐传输推断、请求头和环境变量路径。
+type MCPServer struct {
+	// Name 是服务器名称，也是工具名前缀；取自 mcp.json 中的键。
+	Name string `json:"-"`
+	// Enabled 表示是否启用该服务器，默认 true；仅在解析配置时生效。
+	Enabled bool `json:"enabled"`
+	// Transport 是传输方式，留空时按 command 或 url 推断。
+	Transport MCPTransport `json:"transport"`
+	// Command 是 stdio 传输启动的可执行文件。
+	Command string `json:"command"`
+	// Args 是 stdio 传输的启动参数。
+	Args []string `json:"args"`
+	// Cwd 是 stdio 子进程的工作目录。
+	Cwd string `json:"cwd"`
+	// URL 是 http 传输的服务端点。
+	URL string `json:"url"`
+	// Headers 是 http 传输附加的请求头，值支持 {{VAR}} 环境变量引用。
+	Headers map[string]string `json:"headers"`
+	// EnabledTools 非空时只暴露列出的工具。
+	EnabledTools []string `json:"enabled_tools"`
+	// DisabledTools 列出始终不暴露的工具。
+	DisabledTools []string `json:"disabled_tools"`
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
+	"github.com/jiawei666/egent/skills"
 )
 
 // model 是 Bubble Tea 的终端界面状态。
@@ -148,6 +149,16 @@ type model struct {
 	sessionChoices []domain.Session
 	// sessionSelection 是恢复会话选择器的选中项。
 	sessionSelection int
+	// skillChoices 是 $ 技能选择器中的技能清单。
+	skillChoices []skills.Skill
+	// skillSelection 是 $ 技能选择器的选中项。
+	skillSelection int
+	// mcpReadyServers 是启动时成功连接的 MCP 服务器数量。
+	mcpReadyServers int
+	// mcpTools 是 MCP 服务器提供的工具数量。
+	mcpTools int
+	// mcpFailures 是未连接成功的 MCP 服务器说明。
+	mcpFailures []string
 	// sessionError 是恢复会话选择器的加载或操作错误。
 	sessionError error
 	// resumeOrigin 是进入恢复流程前所在的会话列表，用于失败时回到原列表。
@@ -211,6 +222,10 @@ func newModel(
 		eventGeneration:    1,
 		imageGeneration:    1,
 		slashCommands:      defaultSlashCommands(),
+		skillChoices:       options.Skills,
+		mcpReadyServers:    options.MCPReadyServers,
+		mcpTools:           options.MCPTools,
+		mcpFailures:        append([]string(nil), options.MCPFailures...),
 		writeClipboard:     clipboard.WriteAll,
 		readClipboardImage: readClipboardImage,
 		readClipboardText:  clipboard.ReadAll,

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
+	"github.com/jiawei666/egent/skills"
 )
 
 // slashTestClient 是斜杠命令和会话恢复测试使用的假 Runtime 客户端。
@@ -907,5 +908,103 @@ func TestSlashSubagentResumesChildSession(t *testing.T) {
 	}
 	if transcript := plainTranscript(current); !strings.Contains(transcript, "child question") {
 		t.Fatalf("transcript = %q, want child history", transcript)
+	}
+}
+
+// TestDollarPrefixListsSkills 验证输入 $ 前缀会列出技能并支持过滤。
+func TestDollarPrefixListsSkills(t *testing.T) {
+	current := testModel(t)
+	current.skillChoices = []skills.Skill{
+		{Name: "egent-npm-release", Description: "Release egent to npm."},
+		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
+	}
+
+	current.composer.SetValue("$")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	if current.slashMode != slashMenuSkills {
+		t.Fatalf("slash mode = %d, want skill menu", current.slashMode)
+	}
+	menu := ansi.Strip(current.slashMenuView(current.width))
+	for _, want := range []string{
+		textSlashSkillTitle,
+		"egent-npm-release",
+		"Release egent to npm.",
+		"egent-langfuse-debugging",
+		textSlashSkillsHint,
+	} {
+		if !strings.Contains(menu, want) {
+			t.Fatalf("menu = %q, want %q", menu, want)
+		}
+	}
+
+	current.composer.SetValue("$langfuse")
+	current.syncSlashMenu()
+	matches := current.matchingSkillChoices()
+	if len(matches) != 1 || matches[0].Name != "egent-langfuse-debugging" {
+		t.Fatalf("matches = %v, want only the langfuse skill", matches)
+	}
+}
+
+// TestDollarPrefixInsertsSkillName 验证回车把选中的技能填入输入框而不直接提交。
+func TestDollarPrefixInsertsSkillName(t *testing.T) {
+	current := testModel(t)
+	current.skillChoices = []skills.Skill{
+		{Name: "egent-npm-release", Description: "Release egent to npm."},
+	}
+
+	current.composer.SetValue("$")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command != nil {
+		t.Fatalf("selecting a skill must not start a turn")
+	}
+	if got := current.composer.Value(); got != "$egent-npm-release " {
+		t.Fatalf("composer = %q, want the skill reference", got)
+	}
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
+	}
+}
+
+// TestDollarPrefixWithoutMatchSubmitsNormally 验证没有匹配技能时不拦截回车。
+func TestDollarPrefixWithoutMatchSubmitsNormally(t *testing.T) {
+	current := testModel(t)
+	current.skillChoices = []skills.Skill{{Name: "egent-npm-release"}}
+
+	current.composer.SetValue("$nothing")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
+	}
+
+	// 含空白的输入不再算技能引用，菜单同样不出现。
+	current.composer.SetValue("$egent-npm-release 发布 0.4.0")
+	current.syncSlashMenu()
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
+	}
+}
+
+// TestDollarPrefixEscapeClearsInput 验证 Esc 关闭技能菜单并清空输入。
+func TestDollarPrefixEscapeClearsInput(t *testing.T) {
+	current := testModel(t)
+	current.skillChoices = []skills.Skill{{Name: "egent-npm-release"}}
+
+	current.composer.SetValue("$")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	current = updated.(*model)
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
+	}
+	if got := current.composer.Value(); got != "" {
+		t.Fatalf("composer = %q, want empty", got)
 	}
 }

@@ -26,8 +26,10 @@
 | `contextmgr/` | 模型上下文预算、token 估算、工具结果裁剪、历史投影与摘要压缩。 |
 | `llm/` | OpenAI Responses、Anthropic Messages 的请求转换、流式响应及结果归一化；提供商细节留在这里。 |
 | `prompts/` | 稳定系统提示词模板、运行时上下文构建和 `AGENTS.md` 加载；只依赖标准库。 |
+| `skills/` | Agent Skills 发现、`SKILL.md` frontmatter 解析、技能清单渲染和 `skill` 工具；只依赖标准库和 `domain`。 |
+| `mcp/` | MCP 客户端：stdio 与 streamable HTTP 连接、工具命名、结果投影和连接关闭。 |
 | `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令和会话恢复；只依赖 Runtime/领域接口消费事件。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`$` 技能选择和会话恢复；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
@@ -35,6 +37,7 @@
 | `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`；存放表映射与读写实现。 |
 | `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
 | `pkg/imageproc/` | 图片解码、尺寸预算、缩放和 data URL 编码；供 TUI 与工具共用。 |
+| `pkg/workspace/` | 仓库根目录定位与「根目录到当前目录」的逐层展开；供 `prompts` 与 `skills` 共用。 |
 | `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
 | `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
 | `log/` | 本地联调日志目录；默认日志写入 `~/.egent/log/egent.log`，该目录不纳入版本控制。 |
@@ -46,7 +49,7 @@
 测试文件放在被测包内，沿用 `*_test.go` 命名。
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用
-`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`llm`、`tools`、SQLite
+`domain` 和 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`skills`、`mcp`、`llm`、`tools`、SQLite
 、`observability` 和 `ui/tui` 提供具体实现，通过装配注入。核心执行层通过
 领域接口访问模型、工具和仓储，不直接引入提供商 SDK、OTel、GORM 或终端 UI。
 依赖 Runtime 的子 Agent 工具放在
@@ -187,6 +190,43 @@
   `domain.WebSearchPart` 持久化和展示；回传请求时跳过服务端块，避免跨轮
   重复搜索。
 
+## 技能与 MCP
+
+- Skills 是提示词层：清单（名称 + 一行说明）注入运行时上下文，正文由 `skill`
+  工具按需加载。不实现 `allowed-tools` 之类的技能级权限，工具限制继续走工具集
+  与运行时策略。
+- TUI 用 `$` 前缀触发技能选择菜单，选中后把 `$技能名` 填入输入框；菜单只在整段
+  输入以 `$` 开头且不含空白时出现，改动这块要同步 `syncSlashMenu`、
+  `slashMenuVisible` 和 `slashMenuView` 三处。
+- 技能根目录固定为 `~/.agents/skills` 和「仓库根目录到当前目录」逐层的
+  `.agents/skills`，越靠近工作目录优先级越高；只扫描直接子项。`SKILL.md` 的
+  `name` 必须是小写 kebab-case，`description` 必填，且不校验名称与目录名一致。
+  单个文件不合法时记录告警并跳过，不中断其余技能的发现。
+- MCP 服务器配置放在独立的 `mcp.json`（默认 `~/.egent/mcp.json`，可用
+  `EGENT_MCP_CONFIG` 覆盖），不塞进 `config.json`；结构化服务器列表需要独立
+  文件，开发模式的 `.env` 无法表达。
+- MCP 服务器配置只有一个 `config.MCPServer`：它同时是 `mcp.json` 的单条配置和
+  运行配置，解析时先写默认值再解码覆盖，缺失字段保持默认，因此不需要指针字段
+  或额外的 DTO；`mcp` 包直接消费 `config.MCP`，不做结构体复制或逐字段搬运。
+- 启动超时和工具调用超时固定为全局配置（`mcp.json` 顶层的
+  `startup_timeout_seconds` / `tool_timeout_seconds`），不再逐服务器配置；时长
+  字段统一使用 `config.Duration`，在 JSON 中表示为秒数。
+- 不提供逐服务器的 `env` 字段：stdio 子进程直接继承 egent 的进程环境变量，需要
+  的变量由启动 egent 的环境提供。
+- `command`、`args`、`cwd`、`url`、`headers` 的值都支持 `{{VAR}}` 引用环境变量，
+  加载时展开，凭证不写入 `mcp.json`。必需字段引用取不到值时直接报错，`headers`
+  取不到值时丢弃整条请求头；占位符非法一律报错。不提供独立的 `env_headers`。
+- 只支持 stdio 与 streamable HTTP，不引入 legacy SSE 和第三方 MCP SDK 封装层。
+  工具在模型侧命名为 `mcp__<server>__<tool>`，超过 64 字符或含非法字符时清理
+  并追加稳定哈希；原始工具名单独保存，不从公开名反解析。
+- MCP 工具默认独占，只有工具自己声明 `readOnlyHint` 时才允许并发；不提供服务级
+  并发开关，因为同一服务器的不同工具可并发性往往不同。`isError` 必须映射为
+  `ToolResult.IsError`，图片经 `pkg/imageproc` 处理，其余富内容降级为显式文本说明。
+- 服务器连不上或列工具失败只记录告警并跳过其工具，不阻断启动；配置本身非法才
+  直接报错。连接在启动时建立，工具注册完成后再创建会话，保证工具快照稳定。
+- 加载结果通过 `tui.Options` 的 `MCPReadyServers`/`MCPTools`/`MCPFailures` 展示在
+  欢迎页，不写到标准输出，避免和终端界面抢屏。
+
 ## Go 代码规范
 
 - 所有 Go 注释统一使用中文，不保留英文说明。
@@ -208,6 +248,8 @@
 | 任务 | 需要联动检查的位置 |
 | --- | --- |
 | 新增或修改普通工具 | `domain/tool.go`、`tools/registry.go`、同类工具文件；验证参数、失败结果、副作用与并发声明。 |
+| 新增或修改技能机制 | `skills/`、`prompts/prompt.go` 的运行时上下文、`main.go` 装配、`ui/tui/slash.go` 与 `ui/tui/language.go` 的 `$` 选择器；验证根目录优先级、frontmatter 边界和 `skill` 工具失败路径。 |
+| 新增或修改 MCP 接入 | `config/mcp.go`、`config/item.go`、`mcp/`、`main.go`、`.env.example`、`README.md`；验证传输、命名冲突、结果投影、并发声明和关闭顺序，测试用假服务器不依赖外部进程。 |
 | 新增模型提供商 | `domain/llm.go`、`llm/factory.go`、现有适配器、配置和环境模板；验证请求转换、流式与非流式响应。 |
 | 修改消息分段或来源 | `domain/part.go`、`domain/message.go`、仓储 JSON 编解码、两个 LLM 适配器，以及上下文处理。 |
 | 新增持久化字段或实体 | 领域类型、对应仓储文件、SQL 迁移、`database.Database` 装配；需要核心层访问时沿用实体接口。 |

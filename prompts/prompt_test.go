@@ -24,8 +24,6 @@ func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
 		"approval",
 		"sandbox",
 		"read_image",
-		"MCP",
-		"Skill",
 	} {
 		if strings.Contains(systemPrompt, unsupported) {
 			t.Fatalf("system prompt contains unsupported feature %q", unsupported)
@@ -117,6 +115,56 @@ func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
 			serviceIndex,
 			packageIndex,
 		)
+	}
+}
+
+// TestBuildRuntimeContextIncludesSkillsCatalog 验证技能清单注入运行时上下文，
+// 并排在 AGENTS.md 说明之前。
+func TestBuildRuntimeContextIncludesSkillsCatalog(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatalf("create repository marker: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(root, "AGENTS.md"),
+		[]byte("Repository rules."),
+		0o644,
+	); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
+	catalog := "## Skills\n\n- `release`: Publish the project.\n"
+	context, err := BuildRuntimeContext(RuntimeOptions{
+		WorkingDirectory: root,
+		Shell:            "bash",
+		StartedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		SkillsCatalog:    catalog,
+	})
+	if err != nil {
+		t.Fatalf("BuildRuntimeContext() error = %v", err)
+	}
+	if !strings.Contains(context, catalog) {
+		t.Fatalf("runtime context is missing the skills catalog:\n%s", context)
+	}
+	skillsIndex := strings.Index(context, "## Skills")
+	instructionsIndex := strings.Index(context, "## AGENTS.md instructions")
+	if skillsIndex < 0 || instructionsIndex < 0 || skillsIndex > instructionsIndex {
+		t.Fatalf("skills catalog must precede AGENTS.md:\n%s", context)
+	}
+}
+
+// TestBuildRuntimeContextOmitsEmptySkillsCatalog 验证没有技能时不插入空小节。
+func TestBuildRuntimeContextOmitsEmptySkillsCatalog(t *testing.T) {
+	root := t.TempDir()
+	context, err := BuildRuntimeContext(RuntimeOptions{
+		WorkingDirectory: root,
+		StartedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("BuildRuntimeContext() error = %v", err)
+	}
+	if strings.Contains(context, "## Skills") {
+		t.Fatalf("runtime context must not contain an empty skills section:\n%s", context)
 	}
 }
 

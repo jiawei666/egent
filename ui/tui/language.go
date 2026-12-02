@@ -12,6 +12,8 @@ const (
 	textStarting            = "Starting egent…"
 	textWelcomeSubtitle     = "A coding agent in your terminal"
 	textWelcomeHint         = "Describe a task, attach images with Ctrl+V, then press Enter."
+	textWelcomeMCPReady     = "MCP %d 个服务器 · %d 个工具"
+	textWelcomeMCPFailure   = "MCP 未连接：%s"
 	textComposerPlaceholder = "Ask egent to do something…"
 	textNewSession          = "New session"
 	textContextCompacted    = "Context compacted"
@@ -91,6 +93,8 @@ const (
 	textSlashSubagentsLoading  = "正在加载子代理会话…"
 	textSlashNoSubagents       = "当前会话还没有子代理"
 	textSlashSubagentsHint     = "↑↓ 选择 · Enter 进入 · Esc 返回"
+	textSlashSkillTitle        = "技能"
+	textSlashSkillsHint        = "↑↓ 选择 · Enter 填入 · Esc 取消"
 )
 
 // B4 工具活动文案。
@@ -111,6 +115,8 @@ const (
 	textToolListDirectory   = "列出目录"
 	textToolSubagent        = "启动子代理"
 	textToolMessageSubagent = "通知子代理"
+	textToolSkill           = "加载技能"
+	textToolMCP             = "调用 MCP"
 	textToolFallback        = "工具"
 )
 
@@ -166,9 +172,21 @@ func toolActivityTitle(name string, arguments toolViewArguments) (string, string
 		return textToolSubagent, ""
 	case "send_message":
 		return textToolMessageSubagent, arguments.ChildTurnID
+	case "skill":
+		name := strings.TrimSpace(arguments.Name)
+		if name == "" {
+			return textToolSkill, ""
+		}
+		return textToolSkill, name
 	default:
 		if strings.TrimSpace(name) == "" {
 			return textToolFallback, ""
+		}
+		if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
+			if server, tool, found := strings.Cut(rest, "__"); found {
+				return textToolMCP, server + "/" + tool
+			}
+			return textToolMCP, rest
 		}
 		return name, ""
 	}

@@ -74,3 +74,43 @@ func assertWelcomeWidth(t *testing.T, value string, width int) {
 		}
 	}
 }
+
+// TestWelcomeShowsMCPStatus 验证欢迎页展示 MCP 加载结果。
+func TestWelcomeShowsMCPStatus(t *testing.T) {
+	current := testModel(t)
+	current.mcpReadyServers = 2
+	current.mcpTools = 20
+	current.mcpFailures = []string{"github（connect server: connection refused）"}
+
+	view := ansi.Strip(current.welcomeView(current.width))
+	for _, want := range []string{
+		"MCP 2 个服务器 · 20 个工具",
+		"MCP 未连接：github（connect server: connection refused）",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("welcome view = %q, want %q", view, want)
+		}
+	}
+}
+
+// TestWelcomeShowsOnlyFailures 验证全部服务器失败时仍然有可见提示。
+func TestWelcomeShowsOnlyFailures(t *testing.T) {
+	current := testModel(t)
+	current.mcpFailures = []string{"worker（not found）"}
+
+	view := ansi.Strip(current.welcomeView(current.width))
+	if strings.Contains(view, "MCP 0 个服务器") {
+		t.Fatalf("welcome view = %q, want no ready line", view)
+	}
+	if !strings.Contains(view, "MCP 未连接：worker（not found）") {
+		t.Fatalf("welcome view = %q, want failure line", view)
+	}
+}
+
+// TestWelcomeHidesMCPStatusWhenEmpty 验证没有 MCP 配置时欢迎页不出现 MCP 行。
+func TestWelcomeHidesMCPStatusWhenEmpty(t *testing.T) {
+	current := testModel(t)
+	if view := ansi.Strip(current.welcomeView(current.width)); strings.Contains(view, "MCP") {
+		t.Fatalf("welcome view = %q, want no MCP line", view)
+	}
+}
