@@ -149,6 +149,8 @@ type model struct {
 	sessionChoices []domain.Session
 	// sessionSelection 是恢复会话选择器的选中项。
 	sessionSelection int
+	// skills 是本次启动的技能目录，用于展开 $ 点名的技能正文。
+	skills *skills.Catalog
 	// skillChoices 是 $ 技能选择器中的技能清单。
 	skillChoices []skills.Skill
 	// skillSelection 是 $ 技能选择器的选中项。
@@ -228,7 +230,8 @@ func newModel(
 		eventGeneration:    1,
 		imageGeneration:    1,
 		slashCommands:      defaultSlashCommands(),
-		skillChoices:       options.Skills,
+		skills:             options.Skills,
+		skillChoices:       options.Skills.List(),
 		mcpLoading:         options.MCPLoading,
 		mcpReady:           options.MCPReady,
 		writeClipboard:     clipboard.WriteAll,
@@ -530,6 +533,7 @@ func (m *model) submit() tea.Cmd {
 	}
 
 	m.mcpStatusDismissed = true
+	messages := m.turnInputMessages(text, images)
 	m.clearCompletedElapsed()
 	m.rememberInput(text)
 	m.composer.Reset()
@@ -553,12 +557,20 @@ func (m *model) submit() tea.Cmd {
 	m.addUserBlock(display, "")
 	m.scrollTranscriptToBottom()
 	if !m.sessionReady {
-		return m.startSessionTurnCommand(text, images)
+		return m.startSessionTurnCommand(text, messages)
 	}
 	return tea.Batch(
-		m.startTurnCommand(text, images),
+		m.startTurnCommand(messages),
 		m.spinner.Tick,
 	)
+}
+
+// turnInputMessages 构造本轮输入消息，并把 $ 点名的技能展开成注入消息。
+func (m *model) turnInputMessages(
+	text string,
+	images []domain.ImagePart,
+) []domain.Message {
+	return m.skills.Expand([]domain.Message{userMessage(text, images)})
 }
 
 // handleMCPLoaded 应用后台 MCP 加载结果并解除启动限制。
@@ -1200,15 +1212,16 @@ func (m *model) resubmitPendingSteers() tea.Cmd {
 	}
 
 	text := strings.Join(texts, "\n\n")
+	messages := m.turnInputMessages(text, images)
 	m.running = true
 	m.starting = true
 	m.startedAt = time.Now()
 	m.resetReasoning()
 	if !m.sessionReady {
-		return m.startSessionTurnCommand(text, images)
+		return m.startSessionTurnCommand(text, messages)
 	}
 	return tea.Batch(
-		m.startTurnCommand(text, images),
+		m.startTurnCommand(messages),
 		m.spinner.Tick,
 	)
 }

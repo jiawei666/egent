@@ -532,7 +532,7 @@ func (a *application) runTUI(ctx context.Context, manager *runtime.Manager) erro
 		ContextWindow:      a.cfg.LLM.ContextWindow,
 		WorkingDirectory:   a.workingDirectory,
 		LogPath:            a.logPath,
-		Skills:             a.skills.List(),
+		Skills:             a.skills,
 		MCPLoading:         a.mcpLoading,
 		MCPReady:           a.mcpReady,
 	})

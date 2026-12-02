@@ -56,8 +56,10 @@ type Options struct {
 	GitBranch string
 	// LogPath 是进程日志文件路径。
 	LogPath string
-	// Skills 是输入框以 $ 引用时可选择的技能清单。
-	Skills []skills.Skill
+	// Skills 是本次启动的技能目录，用于 $ 菜单与技能正文展开。
+	//
+	// 为空表示没有技能：菜单不出现，$ 也不会被展开。
+	Skills *skills.Catalog
 	// MCPLoading 表示 MCP 服务器仍在后台连接，加载完成前不允许启动轮次。
 	MCPLoading bool
 	// MCPReady 在后台 MCP 加载结束时投递一次结果。

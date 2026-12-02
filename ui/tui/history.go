@@ -41,8 +41,19 @@ func (m *model) restoreHistory(messages []domain.Message) {
 	m.trimBlocks()
 }
 
-// restoreUserMessage 把历史用户消息或压缩摘要恢复为对应显示块。
+// restoreUserMessage 把历史用户消息、技能注入或压缩摘要恢复为对应显示块。
 func (m *model) restoreUserMessage(message domain.Message) {
+	if message.Source.Kind == domain.MessageSourceSkill {
+		name := message.Source.SkillName
+		if name == "" {
+			name = textSkillInjectedUnknown
+		}
+		m.addNotice(
+			fmt.Sprintf(textSkillInjected, name),
+			"history:skill:"+message.ID,
+		)
+		return
+	}
 	if message.Source.Kind == domain.MessageSourceCompaction {
 		m.addNotice(
 			textContextCompacted,

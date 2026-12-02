@@ -15,6 +15,8 @@ const (
 	MessageSourceSubagent MessageSourceKind = "subagent"
 	// MessageSourceCompaction 表示消息是上下文压缩摘要。
 	MessageSourceCompaction MessageSourceKind = "compaction"
+	// MessageSourceSkill 表示消息是按 $ 点名加载的技能正文。
+	MessageSourceSkill MessageSourceKind = "skill"
 )
 
 // MessageSource 记录只存在于宿主机侧的来源信息，不会进入提供商请求的线格式。
@@ -31,6 +33,8 @@ type MessageSource struct {
 	ChildTurnID string `json:"child_turn_id,omitempty"`
 	// CompactionID 是产生压缩摘要的检查点标识。
 	CompactionID string `json:"compaction_id,omitempty"`
+	// SkillName 是技能注入消息对应的技能名称。
+	SkillName string `json:"skill_name,omitempty"`
 }
 
 // Message 是会话中的一条持久化消息。

@@ -198,6 +198,10 @@
 - TUI 用 `$` 前缀触发技能选择菜单，选中后把 `$技能名` 填入输入框；菜单只在整段
   输入以 `$` 开头且不含空白时出现，改动这块要同步 `syncSlashMenu`、
   `slashMenuVisible` 和 `slashMenuView` 三处。
+- `$技能名` 的正文展开在组装 `domain.TurnInput` 时完成（`catalog.Expand`），由发起
+  轮次的一方调用，`runtime` 不感知技能；注入消息 `Role` 为 `user`、
+  `Source.Kind` 为 `skill`、`Source.SkillName` 记录技能名，随本轮输入一起持久化。
+  正文上限 8 KB，超限截断并附说明；隐式匹配仍然走 `skill` 工具。
 - 技能根目录固定为 `~/.agents/skills` 和「仓库根目录到当前目录」逐层的
   `.agents/skills`，越靠近工作目录优先级越高；只扫描直接子项。`SKILL.md` 的
   `name` 必须是小写 kebab-case，`description` 必填，且不校验名称与目录名一致。

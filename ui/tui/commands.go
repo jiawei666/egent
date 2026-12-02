@@ -72,19 +72,16 @@ func waitForMCPLoad(ready <-chan MCPLoadResult) tea.Cmd {
 }
 
 // startTurnCommand 异步启动一个新的 Agent 轮次。
-func (m *model) startTurnCommand(
-	text string,
-	images []domain.ImagePart,
-) tea.Cmd {
+func (m *model) startTurnCommand(messages []domain.Message) tea.Cmd {
 	ctx := m.ctx
 	client := m.client
 	sessionID := m.sessionID
-	images = append([]domain.ImagePart(nil), images...)
+	messages = append([]domain.Message(nil), messages...)
 	return func() tea.Msg {
 		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: sessionID,
 			Input: domain.TurnInput{
-				Messages: []domain.Message{userMessage(text, images)},
+				Messages: messages,
 			},
 		})
 		return turnStartedMessage{handle: handle, err: err}
@@ -96,7 +93,7 @@ func (m *model) startTurnCommand(
 // 调用方必须保证当前没有运行中的轮次，并且已经记录用户输入。
 func (m *model) startSessionTurnCommand(
 	text string,
-	images []domain.ImagePart,
+	messages []domain.Message,
 ) tea.Cmd {
 	ctx := m.ctx
 	client := m.client
@@ -107,7 +104,7 @@ func (m *model) startSessionTurnCommand(
 	needsSubscription := m.subscription == nil
 	agentType := m.agentType
 	title := sessionTitleFromInput(sessionTitle, text)
-	images = append([]domain.ImagePart(nil), images...)
+	messages = append([]domain.Message(nil), messages...)
 
 	return func() tea.Msg {
 		session := domain.Session{
@@ -145,7 +142,7 @@ func (m *model) startSessionTurnCommand(
 		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: session.ID,
 			Input: domain.TurnInput{
-				Messages: []domain.Message{userMessage(text, images)},
+				Messages: messages,
 			},
 		})
 		if err != nil {
