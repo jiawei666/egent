@@ -274,7 +274,7 @@ func (c *Catalog) PromptSection() string {
 	}
 
 	builder.WriteString(
-		"\nWhen the user names a skill with `$name` or in plain text, or the task " +
+		"\nWhen the user names a skill with `/name` or in plain text, or the task " +
 			"clearly matches a skill description above, call the `skill` tool with " +
 			"the exact skill name before taking other task actions. The tool returns the full " +
 			"instructions and the skill's base directory: resolve relative paths " +

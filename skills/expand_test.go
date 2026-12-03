@@ -37,12 +37,12 @@ func messageTextOf(message domain.Message) string {
 	return builder.String()
 }
 
-// TestMentionedSkillMessagesInjectsMentionedSkill 验证 $name 会返回一条
+// TestMentionedSkillMessagesInjectsMentionedSkill 验证 /name 会返回一条
 // 来源为 skill 的正文消息。
 func TestMentionedSkillMessagesInjectsMentionedSkill(t *testing.T) {
 	catalog := newExpandCatalog(t, map[string]string{"demo": "Follow these steps."})
 
-	messages := catalog.MentionedSkillMessages("$demo 帮我干活")
+	messages := catalog.MentionedSkillMessages("/demo 帮我干活")
 	if len(messages) != 1 {
 		t.Fatalf("messages = %d, want 1", len(messages))
 	}
@@ -82,9 +82,11 @@ func TestMentionedSkillMessagesIgnoresUnknownMentions(t *testing.T) {
 
 	for _, text := range []string{
 		"没有点名",
-		"$unknown 帮我干活",
-		"$5 折扣",
-		"$demo-extra 是别的技能",
+		"/unknown 帮我干活",
+		"/5 折扣",
+		"/demo-extra 是别的技能",
+		"看 docs/demo 文件",
+		"看 /Users/demo 目录",
 	} {
 		messages := catalog.MentionedSkillMessages(text)
 		if len(messages) != 0 {
@@ -101,7 +103,7 @@ func TestMentionedSkillMessagesInjectsEachMentionOnce(t *testing.T) {
 		"beta":  "beta body",
 	})
 
-	messages := catalog.MentionedSkillMessages("$beta 然后 $alpha 再 $beta")
+	messages := catalog.MentionedSkillMessages("/beta 然后 /alpha 再 /beta")
 	if len(messages) != 2 {
 		t.Fatalf("messages = %d, want 2", len(messages))
 	}
@@ -119,7 +121,7 @@ func TestMentionedSkillMessagesTruncatesLongBody(t *testing.T) {
 		"huge": strings.Repeat("x", maxInjectBytes*2),
 	})
 
-	messages := catalog.MentionedSkillMessages("$huge")
+	messages := catalog.MentionedSkillMessages("/huge")
 	if len(messages) != 1 {
 		t.Fatalf("messages = %d, want 1", len(messages))
 	}
@@ -135,7 +137,7 @@ func TestMentionedSkillMessagesTruncatesLongBody(t *testing.T) {
 // TestMentionedSkillMessagesWithoutCatalog 验证没有技能目录时返回空结果。
 func TestMentionedSkillMessagesWithoutCatalog(t *testing.T) {
 	var catalog *Catalog
-	if messages := catalog.MentionedSkillMessages("$demo"); len(messages) != 0 {
+	if messages := catalog.MentionedSkillMessages("/demo"); len(messages) != 0 {
 		t.Fatalf("messages = %d, want 0", len(messages))
 	}
 }

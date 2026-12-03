@@ -15,7 +15,7 @@ const (
 	MessageSourceSubagent MessageSourceKind = "subagent"
 	// MessageSourceCompaction 表示消息是上下文压缩摘要。
 	MessageSourceCompaction MessageSourceKind = "compaction"
-	// MessageSourceSkill 表示消息是按 $ 点名加载的技能正文。
+	// MessageSourceSkill 表示消息是按 / 点名加载的技能正文。
 	MessageSourceSkill MessageSourceKind = "skill"
 )
 

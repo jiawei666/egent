@@ -29,7 +29,7 @@
 | `skills/` | Agent Skills 发现、`SKILL.md` frontmatter 解析、技能清单渲染和 `skill` 工具；只依赖标准库和 `domain`。 |
 | `mcp/` | MCP 客户端：stdio 与 streamable HTTP 连接、工具命名、结果投影和连接关闭。 |
 | `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`$` 技能选择和会话恢复；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩和会话恢复；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
@@ -184,6 +184,20 @@
   条件和文案由各自文件维护，不合并成统一的通知调度器。
 - 上下文裁剪操作请求副本，保持工具调用与结果成组完整。工具结果写入消息日志
   时保留工具实际返回的内容，模型上下文使用裁剪后的副本；两者不混用。
+- 上下文压缩有两个入口，入参和摘要逻辑完全一致，只有触发条件和保留量不同：
+  `PrepareRequestWithCompaction` 是轮次内自动压缩，按窗口阈值裁剪后摘要，保留量
+  按 `RetainTokens`（`RetainRatio` 对应的窗口比例）——它由超出预算触发，丢弃量
+  天然足够大，且需要为后续步骤预留窗口空间；`CompactSession` 是主动压缩，不看
+  窗口阈值，只要还有值得压缩的更早历史就压缩，保留量按历史自身比例
+  （`compactRetainRatio`，最近一半），因为手动触发时历史长度与窗口无关，按窗口
+  比例保留会导致只能压动一两组消息、摘要比被替换历史更长而必然失败。可压缩
+  部分低于 `compactMinDropTokens` 时直接返回 nil，不调用摘要模型。两者都直接
+  复用 `retentionStart`，不再单独定义轮数上限。两者都由调用方传入消息列表，
+  `contextmgr` 不依赖仓储。轮次内自动压缩用的是 Agent 内存里的本轮历史（含尚未持久化的当前
+  步骤），不能改成读库，否则会丢掉当前轮；主动压缩由 Runtime 从仓储加载后传入。`ReActAgent.persistCompaction`
+  是两者共用的检查点落库路径。`Manager.CompactSession` 只在会话没有运行中轮次时
+  调用并刷新会话缓存；压缩不启动轮次，也不并入当前运行中的轮次。只有一轮历史时
+  不生成检查点。
 - 压缩摘要保存为 `ContextCompaction`。恢复模型可见历史时使用
   `domain.BuildVisibleMessages`，应用最新摘要及历史遮蔽记录，不重复发送被
   摘要替代的原始消息。摘要失败沿用既有错误报告和确定性裁剪路径。
@@ -222,14 +236,16 @@
 - Skills 是提示词层：清单（名称 + 一行说明）注入运行时上下文，正文由 `skill`
   工具按需加载。不实现 `allowed-tools` 之类的技能级权限，工具限制继续走工具集
   与运行时策略。
-- TUI 用 `$` 前缀触发技能选择菜单，选中后把 `$技能名` 填入输入框；菜单只在整段
-  输入以 `$` 开头且不含空白时出现，改动这块要同步 `syncSlashMenu`、
-  `slashMenuVisible` 和 `slashMenuView` 三处。
-- `$技能名` 的正文注入在组装 `domain.TurnInput` 时完成
+- TUI 斜杠菜单同时列出系统命令和技能，按「系统」「技能」两组渲染：系统命令按前缀
+  匹配，技能按名称子串匹配，选中技能后补全为 `/技能名 `。菜单只在整段输入以 `/`
+  开头且不含空白时出现，改动这块要同步 `syncSlashMenu`、`slashMenuVisible` 和
+  `slashMenuView` 三处。
+- `/技能名` 的正文注入在组装 `domain.TurnInput` 时完成
   （`catalog.MentionedSkillMessages`），由发起轮次的一方调用，`runtime` 不感知技能；
   注入消息 `Role` 为 `user`、
   `Source.Kind` 为 `skill`、`Source.SkillName` 记录技能名，随本轮输入一起持久化。
-  正文上限 8 KB，超限截断并附说明；隐式匹配仍然走 `skill` 工具。
+  正文上限 8 KB，超限截断并附说明；隐式匹配仍然走 `skill` 工具。为避免路径被
+  当成技能引用，`/` 前面是字母、数字或路径字符时跳过。
 - 技能根目录固定为 `~/.agents/skills` 和「仓库根目录到当前目录」逐层的
   `.agents/skills`，越靠近工作目录优先级越高；只扫描直接子项。`SKILL.md` 的
   `name` 必须是小写 kebab-case，`description` 必填，且不校验名称与目录名一致。
@@ -284,7 +300,7 @@
 | 任务 | 需要联动检查的位置 |
 | --- | --- |
 | 新增或修改普通工具 | `domain/tool.go`、`tools/registry.go`、同类工具文件；验证参数、失败结果、副作用与并发声明。 |
-| 新增或修改技能机制 | `skills/`、`prompts/prompt.go` 的运行时上下文、`main.go` 装配、`ui/tui/slash.go` 与 `ui/tui/language.go` 的 `$` 选择器；验证根目录优先级、frontmatter 边界和 `skill` 工具失败路径。 |
+| 新增或修改技能机制 | `skills/`、`prompts/prompt.go` 的运行时上下文、`main.go` 装配、`ui/tui/slash.go` 与 `ui/tui/language.go` 的 `/` 选择器；验证根目录优先级、frontmatter 边界和 `skill` 工具失败路径。 |
 | 新增或修改 MCP 接入 | `config/mcp.go`、`config/item.go`、`mcp/`、`main.go`、`.env.example`、`README.md`；验证传输、命名冲突、结果投影、并发声明和关闭顺序，测试用假服务器不依赖外部进程。 |
 | 新增模型提供商 | `domain/llm.go`、`llm/factory.go`、现有适配器、配置和环境模板；验证请求转换、流式与非流式响应。 |
 | 修改消息分段或来源 | `domain/part.go`、`domain/message.go`、仓储 JSON 编解码、两个 LLM 适配器，以及上下文处理。 |
@@ -295,7 +311,7 @@
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/slash.go`。 |
 | 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`main.go`、`ui/tui/slash.go`。 |
-| 修改压缩或历史恢复 | `contextmgr/`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`。 |
+| 修改压缩或历史恢复 | `contextmgr/`、`agent/compact.go`、`runtime/compact.go`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`、`ui/tui/slash.go` 的 `/compact`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`.agents/skills/egent-npm-release/SKILL.md`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`；每轮发布结束后清理 `npm/packages/*/bin/` 与 `npm/*.tgz`。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`main.go`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |

@@ -244,27 +244,21 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				StepIndex: step,
 			})
 
-			prepared, err := a.config.ContextManager.PrepareRequestWithCompaction(
+			prepared, err := a.prepareContext(
 				ctx,
-				domain.LLMRequest{
-					Model:              a.config.ModelName,
-					InitialInstruction: a.config.Instruction,
-					RuntimeContext:     a.config.RuntimeContext,
-					Messages:           cloneMessages(messages),
-					Tools:              tools,
-					WebSearch:          a.config.WebSearch,
-					MaxTokens:          a.config.MaxTokens,
-				},
-				a.config.Summarizer,
+				turnContext.SessionID,
+				turnContext.TurnID,
+				turnContext.TurnSequence,
+				messages,
+				tools,
 			)
 			if err != nil {
-				callErr := fmt.Errorf("agent: prepare context: %w", err)
 				writer.emit(domain.TurnEvent{
 					Type:      domain.EventStepFailed,
 					StepIndex: step,
-					Err:       callErr,
+					Err:       err,
 				})
-				return StepResult{}, callErr
+				return StepResult{}, err
 			}
 			if prepared.CompactionError != nil {
 				writer.emit(domain.TurnEvent{
@@ -274,30 +268,6 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				})
 			}
 			if prepared.Compaction != nil {
-				prepared.Compaction.SessionID = turnContext.SessionID
-				prepared.Compaction.TurnID = turnContext.TurnID
-				prepared.Compaction.TurnSequence = turnContext.TurnSequence
-				prepared.Compaction.SummaryMessage.SessionID = turnContext.SessionID
-				prepared.Compaction.SummaryMessage.TurnID = turnContext.TurnID
-				prepared.Compaction.SummaryMessage.TurnSequence =
-					turnContext.TurnSequence
-				if a.config.CompactionRepository != nil {
-					if compactErr := a.config.CompactionRepository.Append(
-						ctx,
-						*prepared.Compaction,
-					); compactErr != nil {
-						callErr := fmt.Errorf(
-							"agent: persist context compaction: %w",
-							compactErr,
-						)
-						writer.emit(domain.TurnEvent{
-							Type:      domain.EventStepFailed,
-							StepIndex: step,
-							Err:       callErr,
-						})
-						return StepResult{}, callErr
-					}
-				}
 				messages = cloneMessages(prepared.Request.Messages)
 				compactionCopy := *prepared.Compaction
 				writer.emit(domain.TurnEvent{

@@ -152,6 +152,14 @@ func (c *slashTestClient) CancelTurn(context.Context, string) error {
 	return fmt.Errorf("not used")
 }
 
+// CompactSession 是测试用客户端的固定实现，默认不支持压缩。
+func (c *slashTestClient) CompactSession(
+	context.Context,
+	string,
+) (*domain.ContextCompaction, error) {
+	return nil, fmt.Errorf("not used")
+}
+
 // TestSlashMenuSelectsResumeAndLoadsSessions 验证输入斜杠后可选择 resume，
 // 确认后再加载并展示历史会话列表。
 func TestSlashMenuSelectsResumeAndLoadsSessions(t *testing.T) {
@@ -336,11 +344,18 @@ func TestSlashMenuSelectedCommandUsesFullRowHighlight(t *testing.T) {
 
 	menu := current.slashMenuView(current.width)
 	lines := strings.Split(menu, "\n")
-	if len(lines) < 2 {
-		t.Fatalf("slash menu = %q, want command rows", menu)
+	var selected, unselected string
+	for _, line := range lines {
+		switch {
+		case strings.Contains(line, "/resume"):
+			selected = line
+		case strings.Contains(line, "/clear"):
+			unselected = line
+		}
 	}
-	selected := lines[0]
-	unselected := lines[1]
+	if selected == "" || unselected == "" {
+		t.Fatalf("slash menu = %q, want both command rows", menu)
+	}
 	style := lastSGRBefore(current.theme.menuSelected.Render("x"), "x")
 	if style == "" || !strings.Contains(selected, style) {
 		t.Fatalf("selected command = %q, want highlight style %q", selected, style)
@@ -1098,58 +1113,74 @@ func TestSlashSubagentResumesChildSession(t *testing.T) {
 	}
 }
 
-// TestDollarPrefixListsSkills 验证输入 $ 前缀会列出技能并支持过滤。
-func TestDollarPrefixListsSkills(t *testing.T) {
+// TestSlashMenuListsSkillsAndCommands 验证 / 菜单同时列出系统命令和技能分组。
+func TestSlashMenuListsSkillsAndCommands(t *testing.T) {
 	current := testModel(t)
 	current.skillChoices = []skills.Skill{
 		{Name: "egent-npm-release", Description: "Release egent to npm."},
 		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
 	}
 
-	current.composer.SetValue("$")
+	current.composer.SetValue("/")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
-	if current.slashMode != slashMenuSkills {
-		t.Fatalf("slash mode = %d, want skill menu", current.slashMode)
+	if current.slashMode != slashMenuCommands {
+		t.Fatalf("slash mode = %d, want command menu", current.slashMode)
 	}
 	menu := ansi.Strip(current.slashMenuView(current.width))
 	for _, want := range []string{
-		textSlashSkillTitle,
+		textSlashGroupSystem,
+		textSlashGroupSkill,
+		"/clear",
+		"/compact",
 		"egent-npm-release",
 		"Release egent to npm.",
 		"egent-langfuse-debugging",
-		textSlashSkillsHint,
+		textSlashCommandsHint,
 	} {
 		if !strings.Contains(menu, want) {
 			t.Fatalf("menu = %q, want %q", menu, want)
 		}
 	}
+}
 
-	current.composer.SetValue("$langfuse")
+// TestSlashMenuFiltersSkillsBySubstring 验证技能按子串匹配，只键入名字片段也能找到。
+func TestSlashMenuFiltersSkillsBySubstring(t *testing.T) {
+	current := testModel(t)
+	current.skillChoices = []skills.Skill{
+		{Name: "egent-npm-release", Description: "Release egent to npm."},
+		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
+	}
+
+	current.composer.SetValue("/langfuse")
+	current.composer.CursorEnd()
 	current.syncSlashMenu()
-	matches := current.matchingSkillChoices()
-	if len(matches) != 1 || matches[0].Name != "egent-langfuse-debugging" {
+	matches := current.matchingSlashCommands()
+	if len(matches) != 1 || matches[0].name != "egent-langfuse-debugging" {
 		t.Fatalf("matches = %v, want only the langfuse skill", matches)
 	}
 }
 
-// TestDollarPrefixInsertsSkillName 验证回车把选中的技能填入输入框而不直接提交。
-func TestDollarPrefixInsertsSkillName(t *testing.T) {
+// TestSlashMenuInsertsSkillName 验证回车把选中的技能以 /name 填入输入框而不直接提交。
+func TestSlashMenuInsertsSkillName(t *testing.T) {
 	current := testModel(t)
 	current.skillChoices = []skills.Skill{
 		{Name: "egent-npm-release", Description: "Release egent to npm."},
 	}
 
-	current.composer.SetValue("$")
+	current.composer.SetValue("/npm")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
+	if matches := current.matchingSlashCommands(); len(matches) != 1 {
+		t.Fatalf("matches = %v, want only the release skill", matches)
+	}
 
 	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	current = updated.(*model)
 	if command != nil {
 		t.Fatalf("selecting a skill must not start a turn")
 	}
-	if got := current.composer.Value(); got != "$egent-npm-release " {
+	if got := current.composer.Value(); got != "/egent-npm-release " {
 		t.Fatalf("composer = %q, want the skill reference", got)
 	}
 	if current.slashMode != slashMenuHidden {
@@ -1157,32 +1188,32 @@ func TestDollarPrefixInsertsSkillName(t *testing.T) {
 	}
 }
 
-// TestDollarPrefixWithoutMatchSubmitsNormally 验证没有匹配技能时不拦截回车。
-func TestDollarPrefixWithoutMatchSubmitsNormally(t *testing.T) {
+// TestSlashMenuUnknownCommandSubmitsNormally 验证没有匹配命令时不拦截回车。
+func TestSlashMenuUnknownCommandSubmitsNormally(t *testing.T) {
 	current := testModel(t)
 	current.skillChoices = []skills.Skill{{Name: "egent-npm-release"}}
 
-	current.composer.SetValue("$nothing")
+	current.composer.SetValue("/nothing")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
 	if current.slashMode != slashMenuHidden {
 		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
 	}
 
-	// 含空白的输入不再算技能引用，菜单同样不出现。
-	current.composer.SetValue("$egent-npm-release 发布 0.4.0")
+	// 含空白的输入不再算命令引用，菜单同样不出现。
+	current.composer.SetValue("/clear 现在")
 	current.syncSlashMenu()
 	if current.slashMode != slashMenuHidden {
 		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
 	}
 }
 
-// TestDollarPrefixEscapeClearsInput 验证 Esc 关闭技能菜单并清空输入。
-func TestDollarPrefixEscapeClearsInput(t *testing.T) {
+// TestSlashMenuEscapeClearsInput 验证 Esc 关闭命令菜单并清空输入。
+func TestSlashMenuEscapeClearsInput(t *testing.T) {
 	current := testModel(t)
 	current.skillChoices = []skills.Skill{{Name: "egent-npm-release"}}
 
-	current.composer.SetValue("$")
+	current.composer.SetValue("/")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
 
@@ -1265,39 +1296,39 @@ func TestMCPLoadedUnblocksSubmit(t *testing.T) {
 	}
 }
 
-// TestDollarPrefixAllowsTypingToFilter 验证技能菜单打开时仍可继续打字过滤。
-func TestDollarPrefixAllowsTypingToFilter(t *testing.T) {
+// TestSlashMenuAllowsTypingToFilter 验证命令菜单打开时仍可继续打字过滤。
+func TestSlashMenuAllowsTypingToFilter(t *testing.T) {
 	current := testModel(t)
 	current.skillChoices = []skills.Skill{
 		{Name: "egent-npm-release", Description: "Release egent to npm."},
 		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
 	}
 
-	current.composer.SetValue("$")
+	current.composer.SetValue("/")
 	current.composer.CursorEnd()
 	current.syncSlashMenu()
-	if current.slashMode != slashMenuSkills {
-		t.Fatalf("slash mode = %d, want skill menu", current.slashMode)
+	if current.slashMode != slashMenuCommands {
+		t.Fatalf("slash mode = %d, want command menu", current.slashMode)
 	}
 
 	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("lang")})
 	current = updated.(*model)
 
-	if got := current.composer.Value(); got != "$lang" {
+	if got := current.composer.Value(); got != "/lang" {
 		t.Fatalf("composer = %q, want the typed filter", got)
 	}
-	if current.slashMode != slashMenuSkills {
-		t.Fatalf("slash mode = %d, want skill menu still open", current.slashMode)
+	if current.slashMode != slashMenuCommands {
+		t.Fatalf("slash mode = %d, want command menu still open", current.slashMode)
 	}
-	matches := current.matchingSkillChoices()
-	if len(matches) != 1 || matches[0].Name != "egent-langfuse-debugging" {
+	matches := current.matchingSlashCommands()
+	if len(matches) != 1 || matches[0].name != "egent-langfuse-debugging" {
 		t.Fatalf("matches = %v, want the langfuse skill", matches)
 	}
 
 	// 回车把过滤后的唯一项填入输入框。
 	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	current = updated.(*model)
-	if got := current.composer.Value(); got != "$egent-langfuse-debugging " {
+	if got := current.composer.Value(); got != "/egent-langfuse-debugging " {
 		t.Fatalf("composer = %q, want the completed skill", got)
 	}
 }
@@ -1313,5 +1344,120 @@ func TestSessionSelectorSwallowsTyping(t *testing.T) {
 
 	if got := current.composer.Value(); got != "" {
 		t.Fatalf("composer = %q, want the selector to swallow typing", got)
+	}
+}
+
+// TestSlashCompactRunsCompactionInsteadOfSubmitting 验证 /compact 触发压缩命令，
+// 不会把命令文本当作消息提交。
+func TestSlashCompactRunsCompactionInsteadOfSubmitting(t *testing.T) {
+	client := &slashTestClient{}
+	current := testModel(t)
+	current.client = client
+
+	current.composer.SetValue("/comp")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	if current.slashMode != slashMenuCommands {
+		t.Fatalf("slash mode = %d, want command menu", current.slashMode)
+	}
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("expected a compaction command")
+	}
+	if current.running || current.starting {
+		t.Fatal("/compact must not start a turn")
+	}
+	if current.findBlock("notice:compact") == nil {
+		t.Fatal("expected a compaction notice")
+	}
+
+	message, ok := command().(compactionDoneMessage)
+	if !ok {
+		t.Fatalf("command message = %T, want compactionDoneMessage", command())
+	}
+	if message.err == nil {
+		t.Fatal("expected the test client error to surface")
+	}
+}
+
+// TestSlashCompactWithoutSessionShowsNotice 验证没有会话时直接提示无历史可压缩。
+func TestSlashCompactWithoutSessionShowsNotice(t *testing.T) {
+	current := testModel(t)
+	current.sessionID = ""
+
+	current.composer.SetValue("/compact")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command != nil {
+		t.Fatal("compacting without a session must not run a command")
+	}
+	block := current.findBlock("notice:compact")
+	if block == nil {
+		t.Fatal("expected a compaction notice")
+	}
+	if block.text != textSlashCompactNoHistory {
+		t.Fatalf("notice = %q, want %q", block.text, textSlashCompactNoHistory)
+	}
+}
+
+// TestCompactionDoneRendersResult 验证压缩结果提示包含前后 token 对比。
+func TestCompactionDoneRendersResult(t *testing.T) {
+	current := testModel(t)
+
+	updated, _ := current.Update(compactionDoneMessage{
+		compaction: &domain.ContextCompaction{
+			ShadowedMessageIDs: []string{"a", "b"},
+			BeforeTokens:       9_000,
+			AfterTokens:        1_200,
+		},
+	})
+	current = updated.(*model)
+
+	block := current.findBlock("notice:compact")
+	if block == nil {
+		t.Fatal("expected a compaction notice")
+	}
+	want := fmt.Sprintf(textSlashCompactDone, 2, 9_000, 1_200)
+	if block.text != want {
+		t.Fatalf("notice = %q, want %q", block.text, want)
+	}
+}
+
+// TestSlashCompactNoticeMovesToBottom 验证旧的状态提示滚出视口后，
+// 再次压缩会把提示追加到 transcript 末尾，而不是改写历史里的旧块。
+func TestSlashCompactNoticeMovesToBottom(t *testing.T) {
+	current := testModel(t)
+	current.client = &slashTestClient{}
+	current.sessionID = "session-test"
+
+	current.addNotice("压缩失败：not used", "notice:compact")
+	for index := 0; index < 5; index++ {
+		current.addBlock(&block{
+			key:  fmt.Sprintf("user:%d", index),
+			kind: blockUser,
+			text: "后续消息",
+		})
+	}
+
+	current.composer.SetValue("/compact")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+
+	block := current.findBlock("notice:compact")
+	if block == nil {
+		t.Fatal("expected a compaction notice")
+	}
+	if last := current.blocks[len(current.blocks)-1]; last != block {
+		t.Fatal("compaction notice must be appended at the end of the transcript")
+	}
+	if block.text != textSlashCompactRunning {
+		t.Fatalf("notice = %q, want %q", block.text, textSlashCompactRunning)
 	}
 }

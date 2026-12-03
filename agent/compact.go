@@ -1,0 +1,123 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jiawei666/egent/contextmgr"
+	"github.com/jiawei666/egent/domain"
+)
+
+// prepareContext 生成受预算约束的请求视图，并在需要压缩时落库检查点。
+//
+// 轮次内自动压缩走这条路径：按窗口预算裁剪历史，超出阈值时才摘要。
+// 返回的 CompactionError 表示摘要失败但确定性投影仍可使用，由调用方
+// 决定是记录事件还是直接报错。
+func (a *ReActAgent) prepareContext(
+	ctx context.Context,
+	sessionID string,
+	turnID string,
+	turnSequence uint64,
+	messages []domain.Message,
+	tools []domain.ToolDefinition,
+) (contextmgr.Preparation, error) {
+	prepared, err := a.config.ContextManager.PrepareRequestWithCompaction(
+		ctx,
+		a.contextRequest(messages, tools),
+		a.config.Summarizer,
+	)
+	if err != nil {
+		return contextmgr.Preparation{}, fmt.Errorf("agent: prepare context: %w", err)
+	}
+	return a.persistCompaction(ctx, prepared, sessionID, turnID, turnSequence)
+}
+
+// Compact 主动压缩会话历史并返回本次生成的检查点。
+//
+// 与轮次内的自动压缩共用同一套预算、摘要和落库逻辑，只是触发条件不同：这里
+// 不看窗口阈值，保留多少由上下文管理器按消息的轮次和大小决定。历史只有一轮
+// 时返回 nil。主动压缩不属于任何轮次，因此检查点只记录所属会话。
+func (a *ReActAgent) Compact(
+	ctx context.Context,
+	sessionID string,
+	messages []domain.Message,
+) (*domain.ContextCompaction, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(messages) == 0 {
+		return nil, nil
+	}
+
+	var tools []domain.ToolDefinition
+	if a.config.Tools != nil {
+		tools = a.config.Tools.Definitions()
+	}
+	prepared, err := a.config.ContextManager.CompactSession(
+		ctx,
+		a.contextRequest(messages, tools),
+		a.config.Summarizer,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("agent: compact context: %w", err)
+	}
+	prepared, err = a.persistCompaction(ctx, prepared, sessionID, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	if prepared.CompactionError != nil {
+		return nil, prepared.CompactionError
+	}
+	return prepared.Compaction, nil
+}
+
+// contextRequest 构造上下文管理所需的模型请求。
+func (a *ReActAgent) contextRequest(
+	messages []domain.Message,
+	tools []domain.ToolDefinition,
+) domain.LLMRequest {
+	return domain.LLMRequest{
+		Model:              a.config.ModelName,
+		InitialInstruction: a.config.Instruction,
+		RuntimeContext:     a.config.RuntimeContext,
+		Messages:           cloneMessages(messages),
+		Tools:              tools,
+		WebSearch:          a.config.WebSearch,
+		MaxTokens:          a.config.MaxTokens,
+	}
+}
+
+// persistCompaction 填充检查点的归属字段并写入压缩仓储。
+func (a *ReActAgent) persistCompaction(
+	ctx context.Context,
+	prepared contextmgr.Preparation,
+	sessionID string,
+	turnID string,
+	turnSequence uint64,
+) (contextmgr.Preparation, error) {
+	if prepared.Compaction == nil {
+		return prepared, nil
+	}
+
+	prepared.Compaction.SessionID = sessionID
+	prepared.Compaction.TurnID = turnID
+	prepared.Compaction.TurnSequence = turnSequence
+	prepared.Compaction.SummaryMessage.SessionID = sessionID
+	prepared.Compaction.SummaryMessage.TurnID = turnID
+	prepared.Compaction.SummaryMessage.TurnSequence = turnSequence
+	if a.config.CompactionRepository != nil {
+		if err := a.config.CompactionRepository.Append(
+			ctx,
+			*prepared.Compaction,
+		); err != nil {
+			return contextmgr.Preparation{}, fmt.Errorf(
+				"agent: persist context compaction: %w",
+				err,
+			)
+		}
+	}
+	return prepared, nil
+}

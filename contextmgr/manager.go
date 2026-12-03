@@ -110,6 +110,76 @@ func (m *Manager) PrepareRequestWithCompaction(
 	return m.prepareRequest(ctx, request, summarizer)
 }
 
+// CompactSession 主动压缩历史。
+//
+// 与 PrepareRequestWithCompaction 的入参和摘要逻辑完全一致，区别只在触发
+// 条件：自动压缩看窗口阈值，这里不看，只要还有值得压缩的更早历史就压缩。
+// 保留多少按历史自身的比例决定（compactRetainRatio），而不是像自动压缩那样
+// 按窗口比例保留。
+func (m *Manager) CompactSession(
+	ctx context.Context,
+	request domain.LLMRequest,
+	summarizer *LLMSummarizer,
+) (Preparation, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m == nil {
+		return Preparation{}, fmt.Errorf("context: manager is nil")
+	}
+	budget, err := resolveBudget(m.config.Model, request.MaxTokens, m.config)
+	if err != nil {
+		return Preparation{}, err
+	}
+
+	messages, truncation := truncateToolResults(
+		request.Messages,
+		budget.ToolResultMaxBytes,
+	)
+	fixedTokens := m.estimator.estimateRequest(
+		request.InitialInstruction,
+		request.RuntimeContext,
+		nil,
+		request.Tools,
+	)
+	request.Messages = messages
+	if request.MaxTokens <= 0 {
+		request.MaxTokens = budget.OutputReserve
+	}
+	preparation := Preparation{
+		Request:              request,
+		Budget:               budget,
+		EstimatedInputTokens: fixedTokens + m.estimator.estimateMessages(messages),
+		TruncatedResults:     truncation.Results,
+		TruncatedBytes:       truncation.Bytes,
+	}
+
+	keepFrom := compactKeepStart(messages, m.estimator)
+	if keepFrom <= 0 {
+		return preparation, nil
+	}
+
+	dropped := messages[:keepFrom]
+	stats := projectionStats{
+		InputLimit:           budget.InputLimit,
+		TargetInputTokens:    budget.TargetInputTokens,
+		EstimatedInputTokens: preparation.EstimatedInputTokens,
+		DroppedMessages:      keepFrom,
+		DroppedStart:         0,
+		DroppedEnd:           keepFrom,
+		DroppedTokens:        m.estimator.estimateMessages(dropped),
+	}
+	return m.applyCompaction(
+		ctx,
+		preparation,
+		messages,
+		stats,
+		fixedTokens,
+		budget,
+		summarizer,
+	)
+}
+
 // prepareRequest 执行工具结果截断、消息投影和可选的上下文压缩。
 func (m *Manager) prepareRequest(
 	ctx context.Context,
@@ -157,6 +227,30 @@ func (m *Manager) prepareRequest(
 		TruncatedResults:     truncation.Results,
 		TruncatedBytes:       truncation.Bytes,
 	}
+	return m.applyCompaction(
+		ctx,
+		preparation,
+		messages,
+		stats,
+		fixedTokens,
+		budget,
+		summarizer,
+	)
+}
+
+// applyCompaction 把 stats 指定的旧消息摘要成检查点，并重建请求视图。
+//
+// 自动裁剪和主动压缩共用这段摘要逻辑，只是“丢掉哪一段”的来源不同。
+func (m *Manager) applyCompaction(
+	ctx context.Context,
+	preparation Preparation,
+	messages []domain.Message,
+	stats projectionStats,
+	fixedTokens int,
+	budget Budget,
+	summarizer *LLMSummarizer,
+) (Preparation, error) {
+	request := preparation.Request
 	if summarizer == nil || stats.DroppedMessages == 0 ||
 		stats.DroppedEnd <= stats.DroppedStart {
 		return preparation, nil

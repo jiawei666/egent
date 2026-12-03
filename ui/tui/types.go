@@ -126,6 +126,14 @@ type sessionsLoadedMessage struct {
 // subagentRefreshMessage 触发子代理列表的下一次状态刷新。
 type subagentRefreshMessage struct{}
 
+// compactionDoneMessage 是主动压缩上下文的异步结果。
+type compactionDoneMessage struct {
+	// compaction 是本次生成的检查点；为空表示历史已在目标范围内。
+	compaction *domain.ContextCompaction
+	// err 是压缩失败原因。
+	err error
+}
+
 // sessionReadyMessage 是懒创建会话、建立订阅并启动首轮后的结果。
 type sessionReadyMessage struct {
 	// session 是已创建或已存在的会话。

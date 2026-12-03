@@ -16,6 +16,18 @@ const (
 	// SummaryOpenTag 和 SummaryCloseTag 标记检查点中的摘要正文。
 	SummaryOpenTag  = "<compacted-summary>"
 	SummaryCloseTag = "</compacted-summary>"
+
+	// compactRetainRatio 是主动压缩原样保留的近期历史比例。
+	//
+	// 自动压缩按窗口比例保留，因为它由超出预算触发、需要为后续步骤预留空间；
+	// 主动压缩由用户手动触发，历史长度与窗口无关，因此按历史自身的比例保留。
+	compactRetainRatio = 0.5
+
+	// compactMinDropTokens 是主动压缩愿意交给摘要的最小 token 数。
+	//
+	// 摘要至少要写满固定的章节结构，被替换的历史太短时摘要反而更长，
+	// 压缩只会让上下文变大，因此这种历史直接跳过。
+	compactMinDropTokens = 1000
 )
 
 // CheckpointPreamble 说明这是一条自动生成的上下文检查点，而不是新的用户请求。

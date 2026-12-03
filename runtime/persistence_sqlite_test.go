@@ -262,9 +262,14 @@ func requestText(request domain.LLMRequest) string {
 }
 
 // openRuntimePersistenceDB 创建并迁移 Runtime 测试数据库。
+//
+// 每个测试使用独立的具名内存库：并行测试共用匿名 ":memory:" 时会互相看到
+// 对方的表和主键，导致迁移和写入偶发失败。
 func openRuntimePersistenceDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlitegorm.Open(":memory:"), &gorm.Config{})
+	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
+	dsn := "file:runtime_test_" + name + "?mode=memory&cache=shared"
+	db, err := gorm.Open(sqlitegorm.Open(dsn), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

@@ -260,3 +260,39 @@ func hasToolCall(message domain.Message) bool {
 	}
 	return false
 }
+
+// compactKeepStart 返回主动压缩时保留部分的起始下标。
+//
+// 主动压缩按历史自身的比例保留，而不是像自动压缩那样按窗口比例保留。自动
+// 压缩由超出预算触发，丢弃量天然足够大；主动压缩由用户手动触发，历史可能
+// 远小于窗口，按窗口比例保留会导致只压得动一两组消息，摘要反而比被替换的
+// 历史更长，必然被校验拒绝。返回 0 表示没有值得压缩的更早内容。
+func compactKeepStart(
+	messages []domain.Message,
+	estimator *tokenEstimator,
+) int {
+	if len(messages) == 0 {
+		return 0
+	}
+	groups := groupMessages(messages, estimator)
+	total := 0
+	for _, group := range groups {
+		total += group.tokens
+	}
+	retainStart := retentionStart(
+		groups,
+		int(float64(total)*compactRetainRatio),
+	)
+	if retainStart <= 0 {
+		return 0
+	}
+	dropped := 0
+	for _, group := range groups[:retainStart] {
+		dropped += group.tokens
+	}
+	// 被替换的历史不到摘要的最小开销时，压缩只会让上下文变长。
+	if dropped < compactMinDropTokens {
+		return 0
+	}
+	return groups[retainStart].start
+}

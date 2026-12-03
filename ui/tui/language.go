@@ -82,6 +82,7 @@ const (
 // 输入框斜杠命令和会话文案。
 const (
 	textSlashCommandClear      = "清空当前界面并开始新会话"
+	textSlashCommandCompact    = "把较早的历史压缩成检查点摘要"
 	textSlashCommandResume     = "恢复历史会话"
 	textSlashResumeTitle       = "恢复会话"
 	textSlashSessionsLoading   = "正在加载历史会话…"
@@ -91,10 +92,17 @@ const (
 	textSlashSessionsHint      = "↑↓ 选择 · Enter 恢复 · Esc 返回"
 	textSlashBusy              = "当前轮次运行中，无法恢复会话"
 	textSlashClearBusy         = "当前轮次运行中，无法开始新会话"
+	textSlashCompactBusy       = "当前轮次运行中，无法压缩上下文"
 	textSlashCommandBusySuffix = "（运行中不可用）"
-	textSlashCommandsBusyHint  = "当前轮次运行中，命令暂不可用"
+	textSlashCommandsBusyHint  = "当前轮次运行中，系统命令暂不可用"
 	textSlashCommandSubagent   = "查看主/子代理会话"
 	textSlashCommandExit       = "退出 egent"
+	textSlashGroupSystem       = "系统"
+	textSlashGroupSkill        = "技能"
+	textSlashCompactRunning    = "正在压缩上下文…"
+	textSlashCompactDone       = "上下文已压缩：%d 条消息 → 1 段摘要（约 %d → %d tokens）"
+	textSlashCompactNoHistory  = "最近的对话还不够长，无需压缩"
+	textSlashCompactFailed     = "压缩失败：%s"
 	textSlashSubagentTitle     = "Agent 会话"
 	textSlashSubagentsLoading  = "正在加载代理会话…"
 	textSlashNoSubagents       = "还没有可显示的代理会话"
@@ -103,8 +111,6 @@ const (
 	textSlashSubagentChild     = "sub"
 	textSlashSubagentRunning   = "运行中"
 	textSlashSubagentCurrent   = "当前"
-	textSlashSkillTitle        = "技能"
-	textSlashSkillsHint        = "↑↓ 选择 · Enter 填入 · Esc 取消"
 )
 
 // B4 工具活动文案。

@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"sync"
 
 	"github.com/pressly/goose/v3"
 )
@@ -16,8 +17,17 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// upMu 串行化迁移执行。
+//
+// goose 的 base FS 和 dialect 都是包级全局状态，并发执行时后一个调用会覆盖
+// 前一个的 FS，导致读取迁移文件失败。
+var upMu sync.Mutex
+
 // Up 按版本顺序执行所有尚未应用的迁移。
 func Up(ctx context.Context, db *sql.DB) error {
+	upMu.Lock()
+	defer upMu.Unlock()
+
 	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
 		return fmt.Errorf("open embedded migrations: %w", err)

@@ -149,12 +149,10 @@ type model struct {
 	sessionSelection int
 	// sessionStatuses 是子代理选择器最近一次加载的会话轮次状态。
 	sessionStatuses map[string]runtime.TurnStatus
-	// skills 是本次启动的技能目录，用于展开 $ 点名的技能正文。
+	// skills 是本次启动的技能目录，用于展开 / 点名的技能正文。
 	skills *skills.Catalog
-	// skillChoices 是 $ 技能选择器中的技能清单。
+	// skillChoices 是斜杠菜单“技能”分组中的技能清单。
 	skillChoices []skills.Skill
-	// skillSelection 是 $ 技能选择器的选中项。
-	skillSelection int
 	// mcpLoading 表示 MCP 服务器仍在后台连接，完成前禁止启动轮次。
 	mcpLoading bool
 	// mcpStatusDismissed 表示用户已发出首条消息，启动状态不再展示。
@@ -337,6 +335,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.loadSubagentTreeCommand()
 
+	case compactionDoneMessage:
+		m.handleCompactionDone(message)
+		m.relayout()
+		return m, nil
+
 	case sessionReadyMessage:
 		command := m.handleSessionReady(message)
 		m.relayout()
@@ -463,9 +466,9 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 			m.moveSlashSelection(1)
 			return nil, true
 		}
-		// 会话选择器只允许上下选择；命令菜单和技能菜单都要放行其余按键，
+		// 会话选择器只允许上下选择；命令菜单要放行其余按键，
 		// 否则用户无法继续输入过滤词。
-		if m.slashMode != slashMenuCommands && m.slashMode != slashMenuSkills {
+		if m.slashMode != slashMenuCommands {
 			return nil, true
 		}
 	}
@@ -616,7 +619,7 @@ func (m *model) submit() tea.Cmd {
 	)
 }
 
-// turnInputMessages 构造本轮输入：用户消息后追加 $ 点名技能的正文消息。
+// turnInputMessages 构造本轮输入：用户消息后追加 / 点名技能的正文消息。
 func (m *model) turnInputMessages(
 	text string,
 	images []domain.ImagePart,
@@ -1396,11 +1399,18 @@ func (m *model) addUserBlock(text string, meta string) {
 }
 
 // addNotice 添加不会打断正文的系统提示。
+//
+// 同一个 key 的状态提示只在它仍是 transcript 最后一块时原地更新，让
+// 「正在执行…」能被结果直接替换掉。一旦后面又产生了新内容，旧提示就
+// 已经滚出视口，原地改写等于没有反馈；这时摘掉旧块再追加到末尾。
 func (m *model) addNotice(text string, key string) {
 	if existing := m.findBlock(key); existing != nil {
-		existing.text = text
-		existing.revision++
-		return
+		if len(m.blocks) > 0 && m.blocks[len(m.blocks)-1] == existing {
+			existing.text = text
+			existing.revision++
+			return
+		}
+		m.removeBlock(existing)
 	}
 	m.addBlock(&block{
 		key:      key,
@@ -1408,6 +1418,22 @@ func (m *model) addNotice(text string, key string) {
 		text:     text,
 		revision: 1,
 	})
+}
+
+// removeBlock 从 transcript 中摘掉指定块并清理索引。
+func (m *model) removeBlock(target *block) {
+	if target == nil {
+		return
+	}
+	for index, current := range m.blocks {
+		if current == target {
+			m.blocks = append(m.blocks[:index], m.blocks[index+1:]...)
+			break
+		}
+	}
+	if m.blockIndex != nil && m.blockIndex[target.key] == target {
+		delete(m.blockIndex, target.key)
+	}
 }
 
 // addError 添加错误块，并记录错误所属轮次。

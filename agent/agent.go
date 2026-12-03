@@ -13,4 +13,11 @@ type Agent interface {
 	Description() string
 	// Turn 启动一个轮次并返回按顺序产生事件的事件流。
 	Turn(ctx context.Context, input domain.TurnInput) (*EventStream, error)
+	// Compact 主动压缩指定会话中较早的历史并返回本次生成的检查点；
+	// 历史只有一轮时返回 nil。
+	Compact(
+		ctx context.Context,
+		sessionID string,
+		messages []domain.Message,
+	) (*domain.ContextCompaction, error)
 }

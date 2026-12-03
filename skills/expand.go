@@ -15,11 +15,11 @@ const (
 	// 与 Codex 的 MAX_SKILL_PROMPT_BYTES 保持一致；超出部分截断并留下说明，
 	// 避免一个超长 SKILL.md 挤占整轮上下文。
 	maxInjectBytes = 8_000
-	// skillMentionSigil 是用户点名技能的前缀字符。
-	skillMentionSigil = '$'
+	// skillMentionSigil 是用户点名技能的前缀字符，与 TUI 斜杠菜单一致。
+	skillMentionSigil = '/'
 )
 
-// MentionedSkillMessages 返回文本中以 $技能名 点名的技能正文消息。
+// MentionedSkillMessages 返回文本中以 /技能名 点名的技能正文消息。
 //
 // 每个技能最多返回一条，按首次出现顺序排列；消息角色为 user，来源为
 // MessageSourceSkill，正文按「名称 + 路径 + SKILL.md 内容」包装。
@@ -51,6 +51,10 @@ func (c *Catalog) mentionedSkills(text string) []string {
 		if text[index] != skillMentionSigil {
 			continue
 		}
+		// 路径里的斜杠不是技能引用：/Users/foo、docs/egolite.md 都要跳过。
+		if index > 0 && isPathJoiner(text[index-1]) {
+			continue
+		}
 		name, next := readMentionName(text, index+1)
 		index = next - 1
 		if name == "" {
@@ -66,6 +70,20 @@ func (c *Catalog) mentionedSkills(text string) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// isPathJoiner 报告 sigil 前面的字符是否说明它只是路径分隔符。
+func isPathJoiner(char byte) bool {
+	switch {
+	case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z':
+		return true
+	case char >= '0' && char <= '9':
+		return true
+	case char == '-', char == '_', char == '.', char == '/', char == '~':
+		return true
+	default:
+		return false
+	}
 }
 
 // readMentionName 从 sigil 之后读出技能名，返回名称和扫描结束位置。

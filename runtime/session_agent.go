@@ -104,38 +104,64 @@ func (m *Manager) prepareSessionAgent(
 ) (domain.AgentType, agent.Agent, error) {
 	m.mu.RLock()
 	runtimeSession := m.sessions[sessionID]
-	sessionAgentType := domain.AgentType("")
 	var sessionToolRefs []domain.ToolRef
 	if runtimeSession != nil {
-		sessionAgentType = runtimeSession.agentType
 		sessionToolRefs = cloneToolRefs(runtimeSession.toolRefs)
 	}
 	m.mu.RUnlock()
 
-	agentType := domain.AgentType(strings.TrimSpace(string(sessionAgentType)))
-	if agentType == "" {
-		return "", nil, fmt.Errorf(
-			"runtime: session %s has no agent type binding",
-			sessionID,
-		)
+	agentType, err := m.sessionAgentType(sessionID)
+	if err != nil {
+		return "", nil, err
 	}
-
-	m.mu.RLock()
-	registration, exists := m.agents[agentType]
-	m.mu.RUnlock()
-	if !exists {
-		return "", nil, fmt.Errorf(
-			"%w: %s",
-			apperrors.ErrRuntimeAgentNotFound,
-			agentType,
-		)
+	registration, err := m.agentRegistration(agentType)
+	if err != nil {
+		return "", nil, err
 	}
-
 	sessionAgent, err := newSessionAgent(registration, sessionToolRefs)
 	if err != nil {
 		return "", nil, err
 	}
 	return agentType, sessionAgent, nil
+}
+
+// sessionAgentType 返回会话绑定的 Agent 类型，不做任何实例构建。
+func (m *Manager) sessionAgentType(
+	sessionID string,
+) (domain.AgentType, error) {
+	m.mu.RLock()
+	runtimeSession := m.sessions[sessionID]
+	sessionAgentType := domain.AgentType("")
+	if runtimeSession != nil {
+		sessionAgentType = runtimeSession.agentType
+	}
+	m.mu.RUnlock()
+
+	agentType := domain.AgentType(strings.TrimSpace(string(sessionAgentType)))
+	if agentType == "" {
+		return "", fmt.Errorf(
+			"runtime: session %s has no agent type binding",
+			sessionID,
+		)
+	}
+	return agentType, nil
+}
+
+// agentRegistration 返回指定 Agent 类型的注册项。
+func (m *Manager) agentRegistration(
+	agentType domain.AgentType,
+) (AgentRegistration, error) {
+	m.mu.RLock()
+	registration, exists := m.agents[agentType]
+	m.mu.RUnlock()
+	if !exists {
+		return AgentRegistration{}, fmt.Errorf(
+			"%w: %s",
+			apperrors.ErrRuntimeAgentNotFound,
+			agentType,
+		)
+	}
+	return registration, nil
 }
 
 // cloneToolRefs 复制工具引用切片，避免会话缓存被调用方修改。

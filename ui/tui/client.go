@@ -38,6 +38,11 @@ type Client interface {
 	Interject(ctx context.Context, request runtime.InterjectRequest) error
 	// CancelTurn 取消运行中的轮次。
 	CancelTurn(ctx context.Context, turnID string) error
+	// CompactSession 主动压缩会话的模型可见历史。
+	CompactSession(
+		ctx context.Context,
+		sessionID string,
+	) (*domain.ContextCompaction, error)
 }
 
 // Options 描述启动 TUI 所需的展示和会话参数。

@@ -26,6 +26,15 @@ func (tuiTestAgent) Turn(
 	return nil, fmt.Errorf("tui test agent turn should not be called")
 }
 
+// Compact 返回空检查点；这些测试不会触发真实压缩。
+func (tuiTestAgent) Compact(
+	context.Context,
+	string,
+	[]domain.Message,
+) (*domain.ContextCompaction, error) {
+	return nil, nil
+}
+
 // newTUITestManager 创建已注册主 Agent 的 Runtime。
 func newTUITestManager(t *testing.T) *runtime.Manager {
 	t.Helper()

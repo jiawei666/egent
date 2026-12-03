@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
-	"github.com/jiawei666/egent/skills"
 )
 
 const (
@@ -17,6 +16,8 @@ const (
 	maxResumeSessions = 30
 	// maxVisibleSessionChoices 是恢复会话选择器同时显示的会话行数。
 	maxVisibleSessionChoices = 8
+	// maxVisibleCommandChoices 是斜杠菜单同时显示的命令行数。
+	maxVisibleCommandChoices = 10
 	// subagentRefreshInterval 是子代理列表刷新运行状态的间隔。
 	subagentRefreshInterval = time.Second
 )
@@ -39,8 +40,16 @@ const (
 	slashMenuSubagentsLoading
 	// slashMenuSubagents 表示正在查看当前会话的子代理会话。
 	slashMenuSubagents
-	// slashMenuSkills 表示正在选择 $ 引用的技能。
-	slashMenuSkills
+)
+
+// slashCommandGroup 是斜杠菜单中的命令分组。
+type slashCommandGroup int
+
+const (
+	// slashGroupSystem 是会话、压缩和进程等系统命令。
+	slashGroupSystem slashCommandGroup = iota
+	// slashGroupSkill 是由 Agent Skills 提供的技能。
+	slashGroupSkill
 )
 
 // slashCommand 是输入框可执行的斜杠命令。
@@ -49,6 +58,8 @@ type slashCommand struct {
 	name string
 	// description 是命令菜单中的中文说明。
 	description string
+	// group 决定菜单中的分组归属。
+	group slashCommandGroup
 	// allowRunning 表示轮次运行中仍可执行该命令；默认值 false 表示运行中禁用。
 	allowRunning bool
 	// busyNotice 是轮次运行中执行该命令时的提示文案。
@@ -64,21 +75,31 @@ func defaultSlashCommands() []slashCommand {
 		{
 			name:        "clear",
 			description: textSlashCommandClear,
+			group:       slashGroupSystem,
 			busyNotice:  textSlashClearBusy,
+		},
+		{
+			name:        "compact",
+			description: textSlashCommandCompact,
+			group:       slashGroupSystem,
+			busyNotice:  textSlashCompactBusy,
 		},
 		{
 			name:        "resume",
 			description: textSlashCommandResume,
+			group:       slashGroupSystem,
 			busyNotice:  textSlashBusy,
 		},
 		{
 			name:         "subagent",
 			description:  textSlashCommandSubagent,
+			group:        slashGroupSystem,
 			allowRunning: true,
 		},
 		{
 			name:         "exit",
 			description:  textSlashCommandExit,
+			group:        slashGroupSystem,
 			allowRunning: true,
 		},
 	}
@@ -128,22 +149,8 @@ func (m *model) alignSlashSelection(matches []slashCommand) {
 // syncSlashMenu 根据输入框内容更新命令菜单的候选和显隐状态。
 func (m *model) syncSlashMenu() {
 	switch m.slashMode {
-	case slashMenuHidden, slashMenuCommands, slashMenuSkills:
+	case slashMenuHidden, slashMenuCommands:
 	default:
-		return
-	}
-
-	// $ 前缀用于选择技能，其余斜杠命令仍由 / 前缀触发。
-	if _, ok := m.skillMentionQuery(); ok {
-		choices := m.matchingSkillChoices()
-		if len(choices) == 0 {
-			m.slashMode = slashMenuHidden
-			m.skillSelection = 0
-			return
-		}
-		m.slashMode = slashMenuSkills
-		m.helpVisible = false
-		m.skillSelection = min(max(0, m.skillSelection), len(choices)-1)
 		return
 	}
 
@@ -158,7 +165,10 @@ func (m *model) syncSlashMenu() {
 	m.alignSlashSelection(matches)
 }
 
-// matchingSlashCommands 返回输入内容前缀匹配的斜杠命令。
+// matchingSlashCommands 返回输入内容匹配的斜杠命令。
+//
+// 系统命令按前缀匹配，技能按子串匹配：技能名常带项目前缀（如
+// egent-npm-release），只键入 release 也要能找到它。
 func (m *model) matchingSlashCommands() []slashCommand {
 	value := m.composer.Value()
 	if !strings.HasPrefix(value, "/") ||
@@ -166,48 +176,40 @@ func (m *model) matchingSlashCommands() []slashCommand {
 		return nil
 	}
 	query := strings.ToLower(strings.TrimPrefix(value, "/"))
-	matches := make([]slashCommand, 0, len(m.slashCommands))
+	matches := make([]slashCommand, 0, len(m.slashCommands)+len(m.skillChoices))
 	for _, command := range m.slashCommands {
 		if strings.HasPrefix(strings.ToLower(command.name), query) {
+			matches = append(matches, command)
+		}
+	}
+	for _, command := range m.skillSlashCommands() {
+		if strings.Contains(strings.ToLower(command.name), query) {
 			matches = append(matches, command)
 		}
 	}
 	return matches
 }
 
-// skillMentionQuery 返回输入框中 $ 开头的技能查询词。
+// skillSlashCommands 把已发现的技能转换成菜单中的斜杠命令。
 //
-// 只有整段输入以 $ 开头且不含空白时才算技能引用，与 / 命令的触发条件一致。
-func (m *model) skillMentionQuery() (string, bool) {
-	value := m.composer.Value()
-	if !strings.HasPrefix(value, "$") || strings.ContainsAny(value, "\r\n \t") {
-		return "", false
-	}
-	return strings.ToLower(strings.TrimPrefix(value, "$")), true
-}
-
-// matchingSkillChoices 返回名称包含查询词的技能。
-//
-// 技能名通常带项目前缀（如 egent-npm-release），用子串匹配才能只键入
-// release 就找到它。
-func (m *model) matchingSkillChoices() []skills.Skill {
-	query, ok := m.skillMentionQuery()
-	if !ok {
-		return nil
-	}
-	matches := make([]skills.Skill, 0, len(m.skillChoices))
+// 技能只是把正文注入下一轮输入，不依赖轮次状态，因此运行中依然可选。
+func (m *model) skillSlashCommands() []slashCommand {
+	commands := make([]slashCommand, 0, len(m.skillChoices))
 	for _, skill := range m.skillChoices {
-		if strings.Contains(strings.ToLower(skill.Name), query) {
-			matches = append(matches, skill)
-		}
+		commands = append(commands, slashCommand{
+			name:         skill.Name,
+			description:  oneLine(skill.Description),
+			group:        slashGroupSkill,
+			allowRunning: true,
+		})
 	}
-	return matches
+	return commands
 }
 
 // slashMenuVisible 报告是否需要拦截回车和上下键。
 func (m *model) slashMenuVisible() bool {
 	switch m.slashMode {
-	case slashMenuCommands, slashMenuSkills, slashMenuSessionsLoading,
+	case slashMenuCommands, slashMenuSessionsLoading,
 		slashMenuSessions, slashMenuResuming,
 		slashMenuSubagentsLoading, slashMenuSubagents:
 		return true
@@ -216,7 +218,7 @@ func (m *model) slashMenuVisible() bool {
 	}
 }
 
-// moveSlashSelection 在斜杠命令、技能或会话列表中移动选中项。
+// moveSlashSelection 在斜杠命令或会话列表中移动选中项。
 func (m *model) moveSlashSelection(delta int) bool {
 	switch m.slashMode {
 	case slashMenuCommands:
@@ -232,13 +234,6 @@ func (m *model) moveSlashSelection(delta int) bool {
 				break
 			}
 		}
-		return true
-	case slashMenuSkills:
-		matches := m.matchingSkillChoices()
-		if len(matches) == 0 {
-			return true
-		}
-		m.skillSelection = wrapSelection(m.skillSelection, delta, len(matches))
 		return true
 	case slashMenuSessions, slashMenuSubagents:
 		if len(m.sessionChoices) == 0 {
@@ -259,9 +254,6 @@ func (m *model) moveSlashSelection(delta int) bool {
 
 // completeSlashSelection 把当前选中的斜杠命令补全到输入框。
 func (m *model) completeSlashSelection() bool {
-	if m.slashMode == slashMenuSkills {
-		return m.insertSelectedSkill()
-	}
 	if m.slashMode != slashMenuCommands {
 		return false
 	}
@@ -301,7 +293,7 @@ func (m *model) cancelSlashMenu() {
 		m.sessionSelection = 0
 		m.sessionError = nil
 		m.setComposerValue("/subagent")
-	case slashMenuCommands, slashMenuSkills:
+	case slashMenuCommands:
 		m.closeSlashMenu(true)
 	}
 }
@@ -314,7 +306,6 @@ func (m *model) closeSlashMenu(clearInput bool) {
 	m.sessionSelection = 0
 	m.sessionError = nil
 	m.sessionStatuses = nil
-	m.skillSelection = 0
 	if clearInput {
 		m.composer.Reset()
 		m.resetInputHistoryNavigation()
@@ -332,9 +323,6 @@ func (m *model) setComposerValue(value string) {
 // acceptSlashSelection 执行当前选中的斜杠命令或恢复会话。
 func (m *model) acceptSlashSelection() tea.Cmd {
 	switch m.slashMode {
-	case slashMenuSkills:
-		m.insertSelectedSkill()
-		return nil
 	case slashMenuCommands:
 		matches := m.matchingSlashCommands()
 		if len(matches) == 0 {
@@ -352,9 +340,17 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			m.scrollTranscriptToBottom()
 			return nil
 		}
+		if command.group == slashGroupSkill {
+			m.insertSkillCommand(command.name)
+			return nil
+		}
 		switch command.name {
 		case "clear":
 			m.startNewSession()
+		case "compact":
+			m.closeSlashMenu(true)
+			m.scrollTranscriptToBottom()
+			return m.compactCommand()
 		case "resume":
 			m.slashMode = slashMenuSessionsLoading
 			m.sessionChoices = nil
@@ -400,17 +396,12 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 	return nil
 }
 
-// insertSelectedSkill 把选中的技能以 $name 形式填入输入框。
+// insertSkillCommand 把选中的技能以 /name 形式填入输入框。
 //
 // 只做补全不直接提交，用户可以继续补充任务描述再发送。
-func (m *model) insertSelectedSkill() bool {
-	matches := m.matchingSkillChoices()
-	if len(matches) == 0 {
-		return false
-	}
-	m.setComposerValue("$" + matches[m.skillSelection].Name + " ")
+func (m *model) insertSkillCommand(name string) {
+	m.setComposerValue("/" + name + " ")
 	m.closeSlashMenu(false)
-	return true
 }
 
 // startNewSession 关闭当前会话，回到等待懒创建的新会话状态。
@@ -449,6 +440,59 @@ func (m *model) startNewSession() {
 	// 清空 transcript 后回到欢迎页，和刚启动时的空白界面保持一致。
 	m.restoreHistory(nil)
 	m.closeSlashMenu(true)
+	m.scrollTranscriptToBottom()
+}
+
+// compactCommand 异步压缩当前会话的上下文。
+//
+// 压缩是一次独立的摘要模型调用，不启动轮次；结果用同一条提示原地替换
+// “正在压缩”，避免在 transcript 里堆叠多条状态行。
+func (m *model) compactCommand() tea.Cmd {
+	sessionID := m.sessionID
+	if sessionID == "" {
+		m.addNotice(textSlashCompactNoHistory, "notice:compact")
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+	client := m.client
+	ctx := m.ctx
+	if client == nil {
+		m.addNotice(
+			fmt.Sprintf(textSlashCompactFailed, "客户端不可用"),
+			"notice:compact",
+		)
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+	m.addNotice(textSlashCompactRunning, "notice:compact")
+	m.scrollTranscriptToBottom()
+	return func() tea.Msg {
+		compaction, err := client.CompactSession(ctx, sessionID)
+		return compactionDoneMessage{compaction: compaction, err: err}
+	}
+}
+
+// handleCompactionDone 把主动压缩结果渲染成系统提示。
+func (m *model) handleCompactionDone(message compactionDoneMessage) {
+	switch {
+	case message.err != nil:
+		m.addNotice(
+			fmt.Sprintf(textSlashCompactFailed, message.err),
+			"notice:compact",
+		)
+	case message.compaction == nil:
+		m.addNotice(textSlashCompactNoHistory, "notice:compact")
+	default:
+		m.addNotice(
+			fmt.Sprintf(
+				textSlashCompactDone,
+				len(message.compaction.ShadowedMessageIDs),
+				message.compaction.BeforeTokens,
+				message.compaction.AfterTokens,
+			),
+			"notice:compact",
+		)
+	}
 	m.scrollTranscriptToBottom()
 }
 
@@ -658,7 +702,20 @@ func (m *model) slashMenuView(width int) string {
 	case slashMenuCommands:
 		matches := m.matchingSlashCommands()
 		runnable := m.hasRunnableSlashCommand(matches)
-		for index, command := range matches {
+		start, end := commandChoiceWindow(m.slashSelection, len(matches))
+		previousGroup := slashCommandGroup(-1)
+		for index := start; index < end; index++ {
+			command := matches[index]
+			if index == start || command.group != previousGroup {
+				lines = append(lines, prefix+m.theme.tool.Render(
+					ansi.Truncate(
+						slashCommandGroupTitle(command.group),
+						menuWidth,
+						"…",
+					),
+				))
+				previousGroup = command.group
+			}
 			ready := m.slashCommandReady(command)
 			line := "  /" + command.name + "  " + command.description
 			if !ready {
@@ -685,30 +742,6 @@ func (m *model) slashMenuView(width int) string {
 		}
 		lines = append(lines, prefix+m.theme.faint.Render(
 			ansi.Truncate(hint, menuWidth, "…"),
-		))
-	case slashMenuSkills:
-		lines = append(lines, prefix+m.theme.tool.Render(
-			ansi.Truncate(textSlashSkillTitle, menuWidth, "…"),
-		))
-		choices := m.matchingSkillChoices()
-		start, end := sessionChoiceWindow(m.skillSelection, len(choices))
-		for index := start; index < end; index++ {
-			body := choices[index].Name
-			if description := oneLine(choices[index].Description); description != "" {
-				body += "  " + description
-			}
-			if index == m.skillSelection {
-				lines = append(
-					lines,
-					m.slashSelectedLine(prefix, "› "+body, menuWidth),
-				)
-				continue
-			}
-			line := ansi.Truncate("  "+body, menuWidth, "…")
-			lines = append(lines, prefix+m.theme.muted.Render(line))
-		}
-		lines = append(lines, prefix+m.theme.faint.Render(
-			ansi.Truncate(textSlashSkillsHint, menuWidth, "…"),
 		))
 	case slashMenuSessionsLoading:
 		lines = append(lines, prefix+m.theme.muted.Render(
@@ -878,22 +911,42 @@ func subagentChoiceText(
 	return body + "  " + strings.Join(tags, " · ")
 }
 
-// sessionChoiceWindow 返回会话选择器当前可见的索引范围。
+// sessionChoiceWindow 返回会话选择器需要渲染的窗口范围。
 func sessionChoiceWindow(selected int, total int) (int, int) {
+	return choiceWindow(selected, total, maxVisibleSessionChoices)
+}
+
+// commandChoiceWindow 返回斜杠命令菜单需要渲染的窗口范围。
+func commandChoiceWindow(selected int, total int) (int, int) {
+	return choiceWindow(selected, total, maxVisibleCommandChoices)
+}
+
+// choiceWindow 把选中项保持在可见范围内。
+func choiceWindow(selected int, total int, visible int) (int, int) {
 	if total <= 0 {
 		return 0, 0
 	}
-	if total <= maxVisibleSessionChoices {
+	if visible <= 0 || total <= visible {
 		return 0, total
 	}
-	start := selected - maxVisibleSessionChoices/2
+	start := selected - visible/2
 	if start < 0 {
 		start = 0
 	}
-	if start+maxVisibleSessionChoices > total {
-		start = total - maxVisibleSessionChoices
+	if start+visible > total {
+		start = total - visible
 	}
-	return start, start + maxVisibleSessionChoices
+	return start, start + visible
+}
+
+// slashCommandGroupTitle 返回命令分组在菜单中的标题文字。
+func slashCommandGroupTitle(group slashCommandGroup) string {
+	switch group {
+	case slashGroupSkill:
+		return textSlashGroupSkill
+	default:
+		return textSlashGroupSystem
+	}
 }
 
 // sessionChoiceTitle 返回会话选择器展示的标题。

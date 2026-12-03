@@ -37,7 +37,7 @@ func newSkillCatalog(t *testing.T, name string, body string) *skills.Catalog {
 	return catalog
 }
 
-// TestSubmitInjectsMentionedSkill 验证 $ 点名的技能随输入一起发给 Runtime。
+// TestSubmitInjectsMentionedSkill 验证 / 点名的技能随输入一起发给 Runtime。
 func TestSubmitInjectsMentionedSkill(t *testing.T) {
 	client := &slashTestClient{manager: newTUITestManager(t)}
 	current := testModel(t)
@@ -46,7 +46,7 @@ func TestSubmitInjectsMentionedSkill(t *testing.T) {
 	current.skills = newSkillCatalog(t, "demo", "Follow the release steps.")
 	current.skillChoices = current.skills.List()
 
-	current.composer.SetValue("$demo 发布 0.4.0")
+	current.composer.SetValue("/demo 发布 0.4.0")
 	current.composer.CursorEnd()
 
 	command := current.submit()
