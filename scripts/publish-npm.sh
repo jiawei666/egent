@@ -44,7 +44,7 @@ else
   echo "==> check npm auth"
   # bash 3.2 在 set -u 下展开空数组会报 unbound，用 + 形式兼容。
   if ! npm whoami --registry "$registry" ${auth_args[@]+"${auth_args[@]}"} >/dev/null 2>&1; then
-    echo "npm 未登录 $registry；请设置 EGENT_NPM_USERCONFIG 指向含 token 的 .npmrc" >&2
+    echo "npm 未登录 ${registry}；请设置 EGENT_NPM_USERCONFIG 指向含 token 的 .npmrc" >&2
     exit 1
   fi
 fi
