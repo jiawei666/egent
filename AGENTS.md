@@ -86,6 +86,10 @@
 ## 持久化与数据库
 
 - 使用 SQLite、GORM 和现有纯 Go SQLite 驱动，保持存储实现不依赖 CGO。
+- SQLite 连接带 `_txlock=immediate` 打开，事务在 `BEGIN` 时取写锁。多个 egent
+  进程可能共用同一个数据库，而先读后写的事务在 WAL 下会直接得到
+  `SQLITE_BUSY`，`busy_timeout` 不会等待；`MessageStore.Append` 另外对忙错误
+  按退避整体重试，避免一次瞬时锁冲突让整条轮次失败。
 - 所有表都不使用外键，不通过 `FOREIGN KEY`、`REFERENCES` 或
   `ON DELETE CASCADE` 维护依赖关系。对象依赖由应用层显式处理。
 - 按实体使用 `SessionRepository`、`MessageRepository`、

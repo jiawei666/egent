@@ -120,6 +120,7 @@ type webSearchResultRecord struct {
 }
 
 // Append 在单个事务内为消息分配标识和会话内序号，然后批量写入。
+// 事务遇到 SQLITE_BUSY 时整体重试，避免并发进程写入时整条轮次直接失败。
 func (s *MessageStore) Append(
 	ctx context.Context,
 	messages []domain.Message,
@@ -128,6 +129,26 @@ func (s *MessageStore) Append(
 		return messages, nil
 	}
 
+	var assigned []domain.Message
+	err := withBusyRetry(ctx, func() error {
+		appended, err := s.appendOnce(ctx, messages)
+		if err != nil {
+			return err
+		}
+		assigned = appended
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return assigned, nil
+}
+
+// appendOnce 在单个事务内完成一次消息写入尝试。
+func (s *MessageStore) appendOnce(
+	ctx context.Context,
+	messages []domain.Message,
+) ([]domain.Message, error) {
 	tx := s.db.WithContext(ctx).Begin()
 	if tx.Error != nil {
 		return nil, fmt.Errorf("begin append messages: %w", tx.Error)

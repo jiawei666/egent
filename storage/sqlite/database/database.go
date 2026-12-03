@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	sqlitegorm "github.com/glebarez/sqlite"
@@ -34,7 +35,7 @@ func Open(ctx context.Context) (*Database, error) {
 	}
 	location := config.Default.TimeZone.Location
 
-	db, err := gorm.Open(sqlitegorm.Open(path), &gorm.Config{
+	db, err := gorm.Open(sqlitegorm.Open(sqliteDSN(path)), &gorm.Config{
 		TranslateError: true,
 		NowFunc: func() time.Time {
 			return time.Now().In(location)
@@ -84,6 +85,18 @@ func (d *Database) Close() error {
 		return fmt.Errorf("close sqlite: %w", err)
 	}
 	return nil
+}
+
+// sqliteDSN 在数据库路径上追加连接参数。
+// `_txlock=immediate` 让事务在 BEGIN 时立即取得写锁。消息写入需要先读会话
+// 最大序号再插入，WAL 模式下延迟取写锁会在其它 egent 进程同时写入时直接返回
+// SQLITE_BUSY，此时 busy_timeout 不会等待，只能整条轮次失败。
+func sqliteDSN(path string) string {
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + "_txlock=immediate"
 }
 
 // configureSQLite 设置 WAL、忙等待超时和同步级别。
