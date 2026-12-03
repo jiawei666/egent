@@ -204,3 +204,33 @@ func TestFinalAnswerKeepsInlineCodeHighlightWithoutFrame(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkdownWrapsWithinWidth 验证窄终端下中文长句和超长代码行会按显示
+// 宽度折行。
+//
+// Glamour 的 word wrap 只在空格处断词，中文长句没有可断点，会整行超宽，
+// 再被 viewport 从右侧裁掉，看起来像正文丢了半句。
+func TestMarkdownWrapsWithinWidth(t *testing.T) {
+	source := "所以走自动压缩时，**一条都丢不掉**——但自动压缩压根不会触发，" +
+		"因为它要求上下文先超过预算。\n\n" +
+		"```go\n" +
+		"for droppedGroups < len(groups)-1 && stats.EstimatedInputTokens > budget.InputLimit {\n" +
+		"}\n" +
+		"```\n"
+
+	for _, width := range []int{40, 60, 80, 96, 120, 160} {
+		renderer := newMarkdownRenderer(width, testModel(t).theme)
+		rendered := renderer.render(source)
+		for _, line := range strings.Split(rendered, "\n") {
+			if got := ansi.StringWidth(line); got > renderer.width {
+				t.Errorf(
+					"width=%d: 行宽 %d 超过 %d：%q",
+					width,
+					got,
+					renderer.width,
+					ansi.Strip(line),
+				)
+			}
+		}
+	}
+}

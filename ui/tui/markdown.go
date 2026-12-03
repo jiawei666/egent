@@ -57,7 +57,9 @@ func (r *markdownRenderer) render(source string) string {
 		}
 		parts = append(parts, decorateMarkdownTables(trimRendered(rendered), r.theme))
 	}
-	return strings.Join(parts, "\n\n")
+	// Glamour 的 word wrap 只在空格处断词，中文长句和超长代码行没有断点，
+	// 会整行超宽再被 viewport 裁掉。复用正文同一套按显示宽度折行的实现兜底。
+	return wrapPlain(strings.Join(parts, "\n\n"), r.width)
 }
 
 // markdownChunk 是渲染器要分别处理的源片段。
