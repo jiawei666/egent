@@ -21,7 +21,8 @@ go install github.com/jiawei666/egent@latest
 
 ## 首次配置
 
-直接运行 `egent` 会自动创建 `~/.egent/config.json`（权限 `0600`），至少需要填写：
+`npm install` 完成后会自动创建 `~/.egent/config.json`（权限 `0600`），并提示需要
+填写的字段；已有配置文件不会被覆盖。至少需要填写：
 
 ```json
 {
@@ -41,7 +42,7 @@ egent
 ## 配置文件
 
 - 位置：`~/.egent/config.json`（Windows 为 `%USERPROFILE%\.egent\config.json`）。
-  首次运行自动创建，已有文件不会被覆盖。
+  安装时自动创建；若安装脚本被跳过，首次运行 `egent` 也会补建，已有文件不会被覆盖。
 - 当前目录的 `.env` 含 `EGENT_` 变量时按开发模式处理：只读 `.env` 和进程环境
   变量，不读取也不创建用户配置。
 - 其余情况下进程环境变量优先于配置文件。
