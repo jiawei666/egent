@@ -15,7 +15,7 @@ egent 在终端中运行 ReAct 循环：模型决定下一步，egent 调用文�
 执行真实操作，再把结果送回模型，直到任务完成或被中断。
 
 执行内核只依赖 `domain` 定义的接口。模型提供商、工具、SQLite、终端界面和链路
-追踪都在 `main.go` 装配注入，因此同一套循环既能直接作为命令行工具使用，也能
+追踪都在 `app/` 里装配注入，因此同一套循环既能直接作为命令行工具使用，也能
 嵌入其他 Go 程序复用。项目仍在迭代，已实现能力与已知限制见[当前边界](#当前边界)。
 
 ## 目录
@@ -407,6 +407,27 @@ Runtime 只按目标轮次投递，不校验父子归属；子 Agent 因此可�
 上下文压缩发生时，界面会插入一条 “Context compacted” 通知；压缩失败同样会显式
 提示，不会静默丢弃历史。
 
+### 无头模式
+
+不开终端界面、只跑一轮时用 `ui/headless` 包的测试入口，它复用同一套装配：
+
+```sh
+EGENT_HEADLESS_PROMPT="修复构建失败" go test ./ui/headless -run TestRun -v -timeout 0
+EGENT_HEADLESS_PROMPT="接着上一轮继续改" \
+  EGENT_HEADLESS_SESSION=session_abc go test ./ui/headless -run TestRun -v
+```
+
+助手正文写标准输出，工具调用和推理摘要写标准错误（`-v` 打开），结束时打印会话
+标识、轮次序号和终态；会话同样可以在 TUI 中用 `/resume` 恢复。未设置
+`EGENT_HEADLESS_PROMPT` 时用例直接跳过，因此常规 `go test ./...` 不会调用模型。
+`EGENT_SQLITE_PATH`、`EGENT_LOG_PATH` 可以指定数据库和日志位置：测试二进制的相对
+路径按它自己的工作目录解析，多进程采样时请显式指定，否则不同目录下看不到同一个
+会话。
+
+装配由 `app/` 包提供，TUI 与无头入口共用同一份依赖装配；两者都自己组合
+`CreateSession`、`SubscribeSession`、`StartTurn` 和事件消费，`runtime` 不为前端
+额外包一层会话句柄。
+
 ## 内置工具
 
 工具实现在 `tools/`，注册入口为 `tools/registry.go`。
@@ -585,7 +606,9 @@ MCP 的 resources 订阅、prompts、sampling、elicitation 和 roots 暂未实�
 ## 架构
 
 ```text
-main.go                 启动、配置加载与依赖装配
+main.go                  TUI 入口：命令解析与界面启动
+app/                    启动装配：日志、数据库、模型、工具、技能、MCP、观测
+ui/headless/            无头单轮入口（由测试用例启动，不随二进制发布）
 ├── config/             环境变量、默认值与校验
 ├── domain/             会话、消息、轮次、事件、模型与工具协议、仓储接口
 ├── agent/              Agent 接口、ReAct 循环、事件流、四类中间件
@@ -606,7 +629,7 @@ main.go                 启动、配置加载与依赖装配
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用 `domain`
 与 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`llm`、`tools`、SQLite、`observability`
-与 `ui/tui` 都是具体实现，通过 `main.go` 装配注入，核心执行层只依赖领域接口，
+与 `ui/tui` 都是具体实现，通过 `app/` 装配注入，核心执行层只依赖领域接口，
 不直接引入提供商 SDK、OTel、GORM 或终端 UI。子 Agent 工具放在
 `runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
 
@@ -674,7 +697,7 @@ Session
 
 ## 作为框架嵌入
 
-`main.go` 是完整的装配示例。下面的最小程序复用同一套 Runtime、ReAct 循环和内置
+`app/` 与 `main.go` 是完整的装配示例。下面的最小程序复用同一套 Runtime、ReAct 循环和内置
 工具，只把终端界面换成自己的调用入口（省略了 import 和错误处理辅助函数）：
 
 ```go
@@ -771,6 +794,21 @@ go test -race ./agent ./runtime ./tools
 
 开发规范（目录归属、领域模型约定、持久化边界、Go 注释与交付要求）统一写在
 [`AGENTS.md`](AGENTS.md)，改动前请先阅读。
+
+### 资源占用采样
+
+`scripts/resource-probe.sh` 用 `ps` 采样 egent 进程的常驻内存和 CPU 增量，
+结束时输出均值与峰值，不需要改代码或打开端口：
+
+```sh
+./scripts/resource-probe.sh                    # 一直采到 ctrl+c
+./scripts/resource-probe.sh -d 600 -i 5        # 采 10 分钟，5 秒一次
+./scripts/resource-probe.sh -c -o /tmp/egent.csv   # 连 MCP 子进程一起统计并导出 CSV
+```
+
+口径与「活动监视器」一致：RSS 是常驻内存；CPU 按两次采样间的累计 CPU 时间
+增量计算，单核满载为 100%，多进程合计可以超过 100%。7 路并行的实测数据见
+`docs/resource-usage.md`。
 
 ### 发布 npm 包
 

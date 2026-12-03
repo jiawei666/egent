@@ -48,16 +48,18 @@
 | `.env.example` | 可公开的配置模板，与配置加载逻辑同步维护。 |
 | `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
 | `log/` | 本地联调日志目录；默认日志写入 `~/.egent/log/egent.log`，该目录不纳入版本控制。 |
-| `main.go` | 应用启动与依赖装配入口；实现状态见下文。 |
-| `cmd/trace-smoke/` | 使用假模型和假工具向真实 Langfuse 发送验收 trace 的独立命令。 |
+| `app/` | 启动装配：日志、数据库、模型、提示词、技能、上下文、MCP、观测和 Runtime 注册；供 TUI 与无头入口共用，不含业务逻辑。 |
+| `main.go` | TUI 入口：解析一次性命令、用 `app` 装配依赖并启动 TUI；`-ldflags -X main.version` 在这里注入版本号。 |
+| `ui/headless/` | 无头单轮运行入口：复用 `app` 装配，正文写标准输出、过程写标准错误；没有 `main` 函数，由同目录测试用例启动，不随 TUI 二进制发布。 |
 | `npm/` | npm 主包 `@jiawei666/egent`、启动器 `bin/egent.js` 和 `packages/` 下的平台子包；子包只存放构建产物，不提交二进制。 |
-| `scripts/` | `build-npm.sh` 交叉编译 macOS/Linux/Windows 的 x64 与 arm64 二进制并同步版本，`publish-npm.sh` 按“先平台子包、后主包”的顺序发布，真实发布成功后删除本轮构建产物。 |
+| `scripts/` | `build-npm.sh` 交叉编译 macOS/Linux/Windows 的 x64 与 arm64 二进制并同步版本，`publish-npm.sh` 按“先平台子包、后主包”的顺序发布，真实发布成功后删除本轮构建产物；`resource-probe.sh` 采样 egent 进程的 RSS 与 CPU 增量，用于评估多进程长任务的资源占用。 |
 
 测试文件放在被测包内，沿用 `*_test.go` 命名。
 
 依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用
 `domain` 和 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`skills`、`mcp`、`llm`、`tools`、SQLite
-、`observability` 和 `ui/tui` 提供具体实现，通过装配注入。核心执行层通过
+、`observability` 和 `ui/tui` 提供具体实现，由 `app/` 装配注入；`ui/headless`
+只依赖 `app`、`config`、`domain` 和 `runtime`。核心执行层通过
 领域接口访问模型、工具和仓储，不直接引入提供商 SDK、OTel、GORM 或终端 UI。
 依赖 Runtime 的子 Agent 工具放在
 `runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
@@ -136,6 +138,11 @@
 - 会话订阅只接收订阅后的事件，不回放历史。需要完整轮次事件时先订阅再启动。
   订阅消费与轮次执行并行进行；结束时关闭订阅，读取 `Err()` 判断关闭原因。
   单个轮次结束不代表会话订阅自动结束。
+- 前端发起轮次统一走 `Manager.StartTurn`，`runtime` 不提供会话句柄或一次性运行
+  封装：前端自己组合「确保会话存在 → 订阅 → `StartTurn` → 消费到终态 → 关闭
+  订阅」，订阅必须在启动轮次之前建立。`ui/tui` 和 `ui/headless` 各自组合这段顺序，
+  新增前端照此实现，不要在 `runtime` 再造同义封装。取消时用 `CancelTurn` 结束
+  运行中的轮次，等待终态要用独立上下文，避免已取消的上下文把终态信息一起丢掉。
 - 没有订阅者也必须完成轮次。慢订阅者缓冲耗尽时，以
   `ErrRuntimeSubscriberLagged` 关闭该订阅，不阻塞执行主循环。
 - 工具是否可以并发由 `IsConcurrencySafe(arguments)` 明确声明；判断本身
@@ -313,21 +320,22 @@
 | 任务 | 需要联动检查的位置 |
 | --- | --- |
 | 新增或修改普通工具 | `domain/tool.go`、`tools/registry.go`、同类工具文件；验证参数、失败结果、副作用与并发声明。 |
-| 新增或修改技能机制 | `skills/`、`prompts/prompt.go` 的运行时上下文、`main.go` 装配、`ui/tui/slash.go` 与 `ui/tui/language.go` 的 `/` 选择器；验证根目录优先级、frontmatter 边界和 `skill` 工具失败路径。 |
-| 新增或修改 MCP 接入 | `config/mcp.go`、`config/item.go`、`mcp/`、`main.go`、`.env.example`、`README.md`；验证传输、命名冲突、结果投影、并发声明和关闭顺序，测试用假服务器不依赖外部进程。 |
+| 新增或修改技能机制 | `skills/`、`prompts/prompt.go` 的运行时上下文、`app/` 装配、`ui/tui/slash.go` 与 `ui/tui/language.go` 的 `/` 选择器；验证根目录优先级、frontmatter 边界和 `skill` 工具失败路径。 |
+| 新增或修改 MCP 接入 | `config/mcp.go`、`config/item.go`、`mcp/`、`app/`、`.env.example`、`README.md`；验证传输、命名冲突、结果投影、并发声明和关闭顺序，测试用假服务器不依赖外部进程。 |
 | 新增模型提供商 | `domain/llm.go`、`llm/factory.go`、现有适配器、配置和环境模板；验证请求转换、流式与非流式响应。 |
 | 修改消息分段或来源 | `domain/part.go`、`domain/message.go`、仓储 JSON 编解码、两个 LLM 适配器，以及上下文处理。 |
 | 新增持久化字段或实体 | 领域类型、对应仓储文件、SQL 迁移、`database.Database` 装配；需要核心层访问时沿用实体接口。 |
 | 修改 ReAct 或中间件 | `agent/react.go`、`agent/middleware.go`、`agent/agent_test.go`、`agent/parallel_test.go`。 |
-| 修改链路追踪 | `observability/`、`config/` 的 `Observability`、`.env.example`、`cmd/trace-smoke/`、`docs/observability.md`；验证 span 层级、内容开关、OTLP 认证头和关闭刷新。 |
+| 修改链路追踪 | `observability/`、`config/` 的 `Observability`、`.env.example`、`app/`、`docs/observability.md`；验证 span 层级、内容开关、OTLP 认证头和关闭刷新。 |
 | 更新内置模型窗口 | `config/model_catalog.go`、`config/model_catalog_generated.go`、`config/llm_test.go`；生成数据时从 models.dev 快照运行 `go run config/internal/cataloggen/main.go`，并复核主流模型校准覆盖。 |
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
+| 新增或修改前端入口 | `main.go`、`app/`、`ui/tui/client.go`、`ui/headless/headless.go`、`runtime/session.go`、`runtime/event_hub.go`、`docs/resource-usage.md`；前端自己组合 `CreateSession`/`SubscribeSession`/`StartTurn` 并消费事件，装配统一走 `app.New`，无头入口启动前等待 MCP 加载完成。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/slash.go`。 |
-| 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`main.go`、`ui/tui/slash.go`。 |
+| 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`app/`、`ui/tui/slash.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`agent/compact.go`、`runtime/compact.go`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`、`ui/tui/slash.go` 的 `/compact`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`.agents/skills/egent-npm-release/SKILL.md`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`；每轮发布结束后清理 `npm/packages/*/bin/` 与 `npm/*.tgz`。 |
-| 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`main.go`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
+| 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`app/`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
 
 ## 验证与交付
 
@@ -349,7 +357,6 @@
 CGO_ENABLED=0 go test ./...
 go vet ./...
 go build ./...
-go build -o /tmp/egent-trace-smoke ./cmd/trace-smoke
 ```
 
 终端界面（`ui/tui`）额外按下面三层验证，不要在执行会话里直接启动全屏 TUI：

@@ -77,44 +77,10 @@ EGENT_TRACE_SAMPLE_RATE=1
 Tool 的层级、耗时、模型名、TTFT 和 token 用量，但不会写入提示词、模型输出
 或工具内容。
 
-## 发送验收 Trace
-
-仓库提供了不依赖真实大模型的 smoke 命令：
-
-```sh
-go run ./cmd/trace-smoke
-```
-
-命令会生成一个两步骤 Agent 轮次，其中第一步调用 `echo` 工具，然后把完整
-trace 刷入 Langfuse。成功后终端输出：
-
-```text
-trace sent: session=smoke-session turn=smoke-turn
-```
-
-在 Langfuse 的 Sessions 中打开 `smoke-session`，应能看到：
-
-```text
-agent main
-├── step 1
-│   ├── generation llm
-│   └── tool echo
-└── step 2
-    └── generation llm
-```
-
-也可以直接查询 Langfuse v2 observation API。`metrics` 和 `time` 字段组必须
-显式请求，否则耗时和 TTFT 即使已经入库也会显示为空：
-
-```sh
-curl -sS -u "$EGENT_TRACE_PUBLIC_KEY:$EGENT_TRACE_SECRET_KEY" \
-  "http://localhost:3377/api/public/v2/observations?sessionId=smoke-session&fields=core,basic,time,io,metadata,model,usage,metrics,trace_context&limit=1000"
-```
-
 ## 接入应用装配
 
-当前根 `main.go` 仍为空，尚未接入完整应用装配。入口完成时按以下方式创建
-Provider，并把中间件注册到 Agent：
+`app/` 的 `attachObservability` 已接入完整装配：配置启用时创建 Provider，把中间件
+注册到主/子 Agent，并用 `WrapLLM` 包装压缩摘要模型。核心逻辑如下：
 
 ```go
 provider, err := observability.New(ctx, observability.Config{
