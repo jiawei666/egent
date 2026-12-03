@@ -16,6 +16,7 @@ const (
 	textMCPStatusFailure     = "MCP 未连接：%s"
 	textMCPStatusLoading     = "MCP 加载中…"
 	textMCPLoadingNotice     = "MCP 服务器还在加载，完成后才能发送"
+	textCompactingNotice     = "正在压缩上下文，完成后才能发送"
 	textMCPLoadFailed        = "MCP 加载失败：%v"
 	textSkillInjected        = "已加载技能 %s"
 	textSkillInjectedUnknown = "已加载技能"
@@ -33,9 +34,10 @@ const (
 
 // A4 运行状态文案。
 const (
-	textStatusStarting = "启动中"
-	textStatusWorking  = "运行中"
-	textStopHint       = "Esc 停止"
+	textStatusStarting   = "启动中"
+	textStatusWorking    = "运行中"
+	textStatusCompacting = "压缩中"
+	textStopHint         = "Esc 停止"
 )
 
 // 动态状态和折叠提示格式。

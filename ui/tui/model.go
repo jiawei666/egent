@@ -112,6 +112,8 @@ type model struct {
 	running bool
 	// starting 表示已经提交轮次但尚未收到启动结果。
 	starting bool
+	// compacting 表示主动压缩正在进行，完成前不允许发送消息或再次压缩。
+	compacting bool
 	// activeTurnID 是当前可取消或注入的轮次标识。
 	activeTurnID string
 	// lastTurnID 是界面最近看到的轮次标识，轮次结束后继续保留用于调试。
@@ -575,6 +577,10 @@ func (m *model) submit() tea.Cmd {
 	}
 	if m.mcpLoading {
 		m.addNotice(textMCPLoadingNotice, "notice:mcp-loading")
+		return nil
+	}
+	if m.compacting {
+		m.addNotice(textCompactingNotice, "notice:compacting")
 		return nil
 	}
 	if m.starting {

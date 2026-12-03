@@ -326,6 +326,10 @@ func (m *model) statusText(width int) string {
 	lineWidth := max(1, width)
 
 	switch {
+	case m.compacting:
+		line := m.spinner.View() + " " +
+			m.theme.faint.Bold(true).Render(textStatusCompacting)
+		return ansi.Truncate(line, lineWidth, "…")
 	case m.starting:
 		line := m.spinner.View() + " " +
 			m.theme.faint.Bold(true).Render(textStatusStarting) +

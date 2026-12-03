@@ -464,6 +464,12 @@ func (m *model) compactCommand() tea.Cmd {
 		m.scrollTranscriptToBottom()
 		return nil
 	}
+	if m.compacting {
+		m.addNotice(textCompactingNotice, "notice:compact")
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+	m.compacting = true
 	m.addNotice(textSlashCompactRunning, "notice:compact")
 	m.scrollTranscriptToBottom()
 	return func() tea.Msg {
@@ -474,6 +480,7 @@ func (m *model) compactCommand() tea.Cmd {
 
 // handleCompactionDone 把主动压缩结果渲染成系统提示。
 func (m *model) handleCompactionDone(message compactionDoneMessage) {
+	m.compacting = false
 	switch {
 	case message.err != nil:
 		m.addNotice(
