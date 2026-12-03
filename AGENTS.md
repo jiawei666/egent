@@ -145,7 +145,10 @@
 - 子 Agent 通过 Runtime 创建独立会话和轮次，以 `ParentTurnID` 关联。Runtime
   不再自动回传子轮次终态；父子 Agent 共用 `send_message`：`target` 为
   `parent`/`main` 时发给父 Agent，其余值按子轮次标识投递。Runtime 不校验
-  调用方与目标的父子归属，只校验目标轮次存在且目标会话未关闭。子 Agent
+  调用方与目标的父子归属，只校验目标会话未关闭。指向父 Agent 时按会话投递，
+  不要求发送方轮次带 `ParentTurnID`：父轮次仍在内存时沿用原轮次，父轮次
+  已不存在（用户在子会话手动发起轮次或进程重启）时按父会话投递，父轮次
+  标识从子会话消息的 `Source.ParentTurnID` 恢复后仅用于溯源。子 Agent
   必须在结束前用 `send_message` 发送最终报告。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
   状态，等待后代使用 `WaitChildren`。
 - `close_subagent` 只由主 Agent 使用，用于取消并关闭子会话。关闭只写入会话的

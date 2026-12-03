@@ -13,6 +13,7 @@ import (
 	"github.com/jiawei666/egent/agent"
 	"github.com/jiawei666/egent/domain"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
+	"github.com/jiawei666/egent/storage/sqlite/repository"
 )
 
 // TestSubagentStartsChildWithoutAutomaticResultDelivery 验证子 Agent 使用独立会话，
@@ -1171,5 +1172,279 @@ func TestSubagentCannotStartNestedSubagent(t *testing.T) {
 	)
 	if !errors.Is(err, apperrors.ErrRuntimeSubagentDepth) {
 		t.Fatalf("nested StartSubagent() error = %v, want ErrRuntimeSubagentDepth", err)
+	}
+}
+
+// newSubagentPersistenceStores 创建测试用的会话与消息仓储。
+func newSubagentPersistenceStores(
+	t *testing.T,
+) (domain.SessionRepository, domain.MessageRepository) {
+	t.Helper()
+	db := openRuntimePersistenceDB(t)
+	return repository.NewSessionStore(db, time.UTC),
+		repository.NewMessageStore(db, time.UTC)
+}
+
+// countingLLM 返回带递增标识的固定文本响应。
+//
+// 持久化测试里多条助手消息共用固定 ID 会违反主键约束，因此每次生成都
+// 分配一个新的消息标识。
+type countingLLM struct{}
+
+// Generate 返回一条只含文本的助手响应。
+func (l *countingLLM) Generate(
+	context.Context,
+	domain.LLMRequest,
+) (domain.LLMResponse, error) {
+	return domain.LLMResponse{
+		Message: domain.Message{
+			ID:   nextRuntimeID("assistant"),
+			Role: domain.RoleAssistant,
+			Parts: []domain.ContentPart{
+				domain.TextPart{Text: "done"},
+			},
+		},
+		StopReason: domain.LLMStopReasonEndTurn,
+	}, nil
+}
+
+// Stream 返回错误，测试只走非流式路径。
+func (l *countingLLM) Stream(
+	context.Context,
+	domain.LLMRequest,
+	domain.LLMStreamHandler,
+) (domain.LLMResponse, error) {
+	return domain.LLMResponse{}, errors.New("stream should not be called")
+}
+
+// newRegisteredSubagentManager 创建注册了 main/sub 两类 Agent 的 Runtime。
+func newRegisteredSubagentManager(
+	t *testing.T,
+	sessions domain.SessionRepository,
+	messages domain.MessageRepository,
+) *Manager {
+	t.Helper()
+	manager := NewManagerWithRepositories(sessions, messages, nil)
+	model := &countingLLM{}
+	for _, agentType := range []domain.AgentType{
+		domain.AgentTypeMain,
+		domain.AgentTypeSub,
+	} {
+		worker, err := agent.NewReActAgent(agent.ReActConfig{
+			Model:             model,
+			ContextManager:    newRuntimeContextManager(t),
+			MessageRepository: messages,
+		})
+		if err != nil {
+			t.Fatalf("NewReActAgent() error = %v", err)
+		}
+		if err := manager.RegisterAgent(AgentRegistration{
+			Type:  agentType,
+			Agent: worker,
+		}); err != nil {
+			t.Fatalf("RegisterAgent(%s) error = %v", agentType, err)
+		}
+	}
+	return manager
+}
+
+// runSubagentTestTurn 在指定会话启动一个轮次并等待其完成，返回轮次标识。
+func runSubagentTestTurn(
+	t *testing.T,
+	manager *Manager,
+	sessionID string,
+	messageID string,
+	text string,
+) string {
+	t.Helper()
+	handle, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: sessionID,
+		Input: domain.TurnInput{
+			Messages: []domain.Message{{
+				ID:    messageID,
+				Role:  domain.RoleUser,
+				Parts: []domain.ContentPart{domain.TextPart{Text: text}},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(%s) error = %v", sessionID, err)
+	}
+	if _, err := handle.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait(%s) error = %v", sessionID, err)
+	}
+	return handle.Info().TurnID
+}
+
+// createSubagentTestSessions 创建一对父子会话并在子会话写入来源记录。
+//
+// 来源记录模拟 StartSubagent 落库的首条输入消息，使进程重启后仍能还原
+// 派生该子会话的父轮次。
+func createSubagentTestSessions(
+	t *testing.T,
+	manager *Manager,
+	messages domain.MessageRepository,
+) (string, string) {
+	t.Helper()
+	createRuntimeTestSession(t, manager, "detached-parent", domain.AgentTypeMain)
+	if _, err := manager.CreateSession(context.Background(), CreateSessionRequest{
+		ID:              "detached-child",
+		ParentSessionID: "detached-parent",
+		AgentType:       domain.AgentTypeSub,
+	}); err != nil {
+		t.Fatalf("CreateSession(child) error = %v", err)
+	}
+	parentTurnID := runSubagentTestTurn(
+		t,
+		manager,
+		"detached-parent",
+		"detached-parent-input",
+		"parent task",
+	)
+	if _, err := messages.Append(context.Background(), []domain.Message{{
+		ID:        "subagent-seed",
+		SessionID: "detached-child",
+		Role:      domain.RoleUser,
+		Source: domain.MessageSource{
+			Kind:         domain.MessageSourceAgent,
+			ParentTurnID: parentTurnID,
+		},
+		Parts:     []domain.ContentPart{domain.TextPart{Text: "child task"}},
+		CreatedAt: time.Now(),
+	}}); err != nil {
+		t.Fatalf("Append(seed) error = %v", err)
+	}
+	return parentTurnID, "detached-child"
+}
+
+// findDeliveredMessage 在会话消息里查找包含指定文本的一条消息。
+//
+// 投递会异步启动后续轮次，会话尾部随时可能追加新的助手消息，因此不能
+// 直接取最后一条。
+func findDeliveredMessage(
+	t *testing.T,
+	messages domain.MessageRepository,
+	sessionID string,
+	text string,
+) domain.Message {
+	t.Helper()
+	stored, err := messages.List(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("List(%s) error = %v", sessionID, err)
+	}
+	for _, message := range stored {
+		if strings.Contains(messageText(message), text) {
+			return message
+		}
+	}
+	t.Fatalf("session %s has no message containing %q", sessionID, text)
+	return domain.Message{}
+}
+
+// TestSendMessageToParentFromDetachedTurn 验证子会话中由用户直接启动的轮次
+// 即使没有父轮次标识，仍能把消息投递给父会话。
+//
+// 对应在 TUI 的 /subagent 里切进子会话手动发消息：这类轮次不经过
+// StartSubagent，TurnInfo.ParentTurnID 为空。
+func TestSendMessageToParentFromDetachedTurn(t *testing.T) {
+	sessions, messages := newSubagentPersistenceStores(t)
+	manager := newRegisteredSubagentManager(t, sessions, messages)
+	parentTurnID, childSessionID := createSubagentTestSessions(t, manager, messages)
+	childTurnID := runSubagentTestTurn(
+		t,
+		manager,
+		childSessionID,
+		"detached-child-input",
+		"continue",
+	)
+
+	if err := manager.SendMessageTo(
+		context.Background(),
+		domain.ToolExecutionContext{
+			TurnID:    childTurnID,
+			SessionID: childSessionID,
+		},
+		"parent",
+		"调研报告已写入 docs/egolite.md",
+	); err != nil {
+		t.Fatalf("SendMessageTo(parent) error = %v", err)
+	}
+
+	delivered := findDeliveredMessage(
+		t,
+		messages,
+		"detached-parent",
+		"egolite.md",
+	)
+	if delivered.Source.Kind != domain.MessageSourceSubagent {
+		t.Fatalf(
+			"delivered source = %q, want %q",
+			delivered.Source.Kind,
+			domain.MessageSourceSubagent,
+		)
+	}
+	if delivered.Source.ChildTurnID != childTurnID {
+		t.Fatalf(
+			"delivered child turn = %q, want %q",
+			delivered.Source.ChildTurnID,
+			childTurnID,
+		)
+	}
+	if delivered.Source.ParentTurnID != parentTurnID {
+		t.Fatalf(
+			"delivered parent turn = %q, want %q",
+			delivered.Source.ParentTurnID,
+			parentTurnID,
+		)
+	}
+}
+
+// TestSendMessageToParentAfterRestart 验证进程重启后父子关系只存在于仓储时，
+// 子会话仍能把消息投递给父会话，并从历史消息恢复父轮次标识。
+func TestSendMessageToParentAfterRestart(t *testing.T) {
+	sessions, messages := newSubagentPersistenceStores(t)
+	first := newRegisteredSubagentManager(t, sessions, messages)
+	parentTurnID, childSessionID := createSubagentTestSessions(t, first, messages)
+
+	// 用同一组仓储重建 Runtime，等价于重启进程：turnHandles 为空。
+	restarted := newRegisteredSubagentManager(t, sessions, messages)
+	childTurnID := runSubagentTestTurn(
+		t,
+		restarted,
+		childSessionID,
+		"restarted-child-input",
+		"continue",
+	)
+	if err := restarted.SendMessageTo(
+		context.Background(),
+		domain.ToolExecutionContext{
+			TurnID:    childTurnID,
+			SessionID: childSessionID,
+		},
+		"parent",
+		"调研报告已写入 docs/egolite.md",
+	); err != nil {
+		t.Fatalf("SendMessageTo(parent) error = %v", err)
+	}
+
+	delivered := findDeliveredMessage(
+		t,
+		messages,
+		"detached-parent",
+		"egolite.md",
+	)
+	if delivered.Source.Kind != domain.MessageSourceSubagent {
+		t.Fatalf(
+			"delivered source = %q, want %q",
+			delivered.Source.Kind,
+			domain.MessageSourceSubagent,
+		)
+	}
+	if delivered.Source.ParentTurnID != parentTurnID {
+		t.Fatalf(
+			"recovered parent turn = %q, want %q",
+			delivered.Source.ParentTurnID,
+			parentTurnID,
+		)
 	}
 }

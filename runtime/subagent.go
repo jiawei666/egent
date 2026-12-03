@@ -369,20 +369,125 @@ func (m *Manager) SendMessageTo(
 		return fmt.Errorf("runtime: message target is required")
 	}
 	if isParentMessageTarget(target) {
-		senderHandle := m.lookupTurnHandle(sender.TurnID)
-		if senderHandle == nil {
-			return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, sender.TurnID)
-		}
-		target = strings.TrimSpace(senderHandle.Info().ParentTurnID)
-		if target == "" {
-			return fmt.Errorf(
-				"%w: turn %s has no parent",
-				apperrors.ErrRuntimeSubagentUnauthorized,
-				sender.TurnID,
-			)
-		}
+		return m.sendToParent(ctx, sender, text)
 	}
 	return m.SendMessage(ctx, sender, target, text)
+}
+
+// sendToParent 把消息投递给发送方所在的父 Agent 会话。
+//
+// 发送方轮次仍带父轮次时沿用按轮次投递，保持既有的入队和溯源行为。
+// 用户从子会话界面手动发起新轮次、或进程重启后继续对话时，父轮次句柄
+// 已经不在内存中，此时按父会话投递，父轮次标识只用于消息来源记录。
+func (m *Manager) sendToParent(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	text string,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if senderHandle := m.lookupTurnHandle(sender.TurnID); senderHandle != nil {
+		if parentTurnID := strings.TrimSpace(senderHandle.Info().ParentTurnID); parentTurnID != "" {
+			return m.SendMessage(ctx, sender, parentTurnID, text)
+		}
+	}
+
+	callerSessionID := m.callerSessionID(sender)
+	if callerSessionID == "" {
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, sender.TurnID)
+	}
+	parentSessionID := m.parentSessionIDOf(ctx, callerSessionID)
+	if parentSessionID == "" {
+		return fmt.Errorf(
+			"%w: turn %s has no parent",
+			apperrors.ErrRuntimeSubagentUnauthorized,
+			sender.TurnID,
+		)
+	}
+
+	// 父会话仍有轮次句柄时，沿用该轮次所在的会话和父轮次关系投递。
+	if handle := m.latestTurnHandle(parentSessionID); handle != nil {
+		return m.deliverToSession(
+			ctx,
+			handle.Info().SessionID,
+			handle.Info().ParentTurnID,
+			domain.MessageSource{
+				Kind:         domain.MessageSourceSubagent,
+				ParentTurnID: handle.Info().TurnID,
+				ChildTurnID:  sender.TurnID,
+			},
+			text,
+		)
+	}
+
+	// 父轮次只存在于持久化历史：按会话投递，不再要求父轮次句柄存在。
+	return m.deliverToSession(
+		ctx,
+		parentSessionID,
+		"",
+		domain.MessageSource{
+			Kind:         domain.MessageSourceSubagent,
+			ParentTurnID: m.recoverParentTurnID(ctx, callerSessionID),
+			ChildTurnID:  sender.TurnID,
+		},
+		text,
+	)
+}
+
+// parentSessionIDOf 返回子会话的父会话标识。
+//
+// 父子关系只来自会话仓储的 parent_session_id。没有仓储或查不到时
+// 视为没有父会话，不用内存中的轮次句柄猜测：那些句柄同样源自会话
+// 事实，仓储缺失时并不比它更可信。
+func (m *Manager) parentSessionIDOf(ctx context.Context, sessionID string) string {
+	if m.sessionRepo == nil {
+		return ""
+	}
+	session, err := m.sessionRepo.Get(ctx, sessionID)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(session.ParentSessionID)
+}
+
+// latestTurnHandle 返回指定会话最近启动的轮次句柄；没有轮次时返回 nil。
+func (m *Manager) latestTurnHandle(sessionID string) *TurnHandle {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var latest *TurnHandle
+	for _, handle := range m.turnHandles {
+		if handle.info.SessionID != sessionID {
+			continue
+		}
+		if latest == nil || handle.startedAt.After(latest.startedAt) {
+			latest = handle
+		}
+	}
+	return latest
+}
+
+// recoverParentTurnID 从子会话消息的来源记录中恢复派生该会话的父轮次标识。
+//
+// 子会话的首条输入消息带有 source.parent_turn_id，因此进程重启后依然
+// 可以还原父子关系；没有仓储或没有来源记录时返回空字符串。
+func (m *Manager) recoverParentTurnID(ctx context.Context, sessionID string) string {
+	if m.messageRepo == nil {
+		return ""
+	}
+	messages, err := m.messageRepo.List(ctx, sessionID)
+	if err != nil {
+		return ""
+	}
+	for _, message := range messages {
+		if parentTurnID := strings.TrimSpace(message.Source.ParentTurnID); parentTurnID != "" {
+			return parentTurnID
+		}
+	}
+	return ""
 }
 
 // isParentMessageTarget 报告 target 是否表示父 Agent。
@@ -415,14 +520,6 @@ func (m *Manager) SendMessage(
 	if target == nil {
 		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, targetTurnID)
 	}
-	sessionID := target.Info().SessionID
-	if m.sessionClosed(ctx, sessionID) {
-		return fmt.Errorf(
-			"%w: %s",
-			apperrors.ErrRuntimeSubagentClosed,
-			sessionID,
-		)
-	}
 
 	source := domain.MessageSource{
 		Kind:         domain.MessageSourceAgent,
@@ -438,6 +535,33 @@ func (m *Manager) SendMessage(
 		}
 	}
 
+	return m.deliverToSession(
+		ctx,
+		target.Info().SessionID,
+		target.Info().ParentTurnID,
+		source,
+		text,
+	)
+}
+
+// deliverToSession 向会话投递一条 Agent 消息。
+//
+// parentTurnID 是目标会话中本次投递挂靠的父轮次，用于启动后续轮次时的
+// 父子关联；目标轮次已不可用时为空。
+func (m *Manager) deliverToSession(
+	ctx context.Context,
+	sessionID string,
+	parentTurnID string,
+	source domain.MessageSource,
+	text string,
+) error {
+	if m.sessionClosed(ctx, sessionID) {
+		return fmt.Errorf(
+			"%w: %s",
+			apperrors.ErrRuntimeSubagentClosed,
+			sessionID,
+		)
+	}
 	message := domain.Message{
 		ID:        nextRuntimeID("agent_message"),
 		SessionID: sessionID,
@@ -446,12 +570,7 @@ func (m *Manager) SendMessage(
 		Parts:     []domain.ContentPart{domain.TextPart{Text: text}},
 		CreatedAt: time.Now(),
 	}
-	return m.dispatchToSession(
-		ctx,
-		sessionID,
-		target.Info().ParentTurnID,
-		message,
-	)
+	return m.dispatchToSession(ctx, sessionID, parentTurnID, message)
 }
 
 // dispatchToSession 把消息交给会话中正在运行的轮次，或启动一个新轮次。
