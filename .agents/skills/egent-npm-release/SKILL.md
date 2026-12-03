@@ -6,8 +6,9 @@ description: Release egent to npm and GitHub. Use when the user asks to 发布/�
 # egent npm 发布
 
 本 skill 负责把同一个 SemVer 版本同步到 npm 主包、6 个平台子包、Git tag 和
-GitHub Release。只做用户明确要求的发布动作；只询问流程或做预检时不要写入
-registry、不要打 tag。
+GitHub Release。用户要求发版时这四件事属于同一次动作：npm 发布成功后必须
+接着打 tag、推送并创建 GitHub Release，不额外询问。只询问流程或做预检时不要
+写入 registry、不要打 tag。
 
 发布对象：
 
@@ -162,7 +163,7 @@ du -sh npm/packages    # 应只有几十 KB
 
 ## 7. Git tag 与 GitHub Release
 
-用户要求完整发布时执行：
+npm 发布成功后总是执行，不需要用户再次要求：
 
 ```sh
 git add npm scripts .agents README.md AGENTS.md ...
@@ -172,6 +173,10 @@ git push origin HEAD
 git push origin vX.Y.Z
 gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes
 ```
+
+顺序不可颠倒：先确认 registry 上 6 个子包和主包都是刚发布的版本，再提交版本
+号变更并打 tag。发布失败或只跑到 dry-run 时不打 tag、不推送版本号提交，避免
+tag 指向 registry 上不存在的版本。
 
 不要强制移动已发布 tag，不要 `git add -A` 把无关改动带进发布提交。
 
