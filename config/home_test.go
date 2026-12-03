@@ -495,8 +495,15 @@ func TestInitFileWritesTemplate(t *testing.T) {
 			t.Fatalf("template missing key %q", key)
 		}
 	}
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "llm.model is required") {
-		t.Fatalf("Load() after init error = %v, want required model error", err)
+	_, err = Load()
+	if err == nil {
+		t.Fatal("Load() after init error = nil, want a guidance error")
+	}
+	// 空模板要一次说清缺哪几项、改哪个文件，这是安装后唯一的引导。
+	for _, want := range []string{path, "llm.model", "llm.api_key", "EGENT_LLM_MODEL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("Load() error = %q, want it to mention %q", err, want)
+		}
 	}
 }
 

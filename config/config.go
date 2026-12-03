@@ -64,23 +64,15 @@ func Load() (Config, error) {
 		settings.LLM.Model,
 		"",
 	)
-	if model == "" {
-		return Config{}, fmt.Errorf(
-			"llm.model is required; set it in %s or EGENT_LLM_MODEL",
-			configPath,
-		)
-	}
-
 	apiKey := pickString(
 		env("EGENT_LLM_API_KEY", ""),
 		settings.LLM.APIKey,
 		"",
 	)
-	if apiKey == "" {
-		return Config{}, fmt.Errorf(
-			"llm.api_key is required; set it in %s or EGENT_LLM_API_KEY",
-			configPath,
-		)
+	// 新用户拿到的是空模板，一次说清缺哪几项、改哪个文件，比逐个字段报错
+	// 更容易照着做；这里也是安装后唯一能看到引导的地方。
+	if model == "" || apiKey == "" {
+		return Config{}, missingLLMConfigError(configPath, model == "", apiKey == "")
 	}
 
 	webSearch, err := pickBool(
@@ -435,4 +427,27 @@ func env(name string, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// missingLLMConfigError 汇总缺失的模型配置项，给出可以直接照做的引导。
+func missingLLMConfigError(path string, missingModel bool, missingKey bool) error {
+	fields := make([]string, 0, 2)
+	envNames := make([]string, 0, 2)
+	if missingModel {
+		fields = append(fields, "llm.model")
+		envNames = append(envNames, "EGENT_LLM_MODEL")
+	}
+	if missingKey {
+		fields = append(fields, "llm.api_key")
+		envNames = append(envNames, "EGENT_LLM_API_KEY")
+	}
+	return fmt.Errorf(
+		"还没有配置模型\n"+
+			"  配置文件：%s\n"+
+			"  需要填写：%s\n"+
+			"  也可以改用环境变量：%s",
+		path,
+		strings.Join(fields, "、"),
+		strings.Join(envNames, "、"),
+	)
 }
