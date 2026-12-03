@@ -51,7 +51,7 @@ fi
 
 # publish_package 发布单个目录；真实发布时跳过已经存在的同版本，便于失败后续跑。
 publish_package() {
-  local dir="$1" name version
+  local dir="$1" name version output
   name="$(node -p "require('${dir}package.json').name")"
   version="$(node -p "require('${dir}package.json').version")"
 
@@ -62,7 +62,17 @@ publish_package() {
   fi
 
   echo "==> publish ${name}@${version}"
-  npm publish "$dir" "${args[@]}" ${auth_args[@]+"${auth_args[@]}"}
+  # npm view 会命中缓存，把已经发布成功的版本判成未发布；发布请求本身的
+  # 403/409 才是权威结论。命中「已发布」时视为成功继续，避免一轮发布因为
+  # 前面某个包已经上线而中断，导致后面的包和主包发不出去。
+  if output="$(npm publish "$dir" "${args[@]}" ${auth_args[@]+"${auth_args[@]}"} 2>&1)"; then
+    printf '%s\n' "$output" | grep -E '^\+ ' || true
+  elif printf '%s\n' "$output" | grep -qE 'previously published|previously staged'; then
+    echo "==> skip ${name}@${version} (already published)"
+  else
+    printf '%s\n' "$output"
+    return 1
+  fi
 }
 
 for dir in "${root}"/npm/packages/*/; do

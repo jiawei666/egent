@@ -46,7 +46,8 @@ registry=https://registry.npmjs.org/
 
 ## 2. 发布前检查
 
-在仓库根目录执行，保留用户已有的无关修改：
+在仓库根目录执行。工作区必须干净：功能与修复先提交完，`git status --short`
+为空才进入发布流程，不要用"发完再补提交"的方式收尾。
 
 ```sh
 git status --short
@@ -85,7 +86,27 @@ node -p "require('./npm/package.json').optionalDependencies"
 版本级别：修复/文档用 patch，向后兼容的新能力用 minor，破坏性变更用 major；
 用户没有明确版本且变更级别有歧义时先问。
 
-## 4. 发布
+## 4. 提交与打 tag
+
+发布前把版本号变更单独提交，并让 tag 指向这个提交：
+
+```sh
+git add npm scripts .agents README.md AGENTS.md ...
+git commit -m "chore: release vX.Y.Z"
+git tag -a vX.Y.Z -m "vX.Y.Z"
+```
+
+顺序固定为「提交 → 打 tag → 发布」，不要反过来。功能与修复必须在这一步之前
+各自提交完毕，这里只剩版本号变更；发布结束后工作区应当已经干净，否则 tag 会
+落在不完整的历史上，下一次发版也分不清哪些改动已经进过包。
+
+发布失败时 tag 尚未推送，就地修正后重建：
+
+```sh
+git tag -d vX.Y.Z        # 仅限尚未推送的 tag
+```
+
+## 5. 发布
 
 先 dry-run，确认包名、版本和体积：
 
@@ -100,10 +121,11 @@ node -p "require('./npm/package.json').optionalDependencies"
 ```
 
 脚本行为：构建 → 校验登录 → 依次发布 6 个平台子包 → 发布主包 → 删除本轮
-构建产物；真实发布时会跳过 registry 上已存在的同版本，失败后可以直接重跑，
-不会因半途失败而卡住。不要用 `--force`，也不要手工覆盖已发布版本。
+构建产物。真实发布时先查 registry 跳过同版本；由于 `npm view` 可能命中缓存，
+发布请求返回「已发布」（403/409）时也视为成功继续，所以半途失败后直接重跑
+即可。不要用 `--force`，也不要手工覆盖已发布版本。
 
-## 5. 发布后验证
+## 6. 发布后验证
 
 ```sh
 npm view @jiawei666/egent version --registry=https://registry.npmjs.org/
@@ -136,7 +158,7 @@ npm install -g --prefix /tmp/egent-verify @jiawei666/egent \
 “Temporary package placeholder for staged publishing”），属于正常现象，不要
 当成发布失败。
 
-## 6. 清理构建产物
+## 7. 清理构建产物
 
 每轮发布结束后必须把构建产物删干净：6 个平台二进制各约 60MB，共约 360MB，
 且都在 `.gitignore` 的 `/npm/packages/*/bin/` 下，留在工作区只会占磁盘。
@@ -161,24 +183,17 @@ du -sh npm/packages    # 应只有几十 KB
 清理只删本地生成文件，不影响已发布内容；下次发布会重新交叉编译，所以不要在
 清理前删除 `npm/packages/*/package.json` 或改动版本号。
 
-## 7. Git tag 与 GitHub Release
+## 8. 推送与 GitHub Release
 
-npm 发布成功后总是执行，不需要用户再次要求：
+发布成功后推送提交和 tag，并创建同名 Release：
 
 ```sh
-git add npm scripts .agents README.md AGENTS.md ...
-git commit -m "chore: release vX.Y.Z"
-git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin HEAD
 git push origin vX.Y.Z
 gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes
 ```
 
-顺序不可颠倒：先确认 registry 上 6 个子包和主包都是刚发布的版本，再提交版本
-号变更并打 tag。发布失败或只跑到 dry-run 时不打 tag、不推送版本号提交，避免
-tag 指向 registry 上不存在的版本。
-
-不要强制移动已发布 tag，不要 `git add -A` 把无关改动带进发布提交。
+不要强制移动已推送的 tag，不要 `git add -A` 把无关改动带进发布提交。
 
 ## 失败处理
 
