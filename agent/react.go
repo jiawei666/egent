@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	// defaultMaxSteps 是单个轮次允许执行的最大 ReAct 步骤数。
-	defaultMaxSteps = 20
 	// defaultMaxParallelToolCalls 是一组并发安全工具调用的默认并发上限。
 	defaultMaxParallelToolCalls = 10
 	// defaultModelMaxAttempts 是单次模型请求允许的最大尝试次数。
@@ -57,8 +55,9 @@ type ReActConfig struct {
 	MessageRepository domain.MessageRepository
 	// CompactionRepository 是绑定到 Agent 实例的压缩检查点持久化依赖。
 	CompactionRepository domain.CompactionRepository
-	// MaxSteps 是单个轮次允许的最大模型步骤数，零值使用默认值。
-	MaxSteps int
+	// StepBudgetWarnings 是轮次内触发步数提醒的阈值，按升序排列，
+	// 末项是本轮的硬停点；为空时使用内置默认值。
+	StepBudgetWarnings []int
 	// MaxTokens 是每次主模型响应的最大输出 token 数。
 	MaxTokens int
 	// Streaming 决定模型调用是否启用流式增量。
@@ -88,11 +87,11 @@ func NewReActAgent(config ReActConfig) (*ReActAgent, error) {
 	if config.Summarizer == nil {
 		config.Summarizer = contextmgr.NewLLMSummarizer(config.Model, config.ModelName)
 	}
-	if config.MaxSteps < 0 {
-		return nil, fmt.Errorf("agent: max steps must not be negative")
+	if len(config.StepBudgetWarnings) == 0 {
+		config.StepBudgetWarnings = defaultStepBudgetWarnings()
 	}
-	if config.MaxSteps == 0 {
-		config.MaxSteps = defaultMaxSteps
+	if _, err := newStepBudget(config.StepBudgetWarnings); err != nil {
+		return nil, err
 	}
 	if config.MaxTokens < 0 {
 		return nil, fmt.Errorf("agent: max tokens must not be negative")
@@ -173,10 +172,12 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 	) (domain.TurnResult, error) {
 		messages := cloneMessages(input.Messages)
 		var totalUsage domain.LLMUsage
-		var tools []domain.ToolDefinition
+		var allTools []domain.ToolDefinition
 		if a.config.Tools != nil {
-			tools = a.config.Tools.Definitions()
+			allTools = a.config.Tools.Definitions()
 		}
+		budget := stepBudget{warnings: a.config.StepBudgetWarnings}
+		repeatTool := repeatToolGuard{}
 
 		modelCall := wrapModel(a.config.Middlewares, a.modelCall(writer))
 		toolCall := wrapTool(a.config.Middlewares, a.toolCall(turnContext))
@@ -211,6 +212,31 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 						Message:   &injected,
 					})
 				}
+				// 人类插话改变了任务上下文，跨插话的重合调用不算原地打转。
+				if len(persisted) > 0 {
+					repeatTool.reset()
+				}
+			}
+
+			if notice := budget.notice(step); notice != "" {
+				updated, noticeErr := a.injectNotice(
+					ctx,
+					writer,
+					turnContext,
+					step,
+					notice,
+					messages,
+				)
+				if noticeErr != nil {
+					return StepResult{}, noticeErr
+				}
+				messages = updated
+			}
+
+			// 到达硬停步数时不再提供工具，让模型只能写出收尾正文。
+			tools := allTools
+			if budget.isFinal(step) {
+				tools = nil
 			}
 
 			writer.emit(domain.TurnEvent{
@@ -351,12 +377,12 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 			if persistAssistant {
 				messagesToPersist = append(messagesToPersist, assistant)
 			}
-			if needsRecovery {
-				messagesToPersist = append(messagesToPersist, newModelRecoveryMessage(
+			// 硬停步骤不会再有下一次模型调用，写入恢复指令只会污染历史。
+			if needsRecovery && !budget.isFinal(step) {
+				messagesToPersist = append(messagesToPersist, newRuntimeNotice(
 					turnContext,
 					step,
-					response.StopReason,
-					prepared.Request.MaxTokens,
+					modelRecoveryNotice(response.StopReason, prepared.Request.MaxTokens),
 				))
 			}
 			if len(messagesToPersist) > 0 {
@@ -381,6 +407,28 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 			}
 
 			calls := toolCalls(assistant)
+
+			// 硬停步骤只接受收尾正文：不再执行工具，也不再发起恢复轮次。
+			if budget.isFinal(step) {
+				writer.emit(domain.TurnEvent{
+					Type:      domain.EventStepCompleted,
+					StepIndex: step,
+				})
+				if !hasTextPart(assistant.Parts) {
+					return StepResult{}, fmt.Errorf(
+						"agent: step budget exhausted (%d steps)",
+						budget.hardStop(),
+					)
+				}
+				return StepResult{
+					Done: true,
+					Result: domain.TurnResult{
+						Message: assistant,
+						Usage:   totalUsage,
+					},
+				}, nil
+			}
+
 			if needsRecovery || len(calls) == 0 {
 				writer.emit(domain.TurnEvent{
 					Type:      domain.EventStepCompleted,
@@ -451,6 +499,25 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 			modelToolMessage.Parts = modelParts
 			messages = append(messages, modelToolMessage)
 
+			for _, executed := range results {
+				notice := repeatTool.observe(executed.Call, executed.Result)
+				if notice == "" {
+					continue
+				}
+				updated, noticeErr := a.injectNotice(
+					ctx,
+					writer,
+					turnContext,
+					step,
+					notice,
+					messages,
+				)
+				if noticeErr != nil {
+					return StepResult{}, noticeErr
+				}
+				messages = updated
+			}
+
 			writer.emit(domain.TurnEvent{
 				Type:      domain.EventStepCompleted,
 				StepIndex: step,
@@ -458,7 +525,13 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 			return StepResult{}, nil
 		})
 
-		for step := 1; step <= a.config.MaxSteps; step++ {
+		for step := 1; ; step++ {
+			if step > budget.hardStop() {
+				return domain.TurnResult{}, fmt.Errorf(
+					"agent: step budget exhausted (%d steps)",
+					budget.hardStop(),
+				)
+			}
 			outcome, err := stepCall(ctx, turnContext, step)
 			if err != nil {
 				return domain.TurnResult{}, err
@@ -467,11 +540,6 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				return outcome.Result, nil
 			}
 		}
-
-		return domain.TurnResult{}, fmt.Errorf(
-			"agent: exceeded max steps (%d)",
-			a.config.MaxSteps,
-		)
 	}
 }
 

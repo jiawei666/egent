@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/jiawei666/egent/domain"
 )
@@ -48,34 +47,5 @@ func modelRecoveryNotice(
 			"unknown reason. This step did not execute any tools or modify any " +
 			"files. Continue from the preserved content; if you cannot continue, " +
 			"explain what assistance you need from the user."
-	}
-}
-
-// newModelRecoveryMessage 构造发给模型的运行时恢复指令。
-//
-// Anthropic 只接受顶层 system 消息，因此这里使用 user 角色以保留对话顺序；
-// Source 标记为 Agent，表示这不是直接的人类输入。
-func newModelRecoveryMessage(
-	turnContext *TurnContext,
-	step int,
-	reason domain.LLMStopReason,
-	maxTokens int,
-) domain.Message {
-	return domain.Message{
-		ID:           newID("user"),
-		SessionID:    turnContext.SessionID,
-		TurnID:       turnContext.TurnID,
-		TurnSequence: turnContext.TurnSequence,
-		StepSeq:      step,
-		Role:         domain.RoleUser,
-		Source: domain.MessageSource{
-			Kind: domain.MessageSourceAgent,
-		},
-		Parts: []domain.ContentPart{
-			domain.TextPart{
-				Text: modelRecoveryNotice(reason, maxTokens),
-			},
-		},
-		CreatedAt: time.Now(),
 	}
 }

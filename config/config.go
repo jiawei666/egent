@@ -107,6 +107,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	agentConfig, err := loadAgentConfig(settings.Agent)
+	if err != nil {
+		return Config{}, err
+	}
+
 	observabilityConfig, err := loadObservabilityConfig(settings.Observability)
 	if err != nil {
 		return Config{}, err
@@ -153,6 +158,7 @@ func Load() (Config, error) {
 			)),
 		},
 		Context:       contextConfig,
+		Agent:         agentConfig,
 		Observability: observabilityConfig,
 		MCP:           mcpConfig,
 	}
@@ -238,6 +244,23 @@ func loadObservabilityConfig(settings fileObservabilitySettings) (Observability,
 	}, nil
 }
 
+// loadAgentConfig 加载 ReAct 循环的步数预算策略。
+func loadAgentConfig(settings fileAgentSettings) (Agent, error) {
+	warnings, err := pickIntList(
+		"agent.step_budget_warnings",
+		env("EGENT_AGENT_STEP_BUDGET_WARNINGS", ""),
+		settings.StepBudgetWarnings,
+		defaultStepBudgetWarnings(),
+	)
+	if err != nil {
+		return Agent{}, err
+	}
+	if err := validateStepBudgetWarnings(warnings); err != nil {
+		return Agent{}, err
+	}
+	return Agent{StepBudgetWarnings: warnings}, nil
+}
+
 // loadContextConfig 加载上下文压缩与裁剪策略。
 func loadContextConfig(settings fileContextSettings) (Context, error) {
 	triggerRatio, err := pickRatio(
@@ -319,6 +342,28 @@ func parsePositiveInt(name string, raw string) (int, error) {
 func validatePositiveInt(name string, value int) error {
 	if value <= 0 {
 		return fmt.Errorf("%s must be a positive integer", name)
+	}
+	return nil
+}
+
+// validateStepBudgetWarnings 校验步数提醒阈值：非空、每项至少为 2、严格递增。
+func validateStepBudgetWarnings(values []int) error {
+	if len(values) == 0 {
+		return fmt.Errorf("agent.step_budget_warnings must not be empty")
+	}
+	previous := 1
+	for _, value := range values {
+		if value < 2 {
+			return fmt.Errorf(
+				"agent.step_budget_warnings must only contain integers >= 2",
+			)
+		}
+		if value <= previous {
+			return fmt.Errorf(
+				"agent.step_budget_warnings must be strictly increasing",
+			)
+		}
+		previous = value
 	}
 	return nil
 }

@@ -33,8 +33,6 @@ import (
 const (
 	// maxParallelToolCalls 是单个模型步骤内并发工具调用的上限。
 	maxParallelToolCalls = 8
-	// maxSteps 是单个轮次允许的最大模型步骤数。
-	maxSteps = 100
 	// traceShutdownTimeout 是关闭链路追踪的最长等待时间。
 	traceShutdownTimeout = 10 * time.Second
 	// mcpShutdownTimeout 是退出时等待后台 MCP 加载收尾的最长时间。
@@ -316,7 +314,7 @@ func (a *application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
 		Streaming:            true,
 		WebSearch:            a.cfg.LLM.WebSearch,
 		MaxParallelToolCalls: maxParallelToolCalls,
-		MaxSteps:             maxSteps,
+		StepBudgetWarnings:   a.cfg.Agent.StepBudgetWarnings,
 	})
 }
 

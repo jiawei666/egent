@@ -206,6 +206,7 @@ go build -o egent .
     "log": "~/.egent/log/egent.log"
   },
   "tools": {"workdir": "."},
+  "agent": {"step_budget_warnings": [100, 250, 450, 700, 1024]},
   "context": {
     "trigger_ratio": 0.8,
     "headroom_ratio": 0.05,
@@ -238,6 +239,7 @@ go build -o egent .
 | `storage.database` | `EGENT_SQLITE_PATH` |
 | `storage.log` | `EGENT_LOG_PATH` |
 | `tools.workdir` | `EGENT_WORKDIR` |
+| `agent.step_budget_warnings` | `EGENT_AGENT_STEP_BUDGET_WARNINGS` |
 | `context.trigger_ratio` | `EGENT_CONTEXT_TRIGGER_RATIO` |
 | `context.headroom_ratio` | `EGENT_CONTEXT_HEADROOM_RATIO` |
 | `context.retain_ratio` | `EGENT_CONTEXT_RETAIN_RATIO` |
@@ -276,6 +278,25 @@ go build -o egent .
 的安全文本，不执行该响应中的工具调用，并通过运行时反馈让模型自行决定后续
 步骤。启动时会校验提供商类型、模型名和各比例的取值范围；不合法时直接报错
 退出，不会带着错误配置运行。
+
+### 轮次步数预算
+
+单个轮次没有固定的步数硬停，而是按阈值逐级提醒模型评估收尾：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `EGENT_AGENT_STEP_BUDGET_WARNINGS` | `100,250,450,700,1024` | 逗号分隔的升序步数阈值，每项至少为 `2` |
+
+命中阈值时注入一条 `Agent` 来源的运行时提示，说明已用步数、剩余步数，要求
+模型自行判断是否收尾，不阻断工具调用。最后一项是本轮硬停点：该步不再向模型
+提供任何工具，模型只能写出收尾正文，因此轮次以正常结果结束而不是报错。首项
+默认取旧版硬停步数，原本能跑完的轮次不会收到提醒。启动时校验阈值非空、严格
+递增且每项不少于 `2`，不合法直接报错。
+
+同一工具配合同一参数（键顺序无关）连续重复时，另按第 3、6 次注入同类
+提示，说明重复的工具、次数和参数，仍然只提醒不阻断。成功调用 `send_message`
+或用户插话会重置计数。这两组阈值都不改变工具集合，只有步数预算的末项会禁用
+工具。
 
 ### 上下文管理
 
