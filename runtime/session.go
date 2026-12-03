@@ -19,6 +19,8 @@ type runtimeSession struct {
 	agentType domain.AgentType
 	// toolRefs 是按顺序保存的函数工具引用。
 	toolRefs []domain.ToolRef
+	// workingDir 是会话创建时记录的工作目录，供工具解析相对路径。
+	workingDir string
 }
 
 // SessionSnapshot 是恢复界面历史所需的会话事实和原始消息。
@@ -248,6 +250,8 @@ type CreateSessionRequest struct {
 	ID string
 	// Title 是面向用户的会话标题。
 	Title string
+	// WorkingDir 是创建会话时的工作目录快照，用于侧边栏按项目分组。
+	WorkingDir string
 	// ParentSessionID 是子 Agent 会话的父会话标识；普通会话留空。
 	ParentSessionID string
 	// AgentType 是会话绑定且必须提供的 Agent 类型。
@@ -281,6 +285,7 @@ func (m *Manager) CreateSession(
 	session := domain.Session{
 		ID:                 sessionID,
 		Title:              request.Title,
+		WorkingDir:         strings.TrimSpace(request.WorkingDir),
 		ParentSessionID:    request.ParentSessionID,
 		AgentType:          agentType,
 		ToolRefs:           toolRefs,
@@ -389,8 +394,20 @@ func (m *Manager) requireSession(ctx context.Context, sessionID string) error {
 	runtimeSession.turnCount = session.TurnCount
 	runtimeSession.agentType = session.AgentType
 	runtimeSession.toolRefs = cloneToolRefs(session.ToolRefs)
+	runtimeSession.workingDir = session.WorkingDir
 	m.mu.Unlock()
 	return nil
+}
+
+// sessionWorkingDirectory 返回会话记录的工作目录；没有记录时返回空并回退默认目录。
+func (m *Manager) sessionWorkingDirectory(sessionID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	session, exists := m.sessions[sessionID]
+	if !exists {
+		return ""
+	}
+	return session.workingDir
 }
 
 // allocateTurnSequence 为会话分配下一个单调递增的轮次序号。

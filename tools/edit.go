@@ -78,7 +78,7 @@ func (t *editTool) IsConcurrencySafe(_ json.RawMessage) bool {
 // Execute 校验唯一且不重叠的替换区间，然后原子写回文件。
 func (t *editTool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	if err := ctx.Err(); err != nil {
@@ -95,7 +95,7 @@ func (t *editTool) Execute(
 		return errorf("edits must contain at least one replacement")
 	}
 
-	filename := t.path(input.Path)
+	filename := t.path(execution, input.Path)
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return errorResult(err)

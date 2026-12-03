@@ -71,7 +71,7 @@ func (t *readTool) Definition() domain.ToolDefinition {
 // Execute 按内容类型读取文件，并返回文本、图片或文档工具结果。
 func (t *readTool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	var input readInput
@@ -83,7 +83,7 @@ func (t *readTool) Execute(
 	}
 	path := input.Path
 
-	file, err := os.Open(t.path(path))
+	file, err := os.Open(t.path(execution, path))
 	if err != nil {
 		return errorResult(err)
 	}

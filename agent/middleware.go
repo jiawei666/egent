@@ -18,6 +18,8 @@ type TurnContext struct {
 	ParentTurnID string
 	// TurnSequence 是当前轮次在会话内的单调递增序号。
 	TurnSequence uint64
+	// WorkingDirectory 是当前会话的工作目录，供工具解析相对路径。
+	WorkingDirectory string
 }
 
 // TurnFunc 是一层中间件可包装的轮次执行函数。

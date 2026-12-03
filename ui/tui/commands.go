@@ -100,6 +100,7 @@ func (m *model) startSessionTurnCommand(
 	sessionID := m.sessionID
 	sessionTitle := m.sessionTitle
 	initialInstruction := m.initialInstruction
+	workingDirectory := m.workingDirectory
 	needsCreate := sessionID == ""
 	needsSubscription := m.subscription == nil
 	agentType := m.agentType
@@ -115,6 +116,7 @@ func (m *model) startSessionTurnCommand(
 		if needsCreate {
 			created, err := client.CreateSession(ctx, runtime.CreateSessionRequest{
 				Title:              title,
+				WorkingDir:         workingDirectory,
 				AgentType:          agentType,
 				InitialInstruction: initialInstruction,
 			})

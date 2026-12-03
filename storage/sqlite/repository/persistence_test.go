@@ -564,3 +564,39 @@ func TestSessionStoreListChildren(t *testing.T) {
 		t.Fatalf("children = %#v, want child-a then child-b", children)
 	}
 }
+
+// TestSessionStorePersistsWorkingDir 验证工作目录随会话持久化，供侧栏分组使用。
+func TestSessionStorePersistsWorkingDir(t *testing.T) {
+	db := openPersistenceTestDB(t)
+	store := NewSessionStore(db, time.UTC)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	session := domain.Session{
+		ID:         "session-dir",
+		Title:      "dir",
+		WorkingDir: "/Users/example/project",
+		AgentType:  domain.AgentTypeMain,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := store.Create(ctx, &session); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	got, err := store.Get(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if got.WorkingDir != session.WorkingDir {
+		t.Fatalf("working dir = %q, want %q", got.WorkingDir, session.WorkingDir)
+	}
+
+	sessions, err := store.List(ctx, 10)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].WorkingDir != session.WorkingDir {
+		t.Fatalf("listed sessions = %+v, want working dir %q", sessions, session.WorkingDir)
+	}
+}

@@ -39,6 +39,9 @@ type ReActConfig struct {
 	Instruction string
 	// RuntimeContext 是作为独立 user 消息发送的宿主环境和 AGENTS.md 上下文。
 	RuntimeContext string
+	// RuntimeContextFor 按会话工作目录重建运行时上下文；为空时始终使用
+	// RuntimeContext，适用于只有单一工作目录的场景。
+	RuntimeContextFor func(workingDirectory string) string
 	// ModelName 是请求模型时使用的标识。
 	ModelName string
 	// Model 是执行模型请求的语言模型实现。
@@ -145,11 +148,12 @@ func (a *ReActAgent) Turn(
 		defer writer.close()
 
 		turnContext := &TurnContext{
-			TurnID:       turnID,
-			SessionID:    sessionID,
-			AgentType:    input.AgentType,
-			ParentTurnID: input.ParentTurnID,
-			TurnSequence: input.TurnSequence,
+			TurnID:           turnID,
+			SessionID:        sessionID,
+			AgentType:        input.AgentType,
+			ParentTurnID:     input.ParentTurnID,
+			TurnSequence:     input.TurnSequence,
+			WorkingDirectory: input.WorkingDirectory,
 		}
 		turn := wrapTurn(a.config.Middlewares, a.reActTurn(writer))
 		result, err := turn(turnCtx, turnContext, input)
@@ -249,6 +253,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				turnContext.SessionID,
 				turnContext.TurnID,
 				turnContext.TurnSequence,
+				turnContext.WorkingDirectory,
 				messages,
 				tools,
 			)
@@ -707,10 +712,11 @@ func (a *ReActAgent) toolCall(turnContext *TurnContext) ToolFunc {
 	execution := domain.ToolExecutionContext{}
 	if turnContext != nil {
 		execution = domain.ToolExecutionContext{
-			TurnID:       turnContext.TurnID,
-			SessionID:    turnContext.SessionID,
-			AgentType:    turnContext.AgentType,
-			ParentTurnID: turnContext.ParentTurnID,
+			TurnID:           turnContext.TurnID,
+			SessionID:        turnContext.SessionID,
+			AgentType:        turnContext.AgentType,
+			ParentTurnID:     turnContext.ParentTurnID,
+			WorkingDirectory: turnContext.WorkingDirectory,
 		}
 	}
 

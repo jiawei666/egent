@@ -45,7 +45,7 @@ func (t *writeTool) IsConcurrencySafe(_ json.RawMessage) bool {
 // Execute 创建父目录并写入完整文件内容。
 func (t *writeTool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	if err := ctx.Err(); err != nil {
@@ -59,7 +59,7 @@ func (t *writeTool) Execute(
 		return errorf("path is required")
 	}
 
-	filename := t.path(input.Path)
+	filename := t.path(execution, input.Path)
 	original, err := os.ReadFile(filename)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errorResult(err)

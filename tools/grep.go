@@ -70,7 +70,7 @@ func (t *grepTool) Definition() domain.ToolDefinition {
 // Execute 搜索文本文件内容，限制结果数量并保留匹配上下文。
 func (t *grepTool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	var input grepInput
@@ -90,9 +90,9 @@ func (t *grepTool) Execute(
 		return errorf("limit must be at least 1")
 	}
 
-	searchPath := t.root
+	searchPath := t.rootFor(execution)
 	if input.Path != "" {
-		searchPath = t.path(input.Path)
+		searchPath = t.path(execution, input.Path)
 	}
 	info, err := os.Stat(searchPath)
 	if err != nil {
@@ -116,7 +116,7 @@ func (t *grepTool) Execute(
 		}
 	}
 
-	files, err := t.filesToSearch(ctx, searchPath, info.IsDir(), input.Glob)
+	files, err := t.filesToSearch(ctx, execution, searchPath, info.IsDir(), input.Glob)
 	if err != nil {
 		return errorResult(err)
 	}
@@ -228,12 +228,12 @@ func (t *grepTool) IsConcurrencySafe(_ json.RawMessage) bool {
 }
 
 // filesToSearch 收集符合条件的常规文件，并应用 .gitignore 过滤。
-func (t *grepTool) filesToSearch(ctx context.Context, searchPath string, isDirectory bool, globPattern string) ([]string, error) {
+func (t *grepTool) filesToSearch(ctx context.Context, execution domain.ToolExecutionContext, searchPath string, isDirectory bool, globPattern string) ([]string, error) {
 	if !isDirectory {
 		return []string{searchPath}, nil
 	}
 
-	filter := newPathFilter(t.root)
+	filter := newPathFilter(t.rootFor(execution))
 	files := make([]string, 0)
 	err := filepath.WalkDir(searchPath, func(filename string, entry os.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {

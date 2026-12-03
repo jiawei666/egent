@@ -178,6 +178,7 @@ func (m *Manager) startTurn(
 	input.AgentType = agentType
 	input.ParentTurnID = request.ParentTurnID
 	input.TurnSequence = turnSequence
+	input.WorkingDirectory = m.sessionWorkingDirectory(request.SessionID)
 	if recordInput {
 		messages, err := m.sessionMessagesWith(
 			ctx,

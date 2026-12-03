@@ -658,6 +658,10 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.eventGeneration++
 	m.sessionID = message.snapshot.Session.ID
 	m.sessionTitle = message.snapshot.Session.Title
+	if workingDir := message.snapshot.Session.WorkingDir; workingDir != "" {
+		m.workingDirectory = workingDir
+		m.gitBranch = detectGitBranch(m.ctx, workingDir)
+	}
 	if message.snapshot.Session.AgentType != "" {
 		m.agentType = message.snapshot.Session.AgentType
 	}

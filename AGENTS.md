@@ -222,7 +222,9 @@
   TUI 只在运行状态栏动态显示重试进度，不写入 transcript。
 - 工具实现 `Definition`、`Execute`、`IsConcurrencySafe`。复用现有参数解析、
   路径处理、错误结果和输出限制辅助函数。执行失败通过 `ToolResult.IsError`
-  明确表达。
+  明确表达。文件与命令工具按 `ToolExecutionContext.WorkingDirectory`（会话
+  记录的工作目录）解析相对路径和命令目录，缺失或非绝对路径时回退注册时的
+  默认根目录。
 - 目前只有 `bash` 设置工具级超时：结构体持有 1 小时上限，默认执行 3 分钟，
   `timeout` 参数只能在 1 小时内调整。其他工具不设置工具级超时，但仍需响应
   `context` 取消；`bash` 超时作为错误工具结果返回模型，不直接终止轮次。

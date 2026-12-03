@@ -12,6 +12,8 @@ type TurnInput struct {
 	TurnSequence uint64
 	// AgentType 是执行当前轮次的 Agent 类型。
 	AgentType AgentType
+	// WorkingDirectory 是当前会话的工作目录，工具按它在会话目录里读写文件。
+	WorkingDirectory string
 	// Messages 是本轮开始时模型可见的历史消息及最新输入。
 	Messages []Message
 	// Inbox 接收轮次执行期间注入的跨步骤消息。

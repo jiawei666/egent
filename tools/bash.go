@@ -56,7 +56,7 @@ func (t *bashTool) IsConcurrencySafe(_ json.RawMessage) bool {
 // Execute 运行命令、合并标准输出与错误输出，并只保留末尾输出。
 func (t *bashTool) Execute(
 	parent context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	var input bashInput
@@ -80,7 +80,7 @@ func (t *bashTool) Execute(
 	}
 
 	command := exec.CommandContext(ctx, "bash", "-lc", input.Command)
-	command.Dir = t.root
+	command.Dir = t.rootFor(execution)
 	output := newTailBuffer(defaultMaxBytes)
 	command.Stdout = output
 	command.Stderr = output

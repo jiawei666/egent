@@ -44,7 +44,7 @@ func (t *findTool) Definition() domain.ToolDefinition {
 // Execute 遍历搜索路径，过滤 .gitignore 并返回排序后的相对路径。
 func (t *findTool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	var input findInput
@@ -61,16 +61,16 @@ func (t *findTool) Execute(
 		return errorf("limit must be at least 1")
 	}
 
-	searchPath := t.root
+	searchPath := t.rootFor(execution)
 	if input.Path != "" {
-		searchPath = t.path(input.Path)
+		searchPath = t.path(execution, input.Path)
 	}
 	info, err := os.Stat(searchPath)
 	if err != nil {
 		return errorResult(err)
 	}
 
-	filter := newPathFilter(t.root)
+	filter := newPathFilter(t.rootFor(execution))
 	results := make([]string, 0)
 	limitReached := false
 

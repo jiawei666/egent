@@ -35,6 +35,8 @@ type sessionRecord struct {
 	ID string `gorm:"column:id;primaryKey;type:text"`
 	// Title 是会话标题。
 	Title string `gorm:"column:title;not null;default:''"`
+	// WorkingDir 是会话创建时的工作目录快照。
+	WorkingDir string `gorm:"column:working_dir;not null;default:''"`
 	// ParentSessionID 是子 Agent 会话的父会话标识。
 	ParentSessionID string `gorm:"column:parent_session_id;not null;default:''"`
 	// AgentType 是会话绑定的 Agent 类型。
@@ -71,6 +73,7 @@ func (s *SessionStore) Create(ctx context.Context, session *domain.Session) erro
 	row := sessionRecord{
 		ID:                 session.ID,
 		Title:              session.Title,
+		WorkingDir:         session.WorkingDir,
 		ParentSessionID:    session.ParentSessionID,
 		AgentType:          string(session.AgentType),
 		ToolRefsJSON:       toolRefs,
@@ -167,6 +170,7 @@ func (s *SessionStore) domainSession(row sessionRecord) (domain.Session, error) 
 	return domain.Session{
 		ID:                 row.ID,
 		Title:              row.Title,
+		WorkingDir:         row.WorkingDir,
 		ParentSessionID:    row.ParentSessionID,
 		AgentType:          domain.AgentType(row.AgentType),
 		ToolRefs:           toolRefs,

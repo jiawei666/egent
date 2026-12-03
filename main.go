@@ -83,6 +83,10 @@ type application struct {
 	systemPrompt string
 	// runtimeContext 是宿主环境和 AGENTS.md 上下文。
 	runtimeContext string
+	// runtimeContexts 按工作目录缓存运行时上下文，供跨目录会话复用。
+	runtimeContexts map[string]string
+	// runtimeContextMu 保护 runtimeContexts 的并发读写。
+	runtimeContextMu sync.Mutex
 	// contextConfig 是主/子 Agent 共用的上下文策略。
 	contextConfig contextmgr.Config
 	// summarizer 负责生成压缩摘要。
@@ -207,6 +211,9 @@ func newApplication(
 	if err != nil {
 		return nil, err
 	}
+	app.runtimeContexts = map[string]string{
+		app.workingDirectory: app.runtimeContext,
+	}
 	app.contextConfig = contextmgr.Config{
 		Model: domain.ModelLimits{
 			ContextWindow:   cfg.LLM.ContextWindow,
@@ -296,12 +303,44 @@ type agentSpec struct {
 	context *contextmgr.Manager
 }
 
+// runtimeContextFor 按会话工作目录返回运行时上下文。
+//
+// 同一目录只构建一次并缓存：AGENTS.md 与宿主环境说明在会话生命周期内保持
+// 稳定，避免每个步骤都重复读文件。
+func (a *application) runtimeContextFor(workingDirectory string) string {
+	if workingDirectory == "" {
+		return a.runtimeContext
+	}
+	a.runtimeContextMu.Lock()
+	defer a.runtimeContextMu.Unlock()
+	if cached, ok := a.runtimeContexts[workingDirectory]; ok {
+		return cached
+	}
+	built, err := prompts.BuildRuntimeContext(prompts.RuntimeOptions{
+		WorkingDirectory: workingDirectory,
+		Shell:            "bash",
+		StartedAt:        a.startedAt,
+		SkillsCatalog:    a.skills.PromptSection(),
+	})
+	if err != nil {
+		slog.Warn(
+			"build runtime context for session directory failed",
+			"working_directory", workingDirectory,
+			"error", err,
+		)
+		return ""
+	}
+	a.runtimeContexts[workingDirectory] = built
+	return built
+}
+
 // newAgent 用共享依赖创建 ReAct Agent。
 func (a *application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
 	return agent.NewReActAgent(agent.ReActConfig{
 		Description:          spec.description,
 		Instruction:          spec.instruction,
 		RuntimeContext:       a.runtimeContext,
+		RuntimeContextFor:    a.runtimeContextFor,
 		ModelName:            a.cfg.LLM.Model,
 		Model:                a.model,
 		Tools:                spec.tools,

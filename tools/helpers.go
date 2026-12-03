@@ -26,18 +26,31 @@ const (
 	grepLineLimit = 500
 )
 
-// baseTool 保存文件工具共享的工作区根目录。
+// baseTool 保存文件工具共享的默认工作区根目录。
 type baseTool struct {
-	// root 是工具解析相对路径时使用的绝对工作目录。
+	// root 是工具注册时的绝对工作目录，会话没有记录目录时使用它。
 	root string
 }
 
-// path 把相对路径解析到工作区根目录，并清理最终路径。
-func (t baseTool) path(value string) string {
+// rootFor 返回本次工具调用使用的工作目录。
+//
+// 会话可以记录自己的工作目录（例如在侧栏的其他项目下新建会话），此时工具
+// 在该目录里解析相对路径；目录缺失或不是绝对路径时回退注册时的根目录，
+// 避免相对路径被拼到意外位置。
+func (t baseTool) rootFor(execution domain.ToolExecutionContext) string {
+	if execution.WorkingDirectory == "" ||
+		!filepath.IsAbs(execution.WorkingDirectory) {
+		return t.root
+	}
+	return filepath.Clean(execution.WorkingDirectory)
+}
+
+// path 把相对路径解析到本次调用的工作目录，并清理最终路径。
+func (t baseTool) path(execution domain.ToolExecutionContext, value string) string {
 	if filepath.IsAbs(value) {
 		return filepath.Clean(value)
 	}
-	return filepath.Join(t.root, filepath.FromSlash(value))
+	return filepath.Join(t.rootFor(execution), filepath.FromSlash(value))
 }
 
 // decodeArguments 解码工具参数；空参数按空对象处理。

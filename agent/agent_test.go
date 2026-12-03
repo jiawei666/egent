@@ -1463,3 +1463,75 @@ func joinMessageTexts(messages []domain.Message) string {
 	}
 	return builder.String()
 }
+
+// TestReActAgentRebuildsRuntimeContextPerSessionDirectory 验证跨目录会话
+// 使用按工作目录重建的运行时上下文。
+func TestReActAgentRebuildsRuntimeContextPerSessionDirectory(t *testing.T) {
+	t.Parallel()
+
+	var captured domain.LLMRequest
+	model := &fakeLLM{
+		generate: func(
+			_ context.Context,
+			request domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			captured = request
+			return textResponse("done"), nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Instruction:    "system prompt",
+		RuntimeContext: "startup context",
+		RuntimeContextFor: func(workingDirectory string) string {
+			return "context for " + workingDirectory
+		},
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:           "turn-context-dir",
+		WorkingDirectory: "/work/alpha",
+		Messages:         []domain.Message{userMessage("hello")},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	for {
+		_, err := stream.Recv(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv() error = %v", err)
+		}
+	}
+
+	if captured.RuntimeContext != "context for /work/alpha" {
+		t.Fatalf("runtime context = %q, want per-directory context",
+			captured.RuntimeContext)
+	}
+}
+
+// TestReActAgentFallsBackToStartupRuntimeContext 验证构建函数返回空时回退。
+func TestReActAgentFallsBackToStartupRuntimeContext(t *testing.T) {
+	t.Parallel()
+
+	reActAgent, err := NewReActAgent(ReActConfig{
+		RuntimeContext: "startup context",
+		RuntimeContextFor: func(string) string {
+			return ""
+		},
+		Model:          &fakeLLM{},
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+	if got := reActAgent.workingRuntimeContext("/work/alpha"); got != "startup context" {
+		t.Fatalf("runtime context = %q, want startup context", got)
+	}
+}

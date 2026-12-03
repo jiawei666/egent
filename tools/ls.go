@@ -40,7 +40,7 @@ func (t *lsTool) Definition() domain.ToolDefinition {
 // Execute 排序并列出目录的直接子项，目录名以斜杠结尾。
 func (t *lsTool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	if err := ctx.Err(); err != nil {
@@ -57,9 +57,9 @@ func (t *lsTool) Execute(
 		return errorf("limit must be at least 1")
 	}
 
-	directory := t.root
+	directory := t.rootFor(execution)
 	if input.Path != "" {
-		directory = t.path(input.Path)
+		directory = t.path(execution, input.Path)
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {

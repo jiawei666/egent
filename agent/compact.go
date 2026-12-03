@@ -18,12 +18,13 @@ func (a *ReActAgent) prepareContext(
 	sessionID string,
 	turnID string,
 	turnSequence uint64,
+	workingDirectory string,
 	messages []domain.Message,
 	tools []domain.ToolDefinition,
 ) (contextmgr.Preparation, error) {
 	prepared, err := a.config.ContextManager.PrepareRequestWithCompaction(
 		ctx,
-		a.contextRequest(messages, tools),
+		a.contextRequest(workingDirectory, messages, tools),
 		a.config.Summarizer,
 	)
 	if err != nil {
@@ -58,7 +59,7 @@ func (a *ReActAgent) Compact(
 	}
 	prepared, err := a.config.ContextManager.CompactSession(
 		ctx,
-		a.contextRequest(messages, tools),
+		a.contextRequest("", messages, tools),
 		a.config.Summarizer,
 	)
 	if err != nil {
@@ -75,19 +76,38 @@ func (a *ReActAgent) Compact(
 }
 
 // contextRequest 构造上下文管理所需的模型请求。
+//
+// workingDirectory 是会话自己的工作目录；能按目录重建运行时上下文时，
+// 提示词里的工作目录和 AGENTS.md 会跟随会话，而不是固定为启动目录。
 func (a *ReActAgent) contextRequest(
+	workingDirectory string,
 	messages []domain.Message,
 	tools []domain.ToolDefinition,
 ) domain.LLMRequest {
 	return domain.LLMRequest{
 		Model:              a.config.ModelName,
 		InitialInstruction: a.config.Instruction,
-		RuntimeContext:     a.config.RuntimeContext,
+		RuntimeContext:     a.workingRuntimeContext(workingDirectory),
 		Messages:           cloneMessages(messages),
 		Tools:              tools,
 		WebSearch:          a.config.WebSearch,
 		MaxTokens:          a.config.MaxTokens,
 	}
+}
+
+// workingRuntimeContext 返回本次请求使用的运行时上下文。
+//
+// 会话目录与启动目录不同时优先用按目录重建的结果；构建失败或没有提供
+// 构建函数时回退到启动时的上下文，保证请求始终有宿主环境说明。
+func (a *ReActAgent) workingRuntimeContext(workingDirectory string) string {
+	if workingDirectory == "" || a.config.RuntimeContextFor == nil {
+		return a.config.RuntimeContext
+	}
+	built := a.config.RuntimeContextFor(workingDirectory)
+	if built == "" {
+		return a.config.RuntimeContext
+	}
+	return built
 }
 
 // persistCompaction 填充检查点的归属字段并写入压缩仓储。

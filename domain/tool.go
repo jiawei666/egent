@@ -19,6 +19,8 @@ type ToolExecutionContext struct {
 	AgentType AgentType
 	// ParentTurnID 是父 Agent 轮次标识。
 	ParentTurnID string
+	// WorkingDirectory 是当前会话的工具根目录；为空时使用工具注册时的默认目录。
+	WorkingDirectory string
 }
 
 // ToolDefinition 是展示给模型的提供商无关工具描述。
