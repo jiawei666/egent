@@ -175,6 +175,7 @@ func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNew
 			OfWebSearchTool20250305: &anthropic.WebSearchTool20250305Param{},
 		})
 	}
+	applyAnthropicCacheBreakpoints(system, tools, messages)
 
 	maxTokens := request.MaxTokens
 	if maxTokens <= 0 {
@@ -190,6 +191,78 @@ func (client *Anthropic) params(request domain.LLMRequest) (anthropic.MessageNew
 		Messages:  messages,
 		Tools:     tools,
 	}, nil
+}
+
+// applyAnthropicCacheBreakpoints 在工具、系统指令和消息三段末尾各标记一个缓存断点。
+//
+// Anthropic 的缓存前缀按「工具定义 → 系统指令 → 消息」的顺序累积，断点标记在
+// 某个内容块之后，表示到此为止的前缀可以复用。三段分别标记后，任一段变化只
+// 影响它与它之后的命中范围：工具集合不变而系统指令变化时仍能命中工具缓存，
+// 历史向上追加时仍能命中之前的全部内容。断点总数为 3，低于单次请求 4 个的
+// 上限，也为后续扩展留出余量。
+func applyAnthropicCacheBreakpoints(
+	system []anthropic.TextBlockParam,
+	tools []anthropic.ToolUnionParam,
+	messages []anthropic.MessageParam,
+) {
+	cacheControl := anthropic.NewCacheControlEphemeralParam()
+	if len(tools) > 0 {
+		setAnthropicToolCacheControl(&tools[len(tools)-1], cacheControl)
+	}
+	if len(system) > 0 {
+		system[len(system)-1].CacheControl = cacheControl
+	}
+	if len(messages) == 0 {
+		return
+	}
+	last := &messages[len(messages)-1]
+	if len(last.Content) == 0 {
+		return
+	}
+	setAnthropicContentCacheControl(&last.Content[len(last.Content)-1], cacheControl)
+}
+
+// setAnthropicToolCacheControl 给单个工具定义标记缓存断点。
+//
+// 这里只处理转换层会生成的两种工具：函数工具和提供商原生联网搜索。
+func setAnthropicToolCacheControl(
+	tool *anthropic.ToolUnionParam,
+	cacheControl anthropic.CacheControlEphemeralParam,
+) {
+	if tool == nil {
+		return
+	}
+	switch {
+	case tool.OfTool != nil:
+		tool.OfTool.CacheControl = cacheControl
+	case tool.OfWebSearchTool20250305 != nil:
+		tool.OfWebSearchTool20250305.CacheControl = cacheControl
+	}
+}
+
+// setAnthropicContentCacheControl 给消息内容块标记缓存断点。
+//
+// 历史最后一条消息可能是文本、图片、文档、工具调用或工具结果，因此需要逐类
+// 设置；其他变体保持原样，避免为了缓存修改协议内容。
+func setAnthropicContentCacheControl(
+	block *anthropic.ContentBlockParamUnion,
+	cacheControl anthropic.CacheControlEphemeralParam,
+) {
+	if block == nil {
+		return
+	}
+	switch {
+	case block.OfText != nil:
+		block.OfText.CacheControl = cacheControl
+	case block.OfImage != nil:
+		block.OfImage.CacheControl = cacheControl
+	case block.OfDocument != nil:
+		block.OfDocument.CacheControl = cacheControl
+	case block.OfToolUse != nil:
+		block.OfToolUse.CacheControl = cacheControl
+	case block.OfToolResult != nil:
+		block.OfToolResult.CacheControl = cacheControl
+	}
 }
 
 // emitAnthropicDelta 忽略空增量并包装回调错误。

@@ -252,3 +252,116 @@ func TestAnthropicOutputMarksInvalidToolUseWhenComplete(t *testing.T) {
 		t.Fatalf("text = %q, want safe text", text)
 	}
 }
+
+// TestAnthropicParamsMarksCacheBreakpoints 验证缓存断点落在工具、系统指令和
+// 消息三段末尾。
+//
+// Anthropic 的缓存前缀按「工具定义 → 系统指令 → 消息」累积，断点必须标记在
+// 各段最后一个内容块上，且只能落在末尾，否则会缓存尚未稳定的内容。
+func TestAnthropicParamsMarksCacheBreakpoints(t *testing.T) {
+	client := &Anthropic{model: "test-model"}
+	readSchema := json.RawMessage(`{"type":"object"}`)
+	params, err := client.params(domain.LLMRequest{
+		InitialInstruction: "system prompt",
+		RuntimeContext:     "runtime context",
+		Tools: []domain.ToolDefinition{
+			{Name: "grep", Description: "search", InputSchema: readSchema},
+			{Name: "read", Description: "read", InputSchema: readSchema},
+		},
+		Messages: []domain.Message{
+			{
+				Role:  domain.RoleUser,
+				Parts: []domain.ContentPart{domain.TextPart{Text: "hello"}},
+			},
+			{
+				Role: domain.RoleAssistant,
+				Parts: []domain.ContentPart{
+					domain.ToolCallPart{
+						CallID:    "call-1",
+						Name:      "read",
+						Arguments: json.RawMessage(`{"path":"a.txt"}`),
+					},
+				},
+			},
+			{
+				Role: domain.RoleTool,
+				Parts: []domain.ContentPart{
+					domain.ToolResultPart{CallID: "call-1", Content: "content"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("params() error = %v", err)
+	}
+
+	if len(params.Tools) != 2 {
+		t.Fatalf("tool count = %d, want 2", len(params.Tools))
+	}
+	if hasCacheBreakpoint(params.Tools[0].OfTool.CacheControl) {
+		t.Fatal("first tool must not carry a cache breakpoint")
+	}
+	if !hasCacheBreakpoint(params.Tools[1].OfTool.CacheControl) {
+		t.Fatal("last tool must carry a cache breakpoint")
+	}
+	if len(params.System) != 1 || !hasCacheBreakpoint(params.System[0].CacheControl) {
+		t.Fatalf("system blocks = %+v, want cache breakpoint on last block",
+			params.System)
+	}
+
+	last := params.Messages[len(params.Messages)-1]
+	lastBlock := last.Content[len(last.Content)-1]
+	control := lastBlock.GetCacheControl()
+	if control == nil || !hasCacheBreakpoint(*control) {
+		t.Fatalf("last message block = %+v, want cache breakpoint", lastBlock)
+	}
+	encoded, err := json.Marshal(lastBlock)
+	if err != nil {
+		t.Fatalf("json.Marshal(lastBlock) error = %v", err)
+	}
+	if !strings.Contains(string(encoded), `"cache_control":{"type":"ephemeral"}`) {
+		t.Fatalf("encoded last block = %s, want cache_control", encoded)
+	}
+	first := params.Messages[0]
+	if control := first.Content[0].GetCacheControl(); control != nil &&
+		hasCacheBreakpoint(*control) {
+		t.Fatal("earlier message blocks must not carry cache breakpoints")
+	}
+	firstEncoded, err := json.Marshal(first.Content[0])
+	if err != nil {
+		t.Fatalf("json.Marshal(first block) error = %v", err)
+	}
+	if strings.Contains(string(firstEncoded), "cache_control") {
+		t.Fatalf("encoded first block = %s, want no cache_control", firstEncoded)
+	}
+}
+
+// TestAnthropicParamsMarksWebSearchCacheBreakpoint 验证联网搜索作为最后一个
+// 工具时，缓存断点落在该原生工具上。
+func TestAnthropicParamsMarksWebSearchCacheBreakpoint(t *testing.T) {
+	client := &Anthropic{model: "test-model"}
+	params, err := client.params(domain.LLMRequest{
+		InitialInstruction: "system prompt",
+		Messages: []domain.Message{{
+			Role:  domain.RoleUser,
+			Parts: []domain.ContentPart{domain.TextPart{Text: "hello"}},
+		}},
+		WebSearch: true,
+	})
+	if err != nil {
+		t.Fatalf("params() error = %v", err)
+	}
+
+	last := params.Tools[len(params.Tools)-1]
+	if last.OfWebSearchTool20250305 == nil {
+		t.Fatalf("last tool = %+v, want web search", last)
+	}
+	if !hasCacheBreakpoint(last.OfWebSearchTool20250305.CacheControl) {
+		t.Fatal("web search tool must carry a cache breakpoint")
+	}
+}
+
+// hasCacheBreakpoint 报告缓存断点参数是否已设置。
+func hasCacheBreakpoint(control anthropic.CacheControlEphemeralParam) bool {
+	return control.Type != ""
+}
