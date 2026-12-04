@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -29,6 +30,36 @@ func TestBuiltinToolConcurrencySafety(t *testing.T) {
 	for _, test := range tests {
 		if got := registry.IsConcurrencySafe(test.name, nil); got != test.safe {
 			t.Errorf("%s IsConcurrencySafe() = %t, want %t", test.name, got, test.safe)
+		}
+	}
+}
+
+// TestBashConcurrencySafetyFollowsArgument 验证 bash 只有显式声明 parallel 才并发。
+func TestBashConcurrencySafetyFollowsArgument(t *testing.T) {
+	t.Parallel()
+
+	registry, err := New()
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	tests := []struct {
+		// name 是场景名称。
+		name string
+		// arguments 是传给 bash 的原始参数。
+		arguments string
+		// safe 是期望的并发安全判断。
+		safe bool
+	}{
+		{name: "missing argument", arguments: `{"command":"ls"}`, safe: false},
+		{name: "explicit false", arguments: `{"command":"ls","parallel":false}`, safe: false},
+		{name: "explicit true", arguments: `{"command":"ls","parallel":true}`, safe: true},
+		{name: "nil arguments", arguments: ``, safe: false},
+		{name: "invalid json", arguments: `{"command":`, safe: false},
+	}
+	for _, test := range tests {
+		got := registry.IsConcurrencySafe("bash", json.RawMessage(test.arguments))
+		if got != test.safe {
+			t.Errorf("%s: IsConcurrencySafe() = %t, want %t", test.name, got, test.safe)
 		}
 	}
 }

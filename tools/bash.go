@@ -33,6 +33,11 @@ type bashInput struct {
 	Command string `json:"command"`
 	// Timeout 是命令超时秒数，零值使用默认的 3 分钟，最大 1 小时。
 	Timeout int `json:"timeout"`
+	// Parallel 表示这条命令可以和其他并发安全的工具调用同时执行。
+	//
+	// 默认独占：shell 命令之间往往有先后依赖（git add 与 commit、mkdir 与
+	// cp、install 与 test），由调用方显式声明独立才能并行。
+	Parallel bool `json:"parallel"`
 }
 
 // Definition 返回 bash 工具的描述和参数 schema。
@@ -40,17 +45,31 @@ func (t *bashTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "bash",
 		Description: "Execute a bash command in the current working directory. Returns combined stdout and stderr. " +
-			"Output keeps the last 2000 lines or 50KB, whichever is reached first.",
+			"Output keeps the last 2000 lines or 50KB, whichever is reached first. " +
+			"Commands run exclusively by default; set parallel to true only when the command " +
+			"is independent of the other calls in the same response (read-only, no shared files, " +
+			"build cache, lock or ordering dependency).",
 		InputSchema: objectSchema(map[string]any{
 			"command": stringProperty("Bash command to execute."),
 			"timeout": integerProperty("Optional timeout in seconds. Defaults to 180 and is capped at 3600.", 1),
+			"parallel": booleanProperty(
+				"Set to true only if this command can run at the same time as the other " +
+					"concurrently safe calls in the same response. Defaults to false (exclusive).",
+			),
 		}, "command"),
 	}
 }
 
-// IsConcurrencySafe 报告 shell 命令可能修改共享状态，因此必须独占执行。
-func (t *bashTool) IsConcurrencySafe(_ json.RawMessage) bool {
-	return false
+// IsConcurrencySafe 报告这条命令是否可以和其他调用并发执行。
+//
+// 默认独占：shell 命令之间常有先后依赖，只有调用方在参数里显式声明 parallel
+// 才进并发批次。判断本身同步且无副作用，只看参数。
+func (t *bashTool) IsConcurrencySafe(arguments json.RawMessage) bool {
+	var input bashInput
+	if err := decodeArguments(arguments, &input); err != nil {
+		return false
+	}
+	return input.Parallel
 }
 
 // Execute 运行命令、合并标准输出与错误输出，并只保留末尾输出。
