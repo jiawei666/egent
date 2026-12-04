@@ -855,7 +855,6 @@ func TestSwitcherGroupsSameDirectoryOnce(t *testing.T) {
 func TestOccupancyRefreshKeys(t *testing.T) {
 	keys := []tea.KeyMsg{
 		{Type: tea.KeyCtrlG},
-		{Type: tea.KeyCtrlR},
 		{Type: tea.KeyF5},
 	}
 	for _, key := range keys {
@@ -863,9 +862,12 @@ func TestOccupancyRefreshKeys(t *testing.T) {
 			t.Fatalf("key %q 应触发占用刷新", key.String())
 		}
 	}
-	// 普通字母仍然被吞掉。
+	// 普通字母和 Ctrl+R 都不再触发刷新。
 	if isOccupancyRefreshKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}) {
 		t.Fatal("小写 r 不应触发刷新")
+	}
+	if isOccupancyRefreshKey(tea.KeyMsg{Type: tea.KeyCtrlR}) {
+		t.Fatal("Ctrl+R 不再兼容")
 	}
 }
 

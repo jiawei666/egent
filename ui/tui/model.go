@@ -476,11 +476,11 @@ func normalizePasteNewlines(message tea.KeyMsg) tea.KeyMsg {
 
 // isOccupancyRefreshKey 报告按键是否是"重新检查会话占用"的快捷键。
 //
-// Ctrl+G 是主要快捷键；Ctrl+R 只在终端没把它拿去做反向搜索时才到得了，
-// F5 作为兜底。bubbletea v1 无法把 Ctrl+Shift+R 识别成独立按键，因此不绑定它。
+// Ctrl+G 是主键，F5 作为兜底。bubbletea v1 无法把 Ctrl+Shift+R 识别成独立
+// 按键，Ctrl+R 又常被终端拿去做反向搜索，两者都不绑定。
 func isOccupancyRefreshKey(message tea.KeyMsg) bool {
 	switch message.String() {
-	case "ctrl+g", "ctrl+r", "f5":
+	case "ctrl+g", "f5":
 		return true
 	}
 	return false
