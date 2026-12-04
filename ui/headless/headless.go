@@ -1,8 +1,8 @@
 // Package headless 提供不启动终端界面的单轮运行入口。
 //
 // 它复用 app 包的装配，只把界面换成标准输出：助手正文写 Stdout，工具调用
-// 与推理摘要写 Stderr。这里没有 main 函数，由同目录的测试用例启动，因此不会随
-// TUI 二进制发布。
+// 与推理摘要写 Stderr。这里没有 main 函数，由 main 包的 -p/--print 一次性命令
+// 和同目录测试用例启动。
 package headless
 
 import (
@@ -77,6 +77,8 @@ type printer struct {
 	wroteText bool
 	// lastByte 是已经输出正文的最后一个字节，用于判断是否需要补换行。
 	lastByte byte
+	// lastStderrByte 是已经写到标准错误的最后一个字节，同样用于补换行。
+	lastStderrByte byte
 }
 
 // handle 处理一条会话订阅事件。
@@ -88,7 +90,7 @@ func (p *printer) handle(event runtime.SessionEvent) {
 			p.lastByte = delta.Text[len(delta.Text)-1]
 		}
 		if p.verbose && delta.ReasoningSummary != "" {
-			_, _ = io.WriteString(p.stderr, delta.ReasoningSummary)
+			p.writeStderr(delta.ReasoningSummary)
 		}
 		return
 	}
@@ -98,7 +100,7 @@ func (p *printer) handle(event runtime.SessionEvent) {
 	switch event.Event.Type {
 	case domain.EventToolStarted:
 		if event.Event.ToolCall != nil {
-			fmt.Fprintf(p.stderr, "[tool] %s\n", event.Event.ToolCall.Name)
+			p.writeStderr(fmt.Sprintf("[tool] %s\n", event.Event.ToolCall.Name))
 		}
 	case domain.EventToolCompleted:
 		if event.Event.ToolCall != nil {
@@ -106,17 +108,37 @@ func (p *printer) handle(event runtime.SessionEvent) {
 			if event.Event.ToolResult != nil && event.Event.ToolResult.IsError {
 				status = "error"
 			}
-			fmt.Fprintf(p.stderr, "[tool] %s %s\n", event.Event.ToolCall.Name, status)
+			p.writeStderr(fmt.Sprintf("[tool] %s %s\n", event.Event.ToolCall.Name, status))
 		}
 	case domain.EventContextCompacted:
-		fmt.Fprintln(p.stderr, "[context] compacted")
+		p.writeStderr("[context] compacted\n")
 	}
+}
+
+// writeStderr 写过程信息，并记录最后一个字节以便补换行。
+func (p *printer) writeStderr(text string) {
+	if text == "" {
+		return
+	}
+	_, _ = io.WriteString(p.stderr, text)
+	p.lastStderrByte = text[len(text)-1]
 }
 
 // finish 在正文没有以换行结尾时补一个换行，避免 shell 提示符紧跟正文。
 func (p *printer) finish() {
 	if p.wroteText && p.lastByte != '\n' {
 		fmt.Fprintln(p.stdout)
+	}
+}
+
+// finishStderr 让标准错误以换行结尾，保证终态摘要独占一行。
+//
+// 推理摘要是不带换行的增量，直接打印摘要会把它和终态行粘在一起，
+// 按行解析终态的地方就取不到会话标识。重复调用只补一个换行。
+func (p *printer) finishStderr() {
+	if p.lastStderrByte != 0 && p.lastStderrByte != '\n' {
+		fmt.Fprintln(p.stderr)
+		p.lastStderrByte = '\n'
 	}
 }
 
@@ -215,22 +237,24 @@ func Run(ctx context.Context, options Options) error {
 		out.wroteText = true
 	}
 	out.finish()
+	out.finishStderr()
+
+	// 终态摘要按固定格式写到标准错误，失败时也输出，调用方据此取回会话标识。
+	if outcome.Info.SessionID != "" {
+		fmt.Fprintf(
+			stderr,
+			"session %s turn %d %s\n",
+			outcome.Info.SessionID,
+			outcome.Info.TurnSequence,
+			outcome.Status,
+		)
+	}
 
 	if errors.Is(runErr, context.Canceled) {
 		slog.Info("headless run canceled", "session_id", session.ID)
 		return nil
 	}
-	if runErr != nil {
-		return runErr
-	}
-	fmt.Fprintf(
-		stderr,
-		"session %s turn %d %s\n",
-		outcome.Info.SessionID,
-		outcome.Info.TurnSequence,
-		outcome.Status,
-	)
-	return nil
+	return runErr
 }
 
 // openSession 返回本次运行使用的会话。

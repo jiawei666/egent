@@ -328,6 +328,31 @@ func TestPrinterStreamsTextAndToolEvents(t *testing.T) {
 	}
 }
 
+// TestPrinterFinishStderrEndsLine 验证推理摘要后补换行，终态行不会被黏住。
+func TestPrinterFinishStderrEndsLine(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	out := &printer{stdout: &stdout, stderr: &stderr, verbose: true}
+	out.handle(runtime.SessionEvent{Event: domain.TurnEvent{
+		Type:  domain.EventModelDelta,
+		Delta: &domain.LLMDelta{ReasoningSummary: "thinking"},
+	}})
+	out.finishStderr()
+
+	if got := stderr.String(); got != "thinking\n" {
+		t.Fatalf("stderr = %q, want %q", got, "thinking\n")
+	}
+
+	// 已经以换行结尾时不再重复补空行。
+	stderr.Reset()
+	out.finishStderr()
+	out.finishStderr()
+	if got := stderr.String(); got != "" {
+		t.Fatalf("stderr = %q, want no extra newline", got)
+	}
+}
+
 // TestPrinterQuietByDefault 验证非 verbose 模式不输出工具事件。
 func TestPrinterQuietByDefault(t *testing.T) {
 	t.Parallel()
