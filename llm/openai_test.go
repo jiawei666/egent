@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -447,6 +449,30 @@ func TestOpenAIStreamFailsOnEmptyResponse(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "has no text, tool calls, or search results") {
 		t.Fatalf("Stream() error = %v", err)
+	}
+	// 空输出是瞬时异常：本轮未输出任何增量，标记为可重试后由 Agent 重发。
+	if !errors.Is(err, apperrors.ErrLLMRetryable) {
+		t.Fatalf("Stream() error = %v, want retryable", err)
+	}
+}
+
+// TestOpenAIStreamKeepsTruncatedEmptyResponse 验证达到 max_tokens 的空响应不算瞬时
+// 空响应，仍交给 Agent 的截断处理路径。
+func TestOpenAIStreamKeepsTruncatedEmptyResponse(t *testing.T) {
+	server := newOpenAISSEServer(t,
+		`{"type":"response.incomplete","response":{"id":"resp_6","created_at":1,"model":"test-model","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{"input_tokens":10,"output_tokens":0,"total_tokens":10}}}`,
+	)
+
+	response, err := newStreamTestClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Stream() error = %v, want truncated response", err)
+	}
+	if response.StopReason != domain.LLMStopReasonMaxTokens {
+		t.Fatalf("stop reason = %q, want max_tokens", response.StopReason)
 	}
 }
 

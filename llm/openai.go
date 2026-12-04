@@ -73,7 +73,15 @@ func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (
 			openAIStatusCode(err),
 		)
 	}
-	return openAIDomainResponse(response, client.location)
+	result, err := openAIDomainResponse(response, client.location)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	if !hasAnswerParts(result.Message.Parts) &&
+		result.StopReason != domain.LLMStopReasonMaxTokens {
+		return domain.LLMResponse{}, emptyAnswerError("openai", response.ID)
+	}
+	return result, nil
 }
 
 // Stream 执行 Responses 流式请求并转发文本与推理增量。
@@ -170,7 +178,7 @@ func (client *OpenAI) Stream(
 	if err != nil {
 		return domain.LLMResponse{}, err
 	}
-	if !openAIHasAnswer(result.Message.Parts) {
+	if !hasAnswerParts(result.Message.Parts) {
 		if text := streamed.textValue(); text != "" {
 			result.Message.Parts = append(
 				result.Message.Parts,
@@ -178,11 +186,10 @@ func (client *OpenAI) Stream(
 			)
 		}
 	}
-	if !openAIHasAnswer(result.Message.Parts) {
-		return domain.LLMResponse{}, fmt.Errorf(
-			"openai: stream response %s has no text, tool calls, or search results",
-			response.ID,
-		)
+	// 截断（max_tokens）保留原有处理：由 Agent 注入运行时反馈。
+	if !hasAnswerParts(result.Message.Parts) &&
+		result.StopReason != domain.LLMStopReasonMaxTokens {
+		return domain.LLMResponse{}, emptyAnswerError("openai", response.ID)
 	}
 	return result, nil
 }
@@ -237,27 +244,6 @@ func (result *openAIStreamResult) items() []responses.ResponseOutputItemUnion {
 // textValue 返回累积到的完整文本。
 func (result *openAIStreamResult) textValue() string {
 	return result.text.String()
-}
-
-// openAIHasAnswer 报告输出分段中是否有可交付内容：正文、工具调用或搜索结果。
-func openAIHasAnswer(parts []domain.ContentPart) bool {
-	for _, part := range parts {
-		switch value := part.(type) {
-		case domain.TextPart:
-			if strings.TrimSpace(value.Text) != "" {
-				return true
-			}
-		case *domain.TextPart:
-			if value != nil && strings.TrimSpace(value.Text) != "" {
-				return true
-			}
-		case domain.ToolCallPart, *domain.ToolCallPart:
-			return true
-		case domain.WebSearchPart, *domain.WebSearchPart:
-			return true
-		}
-	}
-	return false
 }
 
 // params 把领域请求转换为 OpenAI Responses 参数。

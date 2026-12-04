@@ -69,7 +69,15 @@ func (client *Anthropic) Generate(ctx context.Context, request domain.LLMRequest
 			anthropicStatusCode(err),
 		)
 	}
-	return anthropicDomainResponse(response, client.location)
+	result, err := anthropicDomainResponse(response, client.location)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	if !hasAnswerParts(result.Message.Parts) &&
+		result.StopReason != domain.LLMStopReasonMaxTokens {
+		return domain.LLMResponse{}, emptyAnswerError("anthropic", response.ID)
+	}
+	return result, nil
 }
 
 // Stream 执行 Messages 流式请求并转发文本与思考增量。
@@ -131,7 +139,17 @@ func (client *Anthropic) Stream(
 			"anthropic: stream ended before message_stop",
 		))
 	}
-	return anthropicDomainResponse(&message, client.location)
+	response, err := anthropicDomainResponse(&message, client.location)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	// message_stop 之后仍然没有正文、工具调用或搜索结果，同样按瞬时空响应重试。
+	// 达 max_tokens 被截断的情形不归入此类：那一步由 Agent 注入运行时反馈。
+	if !hasAnswerParts(response.Message.Parts) &&
+		response.StopReason != domain.LLMStopReasonMaxTokens {
+		return domain.LLMResponse{}, emptyAnswerError("anthropic", response.ID)
+	}
+	return response, nil
 }
 
 // anthropicStatusCode 提取 Anthropic SDK 错误中的 HTTP 状态码。

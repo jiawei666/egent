@@ -1,13 +1,20 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
 // TestAnthropicParamsSendsRuntimeContextAsUserMessage 验证系统指令进入顶层 System，
@@ -364,4 +371,89 @@ func TestAnthropicParamsMarksWebSearchCacheBreakpoint(t *testing.T) {
 // hasCacheBreakpoint 报告缓存断点参数是否已设置。
 func hasCacheBreakpoint(control anthropic.CacheControlEphemeralParam) bool {
 	return control.Type != ""
+}
+
+// anthropicTestEvent 描述一条测试用 SSE 事件。
+type anthropicTestEvent struct {
+	// name 是 SSE 的 event 名，对应消息流的原始事件类型。
+	name string
+	// data 是事件的 JSON 载荷。
+	data string
+}
+
+// newAnthropicSSEServer 创建按固定事件序列返回 Messages 流式响应的测试服务器。
+func newAnthropicSSEServer(t *testing.T, events ...anthropicTestEvent) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for _, event := range events {
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.name, event.data)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newAnthropicStreamClient 创建指向测试服务器的 Anthropic 客户端。
+func newAnthropicStreamClient(t *testing.T, baseURL string) *Anthropic {
+	t.Helper()
+	client := anthropic.NewClient(
+		option.WithAPIKey("test-key"),
+		option.WithMaxRetries(0),
+		option.WithBaseURL(baseURL),
+	)
+	return &Anthropic{client: &client, model: "test-model", location: time.UTC}
+}
+
+// anthropicEmptyMessageStart 是没有任何内容块的消息开始事件。
+const anthropicEmptyMessageStart = `{"type":"message_start","message":{"id":"msg_empty","type":"message","role":"assistant","model":"test-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}`
+
+// TestAnthropicStreamRetriesEmptyResponse 验证 message_stop 后仍无内容时按瞬时空响应
+// 处理，并标记为可重试，让 Agent 重发而不是结束整轮。
+func TestAnthropicStreamRetriesEmptyResponse(t *testing.T) {
+	server := newAnthropicSSEServer(t,
+		anthropicTestEvent{name: "message_start", data: anthropicEmptyMessageStart},
+		anthropicTestEvent{name: "message_stop", data: `{"type":"message_stop"}`},
+	)
+
+	_, err := newAnthropicStreamClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err == nil {
+		t.Fatal("Stream() error = nil, want empty response error")
+	}
+	if !strings.Contains(err.Error(), "has no text, tool calls, or search results") {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	if !errors.Is(err, apperrors.ErrLLMRetryable) {
+		t.Fatalf("Stream() error = %v, want retryable", err)
+	}
+}
+
+// TestAnthropicStreamKeepsTruncatedEmptyResponse 验证达到 max_tokens 的空响应不算
+// 瞬时空响应，仍交给 Agent 的截断处理路径。
+func TestAnthropicStreamKeepsTruncatedEmptyResponse(t *testing.T) {
+	server := newAnthropicSSEServer(t,
+		anthropicTestEvent{name: "message_start", data: anthropicEmptyMessageStart},
+		anthropicTestEvent{
+			name: "message_delta",
+			data: `{"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"output_tokens":1}}`,
+		},
+		anthropicTestEvent{name: "message_stop", data: `{"type":"message_stop"}`},
+	)
+
+	response, err := newAnthropicStreamClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Stream() error = %v, want truncated response", err)
+	}
+	if response.StopReason != domain.LLMStopReasonMaxTokens {
+		t.Fatalf("stop reason = %q, want max_tokens", response.StopReason)
+	}
 }
