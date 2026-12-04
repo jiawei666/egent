@@ -30,6 +30,13 @@ var builtinModelContexts = []builtinModelContext{
 	{prefix: "codex/gpt-6.2-astra", contextWindow: 272_000},
 	{prefix: "codex/gpt-6-astra", contextWindow: 272_000},
 	{prefix: "codex/gpt-6-luna", contextWindow: 272_000},
+	// 同一模型在不同网关下的窗口不一致，按各自上限分别校准。
+	{prefix: "codex/gpt-6.2-sol", contextWindow: 500_000},
+	{prefix: "auto/gpt-6.2-sol", contextWindow: 1_000_000},
+	{prefix: "auto/gpt-6-luna", contextWindow: 1_000_000},
+	{prefix: "workbuddy-ai/deepseek-v4.1-flash", contextWindow: 1_000_000},
+	{prefix: "workbuddy-ai/gpt-6.2-sol", contextWindow: 1_000_000},
+	{prefix: "workbuddy-ai/gpt-6-luna", contextWindow: 1_000_000},
 
 	// OpenAI。
 	{prefix: "gpt-6.2-astra", contextWindow: 1_050_000},

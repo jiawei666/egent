@@ -136,6 +136,30 @@ func TestResolveContextWindow(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:   "Codex 顶级模型窗口",
+			model:  "codex/gpt-6.2-sol",
+			want:   500_000,
+			wantOK: true,
+		},
+		{
+			name:   "路由组顶级模型窗口",
+			model:  "auto/gpt-6.2-sol",
+			want:   1_000_000,
+			wantOK: true,
+		},
+		{
+			name:   "第三方网关低价模型窗口",
+			model:  "workbuddy-ai/gpt-6-luna",
+			want:   1_000_000,
+			wantOK: true,
+		},
+		{
+			name:   "第三方网关 DeepSeek 窗口",
+			model:  "workbuddy-ai/deepseek-v4.1-flash",
+			want:   1_000_000,
+			wantOK: true,
+		},
+		{
 			name:   "Codex 路由覆盖",
 			model:  "codex/gpt-6-astra",
 			want:   272_000,
