@@ -33,6 +33,12 @@ type slashTestClient struct {
 	closeErr error
 	// startErr 是 StartTurn 返回的错误。
 	startErr error
+	// holdErr 是 HoldSession 返回的错误。
+	holdErr error
+	// heldSessions 记录被持有的会话标识。
+	heldSessions []string
+	// releasedSessions 记录被释放的会话标识。
+	releasedSessions []string
 	// snapshot 是 LoadSession 返回的历史快照。
 	snapshot runtime.SessionSnapshot
 	// manager 为恢复流程提供真实会话订阅。
@@ -108,6 +114,21 @@ func (c *slashTestClient) CloseSession(_ context.Context, sessionID string) erro
 		}
 	}
 	c.sessions = remaining
+	return nil
+}
+
+// HoldSession 记录持有请求。
+func (c *slashTestClient) HoldSession(_ context.Context, sessionID string) error {
+	if c.holdErr != nil {
+		return c.holdErr
+	}
+	c.heldSessions = append(c.heldSessions, sessionID)
+	return nil
+}
+
+// ReleaseSession 记录释放请求。
+func (c *slashTestClient) ReleaseSession(_ context.Context, sessionID string) error {
+	c.releasedSessions = append(c.releasedSessions, sessionID)
 	return nil
 }
 
@@ -747,8 +768,13 @@ func TestSlashClearStartsFreshLazySession(t *testing.T) {
 	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	current = updated.(*model)
 
-	if command != nil {
-		t.Fatalf("new session command = %v, want no async command", command)
+	// `/clear` 会释放旧会话的持有，因此带一条异步命令。
+	if command == nil {
+		t.Fatal("/clear 应释放旧会话的持有")
+	}
+	message, ok := command().(sessionHoldMessage)
+	if !ok || message.hold || message.sessionID != session.ID {
+		t.Fatalf("command message = %#v, want release of %s", message, session.ID)
 	}
 	if current.sessionID != "" || current.sessionReady {
 		t.Fatalf(

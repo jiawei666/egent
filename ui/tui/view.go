@@ -65,15 +65,19 @@ func (m *model) transcriptView() string {
 // scrollContentView 在对话末尾留出间隔后追加状态行和输入组件，
 // 使它们随历史一起滚动。
 func (m *model) scrollContentView() string {
-	// 对话正文和下方 dock（待插入输入、状态行、切换面板、输入卡片）之间
-	// 留两行间隔，让底部这组控件和正文分得开。
-	parts := []string{m.transcriptView(), "", ""}
+	parts := []string{m.transcriptView(), ""}
 	if pending := m.pendingSteerView(); pending != "" {
 		// 待插入输入和运行状态行之间留一行空白，避免两段元信息粘在一起。
 		parts = append(parts, pending, "")
 	}
+	hasStatus := false
 	if status := m.statusLineView(); status != "" {
 		parts = append(parts, status)
+		hasStatus = true
+	}
+	if hasStatus {
+		// 运行状态行和下方 dock（切换面板、输入卡片）之间留一行间隔。
+		parts = append(parts, "")
 	}
 	parts = append(parts, m.composerDock())
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)

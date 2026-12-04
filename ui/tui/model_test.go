@@ -542,7 +542,7 @@ func TestSubmitScrollsTranscriptToBottom(t *testing.T) {
 }
 
 // TestStatusGroupHasGapAboveTranscript 验证运行状态位于输入框上方，
-// 整组与上方对话之间保留两行间隔。
+// 与上方对话和下方输入卡片之间各留一行间隔。
 func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	current := testModel(t)
 	current.addBlock(&block{
@@ -571,26 +571,26 @@ func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 			lines[statusIndex],
 		)
 	}
-	for offset := 1; offset <= 2; offset++ {
-		if strings.TrimSpace(lines[statusIndex-offset]) != "" {
-			t.Fatalf(
-				"status group gap line %d = %q, want blank",
-				offset,
-				lines[statusIndex-offset],
-			)
-		}
+	if strings.TrimSpace(lines[statusIndex-1]) != "" {
+		t.Fatalf("status group has no blank gap above it: %q", lines[statusIndex-1])
 	}
-	if !strings.Contains(lines[statusIndex-3], "short layout line") {
+	if !strings.Contains(lines[statusIndex-2], "short layout line") {
 		t.Fatalf(
 			"last transcript line before status group = %q, want short content",
-			lines[statusIndex-3],
+			lines[statusIndex-2],
+		)
+	}
+	if strings.TrimSpace(lines[statusIndex+1]) != "" {
+		t.Fatalf(
+			"line below the status = %q, want a blank gap before the dock",
+			lines[statusIndex+1],
 		)
 	}
 	indent, _, _ := composerLayout(current.width)
-	if !strings.HasPrefix(lines[statusIndex+1], strings.Repeat(" ", indent)+"╭") {
+	if !strings.HasPrefix(lines[statusIndex+2], strings.Repeat(" ", indent)+"╭") {
 		t.Fatalf(
-			"line below the status = %q, want composer top border",
-			lines[statusIndex+1],
+			"line below the gap = %q, want composer top border",
+			lines[statusIndex+2],
 		)
 	}
 }
@@ -656,11 +656,15 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 	if strings.TrimSpace(lines[statusIndex-1]) != "" {
 		t.Fatalf("completed status has no gap above it: %q", lines[statusIndex-1])
 	}
+	// 状态行与输入卡片之间留一行间隔。
+	if strings.TrimSpace(lines[statusIndex+1]) != "" {
+		t.Fatalf("completed status has no gap below it: %q", lines[statusIndex+1])
+	}
 	indent, _, _ := composerLayout(current.width)
-	if !strings.HasPrefix(lines[statusIndex+1], strings.Repeat(" ", indent)+"╭") {
+	if !strings.HasPrefix(lines[statusIndex+2], strings.Repeat(" ", indent)+"╭") {
 		t.Fatalf(
-			"completed status is not directly above composer: %q",
-			lines[statusIndex+1],
+			"completed status is not above composer: %q",
+			lines[statusIndex+2],
 		)
 	}
 	if top := strings.Split(ansi.Strip(current.composerFrame()), "\n")[0]; strings.Contains(

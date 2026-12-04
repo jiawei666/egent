@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jiawei666/egent/domain"
@@ -30,6 +31,115 @@ type SessionOccupancy struct {
 	Held bool
 	// PID 是占用进程的操作系统进程号；未知时为零。
 	PID int
+}
+
+// HoldSession 让本进程长期持有某个会话，表示「正在展示这个会话」。
+//
+// 其他进程打开同一会话时会看到占用提示；本进程切走后要调用 ReleaseSession。
+// 持有期间同样有心跳，进程崩溃后依靠心跳过期被其他进程接管。
+func (m *Manager) HoldSession(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("runtime: session id is required")
+	}
+	if m.leaseRepo == nil {
+		return nil
+	}
+	if err := m.acquireSessionLease(ctx, sessionID); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.holds[sessionID]++
+	m.mu.Unlock()
+	m.startLeaseKeeper(sessionID)
+	return nil
+}
+
+// ReleaseSession 释放本进程对会话的长期持有；仍有轮次在跑时保留占用。
+func (m *Manager) ReleaseSession(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("runtime: session id is required")
+	}
+	if m.leaseRepo == nil {
+		return nil
+	}
+	m.mu.Lock()
+	if m.holds[sessionID] > 1 {
+		m.holds[sessionID]--
+	} else {
+		delete(m.holds, sessionID)
+	}
+	m.mu.Unlock()
+	m.stopLeaseKeeperIfIdle(sessionID)
+	return nil
+}
+
+// startLeaseKeeper 为会话启动心跳协程；已经启动时保持原样。
+func (m *Manager) startLeaseKeeper(sessionID string) {
+	if m.leaseRepo == nil {
+		return
+	}
+	m.mu.Lock()
+	if _, exists := m.leaseKeepers[sessionID]; exists {
+		m.mu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	m.leaseKeepers[sessionID] = stop
+	m.mu.Unlock()
+	go m.keepSessionLease(sessionID, m.ownerID, stop)
+}
+
+// stopLeaseKeeperIfIdle 在会话既没有被展示、也没有运行中轮次时停止心跳。
+//
+// 心跳协程退出前会再确认一次，避免和重新开始的轮次抢同一行占用。
+func (m *Manager) stopLeaseKeeperIfIdle(sessionID string) {
+	if m.sessionInUse(sessionID) {
+		return
+	}
+	m.mu.Lock()
+	stop, exists := m.leaseKeepers[sessionID]
+	delete(m.leaseKeepers, sessionID)
+	m.mu.Unlock()
+	if exists {
+		close(stop)
+	}
+}
+
+// sessionInUse 报告本进程是否仍需持有该会话：正在展示或有轮次在跑。
+func (m *Manager) sessionInUse(sessionID string) bool {
+	m.mu.RLock()
+	held := m.holds[sessionID] > 0
+	handles := make([]*TurnHandle, 0, len(m.turnHandles))
+	for _, handle := range m.turnHandles {
+		if handle.info.SessionID == sessionID {
+			handles = append(handles, handle)
+		}
+	}
+	m.mu.RUnlock()
+	if held {
+		return true
+	}
+	// 句柄状态在 Runtime 锁之外读取，避免和入队回调形成反向加锁。
+	for _, handle := range handles {
+		if !isTerminalTurnStatus(handle.Status()) {
+			return true
+		}
+	}
+	return false
 }
 
 // acquireSessionLease 在启动轮次前取得会话占用。
@@ -83,7 +193,10 @@ func (m *Manager) keepSessionLease(
 	for {
 		select {
 		case <-done:
-			m.releaseSessionLease(sessionID, owner)
+			// 会话可能已经被重新开始的轮次或新的持有抢先占用，收尾前再确认。
+			if !m.sessionInUse(sessionID) {
+				m.releaseSessionLease(sessionID, owner)
+			}
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(

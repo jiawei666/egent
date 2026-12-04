@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -710,5 +711,142 @@ func TestDirectoryInputUsesSpecialStyle(t *testing.T) {
 	lines = current.composerContentLines(60)
 	if len(lines) > 0 && strings.Contains(ansi.Strip(lines[0]), textSwitcherDirectoryLabel) {
 		t.Fatalf("composer lines = %#v, want label removed", lines)
+	}
+}
+
+// runBatch 执行 Batch 命令并应用其中的消息，返回更新后的模型。
+func runBatch(t *testing.T, current *model, command tea.Cmd) *model {
+	t.Helper()
+	if command == nil {
+		return current
+	}
+	message := command()
+	batch, ok := message.(tea.BatchMsg)
+	if !ok {
+		updated, _ := current.Update(message)
+		return updated.(*model)
+	}
+	for _, item := range batch {
+		if item == nil {
+			continue
+		}
+		updated, _ := current.Update(item())
+		current = updated.(*model)
+	}
+	return current
+}
+
+// TestSwitcherHoldsAndReleasesSessions 验证切换会话时持有新的、释放旧的。
+func TestSwitcherHoldsAndReleasesSessions(t *testing.T) {
+	manager := runtime.NewManager()
+	// 先关掉订阅，让切换后的事件等待立即结束，测试里才能同步执行批次。
+	subscription, err := manager.SubscribeSession(context.Background(), "session-a")
+	if err != nil {
+		t.Fatalf("SubscribeSession() error = %v", err)
+	}
+	subscription.Close()
+
+	client := &slashTestClient{manager: manager, occupancy: runtime.SessionOccupancy{}}
+	current := testModel(t)
+	current.client = client
+	current.sessionID = "session-old"
+	t.Cleanup(current.close)
+
+	updated, command := current.Update(sessionResumedMessage{
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{ID: "session-a", Title: "A"},
+		},
+		subscription: subscription,
+		entry:        runtime.SessionEntry{Session: domain.Session{ID: "session-a"}},
+		target:       resumeFromSwitcher,
+	})
+	current = updated.(*model)
+	current = runBatch(t, current, command)
+
+	if len(client.heldSessions) != 1 || client.heldSessions[0] != "session-a" {
+		t.Fatalf("held = %#v, want session-a", client.heldSessions)
+	}
+	if len(client.releasedSessions) != 1 || client.releasedSessions[0] != "session-old" {
+		t.Fatalf("released = %#v, want session-old", client.releasedSessions)
+	}
+}
+
+// TestHoldFailureLocksComposer 验证持有的会话被别的进程占着时立刻锁输入框。
+func TestHoldFailureLocksComposer(t *testing.T) {
+	client := &slashTestClient{occupancy: runtime.SessionOccupancy{Held: true, PID: 77}}
+	current := testModel(t)
+	current.client = client
+	current.sessionID = "session-busy"
+
+	command := current.handleSessionHold(sessionHoldMessage{
+		sessionID: "session-busy",
+		hold:      true,
+		err:       apperrors.ErrRuntimeSessionOccupied,
+	})
+	if command == nil {
+		t.Fatal("占用冲突时应触发一次占用检查")
+	}
+	message, ok := command().(occupancyLoadedMessage)
+	if !ok {
+		t.Fatalf("command message = %T, want occupancyLoadedMessage", command())
+	}
+	updated, _ := current.Update(message)
+	current = updated.(*model)
+	if !current.inputLocked() || current.occupancy.PID != 77 {
+		t.Fatalf("occupancy = %#v, want locked by pid 77", current.occupancy)
+	}
+}
+
+// TestOccupancyReleaseReacquiresHold 验证占用释放后 Ctrl+R 会重新取得持有。
+func TestOccupancyReleaseReacquiresHold(t *testing.T) {
+	client := &slashTestClient{}
+	current := testModel(t)
+	current.client = client
+	current.sessionID = "session-free"
+
+	command := current.handleOccupancyLoaded(occupancyLoadedMessage{})
+	if command == nil {
+		t.Fatal("占用已释放时应尝试重新持有")
+	}
+	message, ok := command().(sessionHoldMessage)
+	if !ok || !message.hold || message.sessionID != "session-free" {
+		t.Fatalf("command message = %#v, want hold request", message)
+	}
+}
+
+// TestSwitcherGroupsSameDirectoryOnce 验证同一目录只出现一个分组标题。
+//
+// 会话按更新时间倒序，同一目录可能被别的目录隔开；分组要按目录归并，
+// 而不是只合并相邻项。
+func TestSwitcherGroupsSameDirectoryOnce(t *testing.T) {
+	current := testModel(t)
+	current.workingDirectory = "/work/alpha"
+	current.switcherOpen = true
+	current.switcherEntries = []runtime.SessionEntry{
+		{Session: domain.Session{ID: "a", Title: "A", WorkingDir: "/work/alpha"}},
+		{Session: domain.Session{ID: "b", Title: "B", WorkingDir: "/work/beta"}},
+		{Session: domain.Session{ID: "c", Title: "C", WorkingDir: "/work/alpha"}},
+	}
+
+	rows := current.switcherLayoutRows()
+	headers := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.header != "" {
+			headers = append(headers, row.header)
+		}
+	}
+	if len(headers) != 2 || headers[0] != "/work/alpha" || headers[1] != "/work/beta" {
+		t.Fatalf("headers = %#v, want alpha once then beta", headers)
+	}
+
+	// 同组会话按原顺序排在标题后面。
+	menu := ansi.Strip(current.switcherView(current.width))
+	alphaAt := strings.Index(menu, "/work/alpha")
+	betaAt := strings.Index(menu, "/work/beta")
+	if alphaAt < 0 || betaAt < 0 || strings.Count(menu, "/work/alpha") != 1 {
+		t.Fatalf("switcher = %q, want a single alpha group", menu)
+	}
+	if !strings.Contains(menu, "A") || !strings.Contains(menu, "C") {
+		t.Fatalf("switcher = %q, want both alpha sessions listed", menu)
 	}
 }

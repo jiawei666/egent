@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 	"github.com/jiawei666/egent/runtime"
 )
 
@@ -567,20 +569,30 @@ func (m *model) switcherRowsView(prefix string, width int) []string {
 }
 
 // switcherLayoutRows 把会话列表展开成带目录标题的渲染行。
+//
+// 会话按更新时间倒序，同一目录的会话可能被别的目录隔开，因此先按目录归组
+// 再展开：每个目录只出现一个标题，组的顺序取该目录最近一次出现的位置。
 func (m *model) switcherLayoutRows() []switcherRow {
-	rows := make([]switcherRow, 0, len(m.switcherEntries)+4)
-	currentDirectory := ""
-	currentProject := strings.TrimSpace(m.workingDirectory)
+	order := make([]string, 0, 4)
+	groups := make(map[string][]int, 4)
 	for index, entry := range m.switcherEntries {
 		directory := strings.TrimSpace(entry.Session.WorkingDir)
-		if index == 0 || directory != currentDirectory {
-			currentDirectory = directory
-			rows = append(rows, switcherRow{
-				header:  switcherDirectoryLabel(directory),
-				current: directory != "" && directory == currentProject,
-			})
+		if _, exists := groups[directory]; !exists {
+			order = append(order, directory)
 		}
-		rows = append(rows, switcherRow{index: index})
+		groups[directory] = append(groups[directory], index)
+	}
+
+	rows := make([]switcherRow, 0, len(m.switcherEntries)+len(order))
+	currentProject := strings.TrimSpace(m.workingDirectory)
+	for _, directory := range order {
+		rows = append(rows, switcherRow{
+			header:  switcherDirectoryLabel(directory),
+			current: directory != "" && directory == currentProject,
+		})
+		for _, index := range groups[directory] {
+			rows = append(rows, switcherRow{index: index})
+		}
 	}
 	return rows
 }
@@ -678,6 +690,63 @@ func switcherDirectoryLabel(directory string) string {
 	return directory
 }
 
+// holdSessionCommand 异步取得会话持有。
+func (m *model) holdSessionCommand(sessionID string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil || sessionID == "" {
+			return sessionHoldMessage{sessionID: sessionID, hold: true}
+		}
+		return sessionHoldMessage{
+			sessionID: sessionID,
+			hold:      true,
+			err:       client.HoldSession(ctx, sessionID),
+		}
+	}
+}
+
+// releaseSessionCommand 异步释放会话持有。
+func (m *model) releaseSessionCommand(sessionID string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil || sessionID == "" {
+			return sessionHoldMessage{sessionID: sessionID}
+		}
+		return sessionHoldMessage{
+			sessionID: sessionID,
+			err:       client.ReleaseSession(ctx, sessionID),
+		}
+	}
+}
+
+// handleSessionHold 处理取得持有的结果：被别的进程占着时立刻锁住输入框。
+func (m *model) handleSessionHold(message sessionHoldMessage) tea.Cmd {
+	if !message.hold {
+		if message.err != nil {
+			slog.Warn(
+				"tui release session hold failed",
+				"session_id", message.sessionID,
+				"error", message.err,
+			)
+		}
+		return nil
+	}
+	if message.err == nil {
+		return nil
+	}
+	if errors.Is(message.err, apperrors.ErrRuntimeSessionOccupied) {
+		return m.loadOccupancyCommand()
+	}
+	slog.Warn(
+		"tui hold session failed",
+		"session_id", message.sessionID,
+		"error", message.err,
+	)
+	return nil
+}
+
 // inputLocked 报告输入框是否因为会话被其他进程占用而封住。
 func (m *model) inputLocked() bool {
 	return m.occupancy.Held
@@ -700,15 +769,20 @@ func (m *model) loadOccupancyCommand() tea.Cmd {
 // handleOccupancyLoaded 应用一次按需的占用检查结果。
 //
 // 占用状态只在打开会话时读取、以及用户主动请求时刷新，不做后台轮询；
-// 对面释放后按一次 Enter 就能恢复输入。
-func (m *model) handleOccupancyLoaded(message occupancyLoadedMessage) {
+// 对面释放后按一次 Ctrl+R 就能恢复输入并重新取得持有。
+func (m *model) handleOccupancyLoaded(message occupancyLoadedMessage) tea.Cmd {
 	if message.err != nil {
 		slog.Warn(
 			"tui session occupancy check failed",
 			"session_id", m.sessionID,
 			"error", message.err,
 		)
-		return
+		return nil
 	}
 	m.occupancy = message.occupancy
+	if message.occupancy.Held {
+		return nil
+	}
+	// 占用已经释放，顺手把这个会话的持有拿回来。
+	return m.holdSessionCommand(m.sessionID)
 }

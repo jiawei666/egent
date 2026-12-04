@@ -236,3 +236,102 @@ func TestStartTurnRejectsSecondTurnInSameProcess(t *testing.T) {
 		t.Fatalf("StartTurn(third) error = %v", err)
 	}
 }
+
+// TestHoldSessionBlocksOtherProcess 验证"打开会话"也算占用。
+//
+// 展示中的会话由本进程长期持有，另一个进程打开时应当看到占用，轮次结束后
+// 也不能把占用放掉。
+func TestHoldSessionBlocksOtherProcess(t *testing.T) {
+	db := openRuntimePersistenceDB(t)
+	location := time.UTC
+	sessions := repository.NewSessionStore(db, location)
+	leases := repository.NewSessionLeaseStore(db, location)
+	model := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "done",
+	}
+	viewer := newLeaseTestManager(t, sessions, leases, model)
+	if _, err := viewer.CreateSession(context.Background(), CreateSessionRequest{
+		ID:        "session-held",
+		AgentType: domain.AgentTypeMain,
+	}); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if err := viewer.HoldSession(context.Background(), "session-held"); err != nil {
+		t.Fatalf("HoldSession() error = %v", err)
+	}
+
+	other := newLeaseTestManager(t, sessions, leases, fakeLLM{})
+	snapshot, err := other.LoadSession(context.Background(), "session-held")
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	if !snapshot.Occupancy.Held || snapshot.Occupancy.PID == 0 {
+		t.Fatalf("occupancy = %#v, want held by the viewer", snapshot.Occupancy)
+	}
+	if _, err := other.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "session-held",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("hello")},
+		},
+	}); !errors.Is(err, apperrors.ErrRuntimeSessionOccupied) {
+		t.Fatalf("StartTurn(other) error = %v, want ErrRuntimeSessionOccupied", err)
+	}
+	if err := other.HoldSession(context.Background(), "session-held"); !errors.Is(
+		err,
+		apperrors.ErrRuntimeSessionOccupied,
+	) {
+		t.Fatalf("HoldSession(other) error = %v, want ErrRuntimeSessionOccupied", err)
+	}
+
+	// 持有者自己跑一轮不会顶掉占用：轮次结束后仍然算被占。
+	handle, err := viewer.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "session-held",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("own turn")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(viewer) error = %v", err)
+	}
+	select {
+	case <-model.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("viewer model did not start")
+	}
+	close(model.release)
+	if _, err := handle.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+	if occupancy, err := other.SessionOccupancy(
+		context.Background(),
+		"session-held",
+	); err != nil {
+		t.Fatalf("SessionOccupancy() error = %v", err)
+	} else if !occupancy.Held {
+		t.Fatalf("occupancy = %#v, want the hold to outlive the turn", occupancy)
+	}
+
+	// 切走（释放持有）之后其他进程才能接管。
+	if err := viewer.ReleaseSession(context.Background(), "session-held"); err != nil {
+		t.Fatalf("ReleaseSession() error = %v", err)
+	}
+	waitForLeaseRelease(t, leases, "session-held")
+	if occupancy, err := other.SessionOccupancy(
+		context.Background(),
+		"session-held",
+	); err != nil {
+		t.Fatalf("SessionOccupancy() error = %v", err)
+	} else if occupancy.Held {
+		t.Fatalf("occupancy = %#v, want released", occupancy)
+	}
+	if _, err := other.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "session-held",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("now mine")},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn(other) error = %v", err)
+	}
+}

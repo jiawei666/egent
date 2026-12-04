@@ -130,6 +130,16 @@ type switcherLoadedMessage struct {
 // switcherRefreshMessage 触发切换器重新读取会话状态。
 type switcherRefreshMessage struct{}
 
+// sessionHoldMessage 是取得或释放会话持有的异步结果。
+type sessionHoldMessage struct {
+	// sessionID 是目标会话标识。
+	sessionID string
+	// hold 为 true 表示这是取得持有的结果，false 表示释放。
+	hold bool
+	// err 是操作失败原因。
+	err error
+}
+
 // switcherClosedMessage 是切换器关闭一个会话的结果。
 type switcherClosedMessage struct {
 	// sessionID 是被关闭的会话标识。

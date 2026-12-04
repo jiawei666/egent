@@ -30,6 +30,10 @@ type Client interface {
 	) ([]runtime.SessionEntry, error)
 	// CloseSession 关闭一个会话，关闭后它不再出现在会话列表里。
 	CloseSession(ctx context.Context, sessionID string) error
+	// HoldSession 让本进程持有会话占用，表示正在展示这个会话。
+	HoldSession(ctx context.Context, sessionID string) error
+	// ReleaseSession 释放本进程对会话的长期持有。
+	ReleaseSession(ctx context.Context, sessionID string) error
 	// SessionOccupancy 返回会话是否正被另一个进程的轮次占用。
 	SessionOccupancy(
 		ctx context.Context,

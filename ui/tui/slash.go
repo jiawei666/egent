@@ -312,7 +312,7 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 		}
 		switch command.name {
 		case "clear":
-			m.startNewSession()
+			return m.startNewSession()
 		case "compact":
 			m.closeSlashMenu(true)
 			m.scrollTranscriptToBottom()
@@ -355,7 +355,8 @@ func (m *model) insertSkillCommand(name string) {
 //
 // 新会话不在此时调用 Runtime，仍在下次提交时创建；关闭旧订阅并递增
 // 订阅代次，让切换前排队的旧事件被丢弃。
-func (m *model) startNewSession() {
+func (m *model) startNewSession() tea.Cmd {
+	previousSessionID := m.sessionID
 	if m.subscription != nil {
 		m.subscription.Close()
 	}
@@ -388,6 +389,10 @@ func (m *model) startNewSession() {
 	m.restoreHistory(nil)
 	m.closeSlashMenu(true)
 	m.scrollTranscriptToBottom()
+	if previousSessionID == "" {
+		return nil
+	}
+	return m.releaseSessionCommand(previousSessionID)
 }
 
 // compactCommand 异步压缩当前会话的上下文。
@@ -560,6 +565,7 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 		return nil
 	}
 
+	previousSessionID := m.sessionID
 	oldSubscription := m.subscription
 	m.subscription = message.subscription
 	m.events = message.subscription.Events()
@@ -602,13 +608,18 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.restoreHistory(message.snapshot.Messages)
 	m.scrollTranscriptToBottom()
 
-	commands := make([]tea.Cmd, 0, 2)
+	commands := make([]tea.Cmd, 0, 4)
 	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
 		commands = append(commands, wait)
 	}
 	if m.running {
 		commands = append(commands, m.spinner.Tick)
 	}
+	if previousSessionID != "" && previousSessionID != m.sessionID {
+		commands = append(commands, m.releaseSessionCommand(previousSessionID))
+	}
+	// 切过去就持有这个会话：其他进程此时打开会看到占用提示。
+	commands = append(commands, m.holdSessionCommand(m.sessionID))
 	return tea.Batch(commands...)
 }
 

@@ -46,6 +46,10 @@ type Manager struct {
 	// sessionStarts 记录正在启动、尚未登记轮次句柄的会话，用于在本进程内
 	// 串行化同一会话的轮次。
 	sessionStarts map[string]struct{}
+	// holds 记录本进程正在展示、需要长期持有占用的会话及其订阅计数。
+	holds map[string]int
+	// leaseKeepers 保存每个会话心跳协程的停止信号。
+	leaseKeepers map[string]chan struct{}
 	// sessionRepo 是会话事实的持久化仓储。
 	sessionRepo domain.SessionRepository
 	// messageRepo 是原始消息的持久化仓储。
@@ -83,6 +87,8 @@ func NewManagerWithRepositories(
 		children:       make(map[string]map[string]struct{}),
 		eventHubs:      make(map[string]*sessionEventHub),
 		sessionStarts:  make(map[string]struct{}),
+		holds:          make(map[string]int),
+		leaseKeepers:   make(map[string]chan struct{}),
 		sessionRepo:    sessions,
 		messageRepo:    messages,
 		compactionRepo: compactions,
@@ -195,11 +201,11 @@ func (m *Manager) startTurn(
 		)
 		return nil, err
 	}
-	// 取得占用后的任何失败都要立即归还；成功时交给心跳协程释放。
+	// 占用由心跳协程维护：失败路径在会话空闲时停止它，由它负责释放。
 	leaseOwned := true
 	defer func() {
 		if leaseOwned {
-			m.releaseSessionLease(request.SessionID, m.ownerID)
+			m.stopLeaseKeeperIfIdle(request.SessionID)
 		}
 	}()
 
@@ -297,12 +303,16 @@ func (m *Manager) startTurn(
 		m.children[request.ParentTurnID][turnID] = struct{}{}
 	}
 	m.mu.Unlock()
-	// 句柄已经登记，运行状态改由 turnHandles 反映；占用跟随轮次句柄，
-	// 轮次结算后自动释放，崩溃时依靠心跳过期。
+	// 句柄已经登记，运行状态改由 turnHandles 反映；占用跟随心跳协程，
+	// 轮次结算后如果没有其他持有者就自动释放，崩溃时依靠心跳过期。
 	leaseOwned = false
+	m.startLeaseKeeper(request.SessionID)
+	go func() {
+		<-handle.done
+		m.stopLeaseKeeperIfIdle(request.SessionID)
+	}()
 	m.releaseSessionTurnReservation(request.SessionID)
 	reserved = false
-	go m.keepSessionLease(request.SessionID, m.ownerID, handle.done)
 	slog.Info(
 		"turn started",
 		"session_id", request.SessionID,

@@ -376,9 +376,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.loadSwitcherCommand(), switcherRefreshTick())
 
 	case occupancyLoadedMessage:
-		m.handleOccupancyLoaded(message)
+		command := m.handleOccupancyLoaded(message)
 		m.relayout()
-		return m, nil
+		return m, command
+
+	case sessionHoldMessage:
+		command := m.handleSessionHold(message)
+		return m, command
 
 	case subagentRefreshMessage:
 		if !m.subagentMenuVisible() {
@@ -1186,10 +1190,14 @@ func (m *model) handleSessionReady(message sessionReadyMessage) tea.Cmd {
 		m.lastTurnID = message.handle.Info().TurnID
 	}
 	m.scrollTranscriptToBottom()
-	if wait == nil {
-		return m.spinner.Tick
+	commands := make([]tea.Cmd, 0, 3)
+	if wait != nil {
+		commands = append(commands, wait)
 	}
-	return tea.Batch(wait, m.spinner.Tick)
+	commands = append(commands, m.spinner.Tick)
+	// 懒创建的会话从第一条消息开始就算"正在展示"，同样要持有。
+	commands = append(commands, m.holdSessionCommand(m.sessionID))
+	return tea.Batch(commands...)
 }
 
 // handleSessionClosed 记录订阅关闭原因。
@@ -1221,10 +1229,22 @@ func (m *model) handleSessionClosed() {
 	m.abandonQueuedBlocks("not sent")
 }
 
-// close 结束当前会话订阅，供 Bubble Tea 程序退出时释放资源。
+// close 结束当前会话订阅并释放会话持有，供程序退出时清理资源。
 func (m *model) close() {
 	if m.subscription != nil {
 		m.subscription.Close()
+	}
+	if m.client != nil && m.sessionID != "" {
+		// 退出路径上不再有命令队列，直接用短超时同步释放一次。
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if err := m.client.ReleaseSession(ctx, m.sessionID); err != nil {
+			slog.Warn(
+				"tui release session hold failed",
+				"session_id", m.sessionID,
+				"error", err,
+			)
+		}
+		cancel()
 	}
 	m.subscription = nil
 	m.events = nil

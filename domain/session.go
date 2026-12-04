@@ -39,10 +39,11 @@ type Session struct {
 	UpdatedAt time.Time
 }
 
-// SessionLease 记录某个进程对会话轮次的占用。
+// SessionLease 记录某个进程对会话的占用。
 //
-// 占用只覆盖正在执行的轮次，不限制其他进程读取会话历史；心跳过期后
-// 视为持有者已经退出，可以被其他进程接管。
+// 占用有两个来源：轮次正在执行，或进程正在展示该会话（TUI 选中）。占用不
+// 限制其他进程读取会话历史；心跳过期后视为持有者已经退出，可以被其他进程
+// 接管。
 type SessionLease struct {
 	// SessionID 是被占用的会话标识。
 	SessionID string
