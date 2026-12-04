@@ -542,7 +542,7 @@ func TestSubmitScrollsTranscriptToBottom(t *testing.T) {
 }
 
 // TestStatusGroupHasGapAboveTranscript 验证运行状态位于输入框上方，
-// 整组与上方对话之间保留一行间隔。
+// 整组与上方对话之间保留两行间隔。
 func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	current := testModel(t)
 	current.addBlock(&block{
@@ -571,13 +571,19 @@ func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 			lines[statusIndex],
 		)
 	}
-	if strings.TrimSpace(lines[statusIndex-1]) != "" {
-		t.Fatalf("status group has no blank gap above it: %q", lines[statusIndex-1])
+	for offset := 1; offset <= 2; offset++ {
+		if strings.TrimSpace(lines[statusIndex-offset]) != "" {
+			t.Fatalf(
+				"status group gap line %d = %q, want blank",
+				offset,
+				lines[statusIndex-offset],
+			)
+		}
 	}
-	if !strings.Contains(lines[statusIndex-2], "short layout line") {
+	if !strings.Contains(lines[statusIndex-3], "short layout line") {
 		t.Fatalf(
 			"last transcript line before status group = %q, want short content",
-			lines[statusIndex-2],
+			lines[statusIndex-3],
 		)
 	}
 	indent, _, _ := composerLayout(current.width)

@@ -13,6 +13,8 @@ var (
 	ErrRuntimeTurnNotRunning = errors.New("runtime: turn is not running")
 	// ErrRuntimeSessionBusy 表示会话仍有运行中的轮次，不能执行会话级操作。
 	ErrRuntimeSessionBusy = errors.New("runtime: session is busy")
+	// ErrRuntimeSessionOccupied 表示会话正被其他进程的轮次占用，不能在此启动轮次。
+	ErrRuntimeSessionOccupied = errors.New("runtime: session is occupied by another process")
 	// ErrRuntimeSubagentUnauthorized 表示调用方无权操作指定子 Agent。
 	ErrRuntimeSubagentUnauthorized = errors.New("runtime: subagent is not owned by the caller")
 	// ErrRuntimeSubagentClosed 表示子 Agent 会话已经关闭，不能再收发消息。

@@ -38,3 +38,20 @@ type Session struct {
 	// UpdatedAt 是会话最后更新时间。
 	UpdatedAt time.Time
 }
+
+// SessionLease 记录某个进程对会话轮次的占用。
+//
+// 占用只覆盖正在执行的轮次，不限制其他进程读取会话历史；心跳过期后
+// 视为持有者已经退出，可以被其他进程接管。
+type SessionLease struct {
+	// SessionID 是被占用的会话标识。
+	SessionID string
+	// Owner 是占用者的实例标识，进程重启后重新生成。
+	Owner string
+	// PID 是占用者的操作系统进程号，仅用于界面提示。
+	PID int
+	// AcquiredAt 是取得占用的时间。
+	AcquiredAt time.Time
+	// HeartbeatAt 是最近一次心跳时间。
+	HeartbeatAt time.Time
+}

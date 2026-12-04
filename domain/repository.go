@@ -41,3 +41,23 @@ type CompactionRepository interface {
 	// List 按创建顺序返回指定会话的压缩检查点。
 	List(ctx context.Context, sessionID string) ([]ContextCompaction, error)
 }
+
+// SessionLeaseRepository 持久化跨进程的会话轮次占用。
+//
+// 占用以会话为单位（一个会话最多一行），只允许一个进程持有；心跳停止超过
+// 阈值后视为过期，其他进程可以接管，避免进程崩溃后会话永久不可用。
+// 同一进程内的并发轮次由 Runtime 内存保证串行，因此这里只按会话和持有者
+// 记账，不需要轮次级的栅栏标记。
+type SessionLeaseRepository interface {
+	// Acquire 取得会话占用；空闲、已过期或已由同一 owner 持有时成功，
+	// 仍被其他 owner 持有时返回可识别的占用冲突错误。
+	Acquire(ctx context.Context, lease SessionLease, staleBefore time.Time) error
+	// Heartbeat 刷新占用心跳；占用已被其他进程接管时返回未找到错误，
+	// 调用方不需要再重试。
+	Heartbeat(ctx context.Context, sessionID string, owner string, at time.Time) error
+	// Release 释放该持有者的占用；占用不存在或已易主时保持原状，
+	// 避免迟到的释放拆掉别人的锁。
+	Release(ctx context.Context, sessionID string, owner string) error
+	// Get 读取会话占用；没有记录时返回可识别的未找到错误。
+	Get(ctx context.Context, sessionID string) (*SessionLease, error)
+}

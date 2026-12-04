@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ type SessionSnapshot struct {
 	Session domain.Session
 	// Messages 是按持久化序号排列的原始消息，不应用压缩后的可见范围。
 	Messages []domain.Message
+	// Occupancy 表示会话是否正被其他进程的轮次占用。
+	Occupancy SessionOccupancy
 }
 
 // loadSession 优先返回内存缓存，未命中时从仓储加载可见消息。
@@ -313,11 +316,14 @@ func (m *Manager) CreateSession(
 	return session, nil
 }
 
-// ListSessions 按最近更新时间倒序返回可恢复的持久化会话。
-func (m *Manager) ListSessions(
+// ListSessionEntries 按最近更新时间倒序返回可切换的持久化会话及其轮次状态。
+//
+// 状态来自本进程内存中的轮次句柄：其他进程正在运行的会话在这份列表里
+// 显示为空闲，跨进程占用在打开会话时单独检查。
+func (m *Manager) ListSessionEntries(
 	ctx context.Context,
 	limit int,
-) ([]domain.Session, error) {
+) ([]SessionEntry, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -331,7 +337,43 @@ func (m *Manager) ListSessions(
 	if err != nil {
 		return nil, fmt.Errorf("runtime: list sessions: %w", err)
 	}
-	return sessions, nil
+	entries := make([]SessionEntry, 0, len(sessions))
+	for _, session := range sessions {
+		// 已关闭的会话只保留历史，不再出现在可切换列表里。
+		if !session.ClosedAt.IsZero() {
+			continue
+		}
+		entries = append(entries, m.sessionEntry(session))
+	}
+	return entries, nil
+}
+
+// CloseSession 关闭一个会话：取消本进程内在跑的轮次，并写入关闭时间。
+//
+// 关闭只标记 closed_at，不删除只追加的消息历史；关闭后会话不再出现在
+// 会话列表里。
+func (m *Manager) CloseSession(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("runtime: session id is required")
+	}
+	if m.sessionRepo == nil {
+		return fmt.Errorf("runtime: session repository is not configured")
+	}
+	if _, err := m.sessionRepo.Get(ctx, sessionID); err != nil {
+		return fmt.Errorf("runtime: load session %s: %w", sessionID, err)
+	}
+	m.cancelSessionTurns(sessionID)
+	if err := m.sessionRepo.Close(ctx, sessionID, time.Now()); err != nil {
+		return fmt.Errorf("runtime: close session: %w", err)
+	}
+	return nil
 }
 
 // LoadSession 返回持久化会话及其全部原始消息，用于重绘历史界面。
@@ -375,9 +417,27 @@ func (m *Manager) LoadSession(
 		}
 	}
 	return SessionSnapshot{
-		Session:  *session,
-		Messages: cloneRuntimeMessages(messages),
+		Session:   *session,
+		Messages:  cloneRuntimeMessages(messages),
+		Occupancy: m.sessionOccupancy(ctx, sessionID),
 	}, nil
+}
+
+// sessionOccupancy 读取会话占用；读取失败只记录告警，不影响历史加载。
+func (m *Manager) sessionOccupancy(
+	ctx context.Context,
+	sessionID string,
+) SessionOccupancy {
+	occupancy, err := m.SessionOccupancy(ctx, sessionID)
+	if err != nil {
+		slog.Warn(
+			"session occupancy unavailable",
+			"session_id", sessionID,
+			"error", err,
+		)
+		return SessionOccupancy{}
+	}
+	return occupancy
 }
 
 // requireSession 确认会话存在，并同步持久化仓储中的轮次计数。

@@ -667,7 +667,7 @@ func TestSessionTreeIncludesMainAndChild(t *testing.T) {
 			CreatedAt: now,
 		},
 	}}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 
 	entries, err := manager.SessionTree(context.Background(), "child-a")
 	if err != nil {
@@ -688,7 +688,7 @@ func TestSessionTreeReportsRunningChild(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeSessionRepository{}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 	model := &blockingLLM{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
@@ -753,7 +753,7 @@ func TestSendMessageAllowsLaterParentTurn(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeSessionRepository{}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
 		Agent: newRuntimeTestAgent(t, fakeLLM{}),
@@ -920,7 +920,7 @@ func TestCloseSubagentCancelsChildAndHidesFromTree(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeSessionRepository{}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 	parentModel := &blockingLLM{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
@@ -1224,7 +1224,7 @@ func newRegisteredSubagentManager(
 	messages domain.MessageRepository,
 ) *Manager {
 	t.Helper()
-	manager := NewManagerWithRepositories(sessions, messages, nil)
+	manager := NewManagerWithRepositories(sessions, messages, nil, nil)
 	model := &countingLLM{}
 	for _, agentType := range []domain.AgentType{
 		domain.AgentTypeMain,

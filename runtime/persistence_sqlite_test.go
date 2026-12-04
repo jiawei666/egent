@@ -24,7 +24,7 @@ func TestRuntimePersistsCompactionAndRawMessages(t *testing.T) {
 	messages := repository.NewMessageStore(db, location)
 	compactions := repository.NewCompactionStore(db, location)
 
-	manager := NewManagerWithRepositories(sessions, messages, compactions)
+	manager := NewManagerWithRepositories(sessions, messages, compactions, nil)
 	model := &compactionRuntimeModel{}
 	contextManager, err := contextmgr.NewManager(contextmgr.Config{
 		Model: domain.ModelLimits{
@@ -127,7 +127,7 @@ func TestRuntimePersistsCompactionAndRawMessages(t *testing.T) {
 		)
 	}
 
-	restarted := NewManagerWithRepositories(sessions, messages, compactions)
+	restarted := NewManagerWithRepositories(sessions, messages, compactions, nil)
 	if err := restarted.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
 		Agent: worker,

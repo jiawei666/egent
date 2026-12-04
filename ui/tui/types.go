@@ -111,15 +111,46 @@ type sessionClosedMessage struct {
 	generation uint64
 }
 
-// sessionsLoadedMessage 是历史会话列表的异步加载结果。
-type sessionsLoadedMessage struct {
-	// sessions 是最近更新的历史会话。
-	sessions []domain.Session
-	// entries 是子代理树加载结果，tree 为 true 时使用。
+// subagentsLoadedMessage 是子代理会话树的异步加载结果。
+type subagentsLoadedMessage struct {
+	// entries 是主会话和全部未关闭子会话及其轮次状态。
 	entries []runtime.SessionEntry
-	// tree 表示本次加载的是子代理树而不是普通历史会话。
-	tree bool
 	// err 是加载失败原因。
+	err error
+}
+
+// switcherLoadedMessage 是会话切换器的异步加载结果。
+type switcherLoadedMessage struct {
+	// entries 是本进程视角的会话列表，按最近更新时间倒序。
+	entries []runtime.SessionEntry
+	// err 是加载失败原因。
+	err error
+}
+
+// switcherRefreshMessage 触发切换器重新读取会话状态。
+type switcherRefreshMessage struct{}
+
+// switcherClosedMessage 是切换器关闭一个会话的结果。
+type switcherClosedMessage struct {
+	// sessionID 是被关闭的会话标识。
+	sessionID string
+	// title 是被关闭会话的标题，用于提示文案。
+	title string
+	// err 是关闭失败原因。
+	err error
+}
+
+// switcherNoticeExpiredMessage 表示切换器的临时提示已经到展示时间。
+type switcherNoticeExpiredMessage struct {
+	// seq 是提示的序号，用于丢弃被新提示取代的到期消息。
+	seq int
+}
+
+// occupancyLoadedMessage 是当前会话占用状态的检查结果。
+type occupancyLoadedMessage struct {
+	// occupancy 是其他进程的占用情况。
+	occupancy runtime.SessionOccupancy
+	// err 是检查失败原因。
 	err error
 }
 
@@ -148,13 +179,27 @@ type sessionReadyMessage struct {
 	err error
 }
 
-// sessionResumedMessage 是历史会话恢复结果。
+// resumeTarget 标识发起会话切换的界面入口，用于失败时回到原处。
+type resumeTarget int
+
+const (
+	// resumeFromSwitcher 表示从会话切换器切换会话。
+	resumeFromSwitcher resumeTarget = iota
+	// resumeFromSubagent 表示从子代理会话列表切换会话。
+	resumeFromSubagent
+)
+
+// sessionResumedMessage 是会话切换结果。
 type sessionResumedMessage struct {
 	// snapshot 是会话元数据和用于重绘的原始消息。
 	snapshot runtime.SessionSnapshot
-	// subscription 是恢复后的会话事件订阅。
+	// subscription 是切换后的会话事件订阅。
 	subscription *runtime.SessionSubscription
-	// err 是恢复失败原因。
+	// entry 是被切换会话在列表中的轮次状态。
+	entry runtime.SessionEntry
+	// target 是发起切换的界面入口。
+	target resumeTarget
+	// err 是切换失败原因。
 	err error
 }
 

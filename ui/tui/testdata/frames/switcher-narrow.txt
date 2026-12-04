@@ -1,0 +1,23 @@
+  • Context compacted
+
+
+  Show the diff for the retry path.
+
+
+
+   [steer] Run the retry tests again onc…
+
+   Worked for 5s • 23:31
+   切换会话 · 2 个项目
+      + 新建会话
+   /tmp/egent-test
+      接入会话切换器         当前 · 03-14
+   ›  修复 SQLITE_BUSY 重试         03-13
+   /tmp/notes
+    · 整理周报与结论                03-12
+   ↑↓ 选择 · Enter 切换 · Delete 关闭 · …
+ ╭────────────────────────────────────────╮
+ │ Ask egent to do something…             │
+ ╰────────────────────────────────────────╯
+   deepseek-v4.1-flash    /tmp/egent-test
+   CTX ███░░░░░░░ 31%                main

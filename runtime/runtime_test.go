@@ -145,6 +145,8 @@ func TestManagerWaitsAndTracksChildTurns(t *testing.T) {
 		t.Fatalf("RegisterAgent() error = %v", err)
 	}
 	createRuntimeTestSession(t, manager, "session-1", domain.AgentTypeMain)
+	// 子轮次跑在自己的会话里：同一会话在进程内只允许一个轮次。
+	createRuntimeTestSession(t, manager, "session-2", domain.AgentTypeMain)
 
 	parent, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
@@ -158,7 +160,7 @@ func TestManagerWaitsAndTracksChildTurns(t *testing.T) {
 	parentInfo := parent.Info()
 
 	child, err := manager.StartTurn(context.Background(), StartTurnRequest{
-		SessionID:    "session-1",
+		SessionID:    "session-2",
 		ParentTurnID: parentInfo.TurnID,
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("child")},
@@ -175,8 +177,8 @@ func TestManagerWaitsAndTracksChildTurns(t *testing.T) {
 			parentInfo.TurnID,
 		)
 	}
-	if childInfo.TurnSequence != 2 {
-		t.Fatalf("child TurnSequence = %d, want 2", childInfo.TurnSequence)
+	if childInfo.TurnSequence != 1 {
+		t.Fatalf("child TurnSequence = %d, want 1 in its own session", childInfo.TurnSequence)
 	}
 
 	if err := manager.WaitChildren(context.Background(), parentInfo.TurnID); err != nil {
@@ -210,7 +212,9 @@ func TestManagerRejectsUnknownAgent(t *testing.T) {
 				AgentType: "missing",
 			},
 		},
-	}, nil, nil)
+	}, nil, nil,
+		nil,
+	)
 	_, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
 		Input: domain.TurnInput{
@@ -342,7 +346,7 @@ func TestManagerLoadsAndPersistsMessages(t *testing.T) {
 		},
 	}
 	compactions := &fakeCompactionRepository{}
-	manager := NewManagerWithRepositories(sessions, messages, compactions)
+	manager := NewManagerWithRepositories(sessions, messages, compactions, nil)
 	testAgent := newTestAgentWithMessages(t, messages)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
@@ -402,6 +406,7 @@ func TestManagerRequiresCreatedSessionWithRepositories(t *testing.T) {
 		&fakeSessionRepository{},
 		&fakeMessageRepository{},
 		&fakeCompactionRepository{},
+		nil,
 	)
 	testAgent := newTestAgent(t)
 	if err := manager.RegisterAgent(AgentRegistration{
@@ -454,14 +459,15 @@ func TestManagerListsAndLoadsSessions(t *testing.T) {
 		sessions,
 		messages,
 		&fakeCompactionRepository{},
+		nil,
 	)
 
-	listed, err := manager.ListSessions(context.Background(), 1)
+	listed, err := manager.ListSessionEntries(context.Background(), 1)
 	if err != nil {
-		t.Fatalf("ListSessions() error = %v", err)
+		t.Fatalf("ListSessionEntries() error = %v", err)
 	}
-	if len(listed) != 1 || listed[0].ID != "session-new" {
-		t.Fatalf("ListSessions() = %#v, want newest session", listed)
+	if len(listed) != 1 || listed[0].Session.ID != "session-new" {
+		t.Fatalf("ListSessionEntries() = %#v, want newest session", listed)
 	}
 
 	snapshot, err := manager.LoadSession(context.Background(), "session-new")

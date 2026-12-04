@@ -145,12 +145,10 @@ type model struct {
 	slashCommands []slashCommand
 	// slashSelection 是斜杠命令菜单的选中项。
 	slashSelection int
-	// sessionChoices 是恢复会话选择器中的会话列表。
-	sessionChoices []domain.Session
-	// sessionSelection 是恢复会话选择器的选中项。
+	// sessionChoices 是子代理会话列表中的会话及其轮次状态。
+	sessionChoices []runtime.SessionEntry
+	// sessionSelection 是子代理会话列表的选中项。
 	sessionSelection int
-	// sessionStatuses 是子代理选择器最近一次加载的会话轮次状态。
-	sessionStatuses map[string]runtime.TurnStatus
 	// skills 是本次启动的技能目录，用于展开 / 点名的技能正文。
 	skills *skills.Catalog
 	// skillChoices 是斜杠菜单“技能”分组中的技能清单。
@@ -167,10 +165,33 @@ type model struct {
 	mcpTools int
 	// mcpFailures 是未连接成功的 MCP 服务器说明。
 	mcpFailures []string
-	// sessionError 是恢复会话选择器的加载或操作错误。
+	// sessionError 是子代理会话列表的加载或操作错误。
 	sessionError error
-	// resumeOrigin 是进入恢复流程前所在的会话列表，用于失败时回到原列表。
-	resumeOrigin slashMenuMode
+
+	// switcherOpen 表示会话切换器面板已经打开。
+	switcherOpen bool
+	// switcherEntries 是切换器最近一次加载的会话列表。
+	switcherEntries []runtime.SessionEntry
+	// switcherSelectionID 是被选中会话的标识；空表示没有可切换的会话。
+	switcherSelectionID string
+	// switcherLoading 表示首次加载会话列表尚未完成。
+	switcherLoading bool
+	// switcherSwitching 表示正在切换到选中的会话。
+	switcherSwitching bool
+	// switcherError 是切换器加载或切换失败的原因。
+	switcherError error
+	// switcherTicking 表示切换器的状态刷新计时器已经启动。
+	switcherTicking bool
+	// switcherCreating 表示正在输入新建会话的目录。
+	switcherCreating bool
+	// switcherDraft 是进入目录输入前的草稿，取消时恢复。
+	switcherDraft string
+	// switcherNotice 是切换器里短暂展示的操作结果，例如刚关闭了哪个会话。
+	switcherNotice string
+	// switcherNoticeSeq 标识最新一条临时提示，避免旧到期消息提前清掉新提示。
+	switcherNoticeSeq int
+	// occupancy 表示当前会话是否被其他进程的轮次占用。
+	occupancy runtime.SessionOccupancy
 }
 
 // newModel 创建 TUI 初始状态。
@@ -226,7 +247,6 @@ func newModel(
 		spinner:            spinner.New(spinner.WithSpinner(spinner.Dot)),
 		theme:              uiTheme,
 		blockIndex:         make(map[string]*block),
-		sessionStatuses:    make(map[string]runtime.TurnStatus),
 		eventGeneration:    1,
 		imageGeneration:    1,
 		slashCommands:      defaultSlashCommands(),
@@ -323,12 +343,41 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 
-	case sessionsLoadedMessage:
-		m.handleSessionsLoaded(message)
+	case subagentsLoadedMessage:
+		m.handleSubagentsLoaded(message)
 		m.relayout()
-		if message.tree && m.subagentMenuVisible() {
+		if m.subagentMenuVisible() {
 			return m, subagentRefreshTick()
 		}
+		return m, nil
+
+	case switcherNoticeExpiredMessage:
+		if m.switcherNotice == "" || message.seq != m.switcherNoticeSeq {
+			return m, nil
+		}
+		m.switcherNotice = ""
+		m.relayout()
+		return m, nil
+
+	case switcherClosedMessage:
+		command := m.handleSwitcherClosed(message)
+		m.relayout()
+		return m, command
+
+	case switcherLoadedMessage:
+		command := m.handleSwitcherLoaded(message)
+		m.relayout()
+		return m, command
+
+	case switcherRefreshMessage:
+		if !m.switcherOpen {
+			return m, nil
+		}
+		return m, tea.Batch(m.loadSwitcherCommand(), switcherRefreshTick())
+
+	case occupancyLoadedMessage:
+		m.handleOccupancyLoaded(message)
+		m.relayout()
 		return m, nil
 
 	case subagentRefreshMessage:
@@ -421,6 +470,18 @@ func normalizePasteNewlines(message tea.KeyMsg) tea.KeyMsg {
 	return message
 }
 
+// inputLockAllowed 报告输入框封住时仍然可用的按键。
+func inputLockAllowed(message tea.KeyMsg) bool {
+	switch message.String() {
+	case "ctrl+c", "tab", "esc", "?",
+		"pgup", "pgdown", "home", "end",
+		"ctrl+home", "ctrl+end", "shift+home", "shift+end",
+		"ctrl+shift+home", "ctrl+shift+end", "ctrl+u", "ctrl+d":
+		return true
+	}
+	return false
+}
+
 // discardDraft 丢弃输入框草稿，返回是否确实有草稿被丢掉。
 //
 // ctrl+c 先丢草稿再退出：输入框有文字或已附加图片时只清空，不结束进程，
@@ -438,7 +499,23 @@ func (m *model) discardDraft() bool {
 }
 
 // handleKey 处理 TUI 级快捷键；未处理的按键交给 composer。
+//
+// 会话切换器打开时优先处理：它覆盖输入区，浏览列表时按键不能落到草稿。
 func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
+	if m.switcherOpen {
+		return m.handleSwitcherKey(message)
+	}
+	// 会话被别的进程占用时输入框封住：只放行退出、切换会话、帮助、滚动和
+	// ctrl+r 主动刷新，其余按键不落到输入框，避免让人以为还能继续对话。
+	if m.inputLocked() {
+		if message.String() == "ctrl+r" {
+			return m.loadOccupancyCommand(), true
+		}
+		if !inputLockAllowed(message) {
+			return nil, true
+		}
+	}
+
 	if message.Type == tea.KeyRunes {
 		if paths := imagePathsFromText(string(message.Runes)); len(paths) > 0 {
 			m.imageTasks += len(paths)
@@ -454,7 +531,8 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 			}
 			return tea.Quit, true
 		case "esc":
-			m.cancelSlashMenu()
+			// 菜单里按 Esc 直接收起整层，不退回命令列表。
+			m.closeSlashMenu(true)
 			return nil, true
 		case "enter":
 			return m.acceptSlashSelection(), true
@@ -506,10 +584,9 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		return m.submit(), true
 
 	case "tab":
-		if m.running && strings.TrimSpace(m.composer.Value()) != "" {
-			return m.queueMessage(), true
-		}
-		return nil, true
+		// Tab 只负责补全和会话切换，不会发送或排队当前草稿；
+		// 斜杠命令补全在更上面的菜单分支里已经优先处理。
+		return m.toggleSwitcher(), true
 
 	case "ctrl+v":
 		m.imageTasks++
@@ -577,6 +654,10 @@ func (m *model) submit() tea.Cmd {
 	}
 	if m.mcpLoading {
 		m.addNotice(textMCPLoadingNotice, "notice:mcp-loading")
+		return nil
+	}
+	if m.occupancy.Held {
+		m.addNotice(textSessionOccupiedNotice, "notice:session-occupied")
 		return nil
 	}
 	if m.compacting {
@@ -661,6 +742,10 @@ func (m *model) queueMessage() tea.Cmd {
 	}
 	if m.mcpLoading {
 		m.addNotice(textMCPLoadingNotice, "notice:mcp-loading")
+		return nil
+	}
+	if m.occupancy.Held {
+		m.addNotice(textSessionOccupiedNotice, "notice:session-occupied")
 		return nil
 	}
 	if m.starting {

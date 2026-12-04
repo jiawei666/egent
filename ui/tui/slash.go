@@ -12,9 +12,7 @@ import (
 )
 
 const (
-	// maxResumeSessions 是恢复会话选择器一次加载的会话数。
-	maxResumeSessions = 30
-	// maxVisibleSessionChoices 是恢复会话选择器同时显示的会话行数。
+	// maxVisibleSessionChoices 是子代理会话列表同时显示的会话行数。
 	maxVisibleSessionChoices = 8
 	// maxVisibleCommandChoices 是斜杠菜单同时显示的命令行数。
 	maxVisibleCommandChoices = 10
@@ -30,11 +28,7 @@ const (
 	slashMenuHidden slashMenuMode = iota
 	// slashMenuCommands 表示正在选择斜杠命令。
 	slashMenuCommands
-	// slashMenuSessionsLoading 表示正在加载历史会话。
-	slashMenuSessionsLoading
-	// slashMenuSessions 表示正在选择要恢复的历史会话。
-	slashMenuSessions
-	// slashMenuResuming 表示正在恢复选中的历史会话。
+	// slashMenuResuming 表示正在切换到选中的会话。
 	slashMenuResuming
 	// slashMenuSubagentsLoading 表示正在加载当前会话的子代理会话。
 	slashMenuSubagentsLoading
@@ -83,12 +77,6 @@ func defaultSlashCommands() []slashCommand {
 			description: textSlashCommandCompact,
 			group:       slashGroupSystem,
 			busyNotice:  textSlashCompactBusy,
-		},
-		{
-			name:        "resume",
-			description: textSlashCommandResume,
-			group:       slashGroupSystem,
-			busyNotice:  textSlashBusy,
 		},
 		{
 			name:         "subagent",
@@ -209,8 +197,7 @@ func (m *model) skillSlashCommands() []slashCommand {
 // slashMenuVisible 报告是否需要拦截回车和上下键。
 func (m *model) slashMenuVisible() bool {
 	switch m.slashMode {
-	case slashMenuCommands, slashMenuSessionsLoading,
-		slashMenuSessions, slashMenuResuming,
+	case slashMenuCommands, slashMenuResuming,
 		slashMenuSubagentsLoading, slashMenuSubagents:
 		return true
 	default:
@@ -235,7 +222,7 @@ func (m *model) moveSlashSelection(delta int) bool {
 			}
 		}
 		return true
-	case slashMenuSessions, slashMenuSubagents:
+	case slashMenuSubagents:
 		if len(m.sessionChoices) == 0 {
 			return true
 		}
@@ -245,7 +232,7 @@ func (m *model) moveSlashSelection(delta int) bool {
 			len(m.sessionChoices),
 		)
 		return true
-	case slashMenuSessionsLoading, slashMenuResuming, slashMenuSubagentsLoading:
+	case slashMenuResuming, slashMenuSubagentsLoading:
 		return true
 	default:
 		return false
@@ -278,26 +265,6 @@ func wrapSelection(current int, delta int, length int) int {
 	return current
 }
 
-// cancelSlashMenu 关闭当前菜单；从会话选择器返回命令菜单。
-func (m *model) cancelSlashMenu() {
-	switch m.slashMode {
-	case slashMenuSessions, slashMenuSessionsLoading:
-		m.slashMode = slashMenuCommands
-		m.sessionChoices = nil
-		m.sessionSelection = 0
-		m.sessionError = nil
-		m.setComposerValue("/resume")
-	case slashMenuSubagents, slashMenuSubagentsLoading:
-		m.slashMode = slashMenuCommands
-		m.sessionChoices = nil
-		m.sessionSelection = 0
-		m.sessionError = nil
-		m.setComposerValue("/subagent")
-	case slashMenuCommands:
-		m.closeSlashMenu(true)
-	}
-}
-
 // closeSlashMenu 关闭斜杠菜单并按需清空输入框。
 func (m *model) closeSlashMenu(clearInput bool) {
 	m.slashMode = slashMenuHidden
@@ -305,7 +272,6 @@ func (m *model) closeSlashMenu(clearInput bool) {
 	m.sessionChoices = nil
 	m.sessionSelection = 0
 	m.sessionError = nil
-	m.sessionStatuses = nil
 	if clearInput {
 		m.composer.Reset()
 		m.resetInputHistoryNavigation()
@@ -351,14 +317,6 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			m.closeSlashMenu(true)
 			m.scrollTranscriptToBottom()
 			return m.compactCommand()
-		case "resume":
-			m.slashMode = slashMenuSessionsLoading
-			m.sessionChoices = nil
-			m.sessionSelection = 0
-			m.sessionError = nil
-			m.composer.Reset()
-			m.scrollTranscriptToBottom()
-			return m.loadSessionsCommand()
 		case "subagent":
 			m.slashMode = slashMenuSubagentsLoading
 			m.sessionChoices = nil
@@ -372,26 +330,15 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 		default:
 			m.closeSlashMenu(true)
 		}
-	case slashMenuSessions:
-		if len(m.sessionChoices) == 0 {
-			return nil
-		}
-		session := m.sessionChoices[m.sessionSelection]
-		m.resumeOrigin = slashMenuSessions
-		m.slashMode = slashMenuResuming
-		m.sessionError = nil
-		m.scrollTranscriptToBottom()
-		return m.resumeSessionCommand(session.ID)
 	case slashMenuSubagents:
 		if len(m.sessionChoices) == 0 {
 			return nil
 		}
-		session := m.sessionChoices[m.sessionSelection]
-		m.resumeOrigin = slashMenuSubagents
+		entry := m.sessionChoices[m.sessionSelection]
 		m.slashMode = slashMenuResuming
 		m.sessionError = nil
 		m.scrollTranscriptToBottom()
-		return m.resumeSessionCommand(session.ID)
+		return m.switchSessionCommand(entry, resumeFromSubagent)
 	}
 	return nil
 }
@@ -430,7 +377,7 @@ func (m *model) startNewSession() {
 	m.contextUsedTokens = 0
 	m.helpVisible = false
 	m.selection = textSelection{}
-	m.sessionStatuses = nil
+	m.occupancy = runtime.SessionOccupancy{}
 	m.inputHistory = nil
 	m.pendingImages = nil
 	m.imageTasks = 0
@@ -503,19 +450,6 @@ func (m *model) handleCompactionDone(message compactionDoneMessage) {
 	m.scrollTranscriptToBottom()
 }
 
-// loadSessionsCommand 异步加载最近更新的历史会话。
-func (m *model) loadSessionsCommand() tea.Cmd {
-	client := m.client
-	ctx := m.ctx
-	return func() tea.Msg {
-		if client == nil {
-			return sessionsLoadedMessage{err: fmt.Errorf("tui: client is nil")}
-		}
-		sessions, err := client.ListSessions(ctx, maxResumeSessions)
-		return sessionsLoadedMessage{sessions: sessions, err: err}
-	}
-}
-
 // loadSubagentTreeCommand 异步加载当前会话所在的主/子代理会话树。
 func (m *model) loadSubagentTreeCommand() tea.Cmd {
 	client := m.client
@@ -523,16 +457,13 @@ func (m *model) loadSubagentTreeCommand() tea.Cmd {
 	sessionID := m.sessionID
 	return func() tea.Msg {
 		if client == nil {
-			return sessionsLoadedMessage{
-				tree: true,
-				err:  fmt.Errorf("tui: client is nil"),
-			}
+			return subagentsLoadedMessage{err: fmt.Errorf("tui: client is nil")}
 		}
 		if sessionID == "" {
-			return sessionsLoadedMessage{tree: true}
+			return subagentsLoadedMessage{}
 		}
 		entries, err := client.SessionTree(ctx, sessionID)
-		return sessionsLoadedMessage{entries: entries, tree: true, err: err}
+		return subagentsLoadedMessage{entries: entries, err: err}
 	}
 }
 
@@ -549,109 +480,82 @@ func (m *model) subagentMenuVisible() bool {
 		m.slashMode == slashMenuSubagentsLoading
 }
 
-// resumeSessionCommand 异步加载历史消息并订阅选中的会话。
-func (m *model) resumeSessionCommand(sessionID string) tea.Cmd {
+// switchSessionCommand 异步加载历史消息并订阅要切换到的会话。
+func (m *model) switchSessionCommand(
+	entry runtime.SessionEntry,
+	target resumeTarget,
+) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
+	sessionID := entry.Session.ID
 	return func() tea.Msg {
 		if client == nil {
-			return sessionResumedMessage{err: fmt.Errorf("tui: client is nil")}
+			return sessionResumedMessage{
+				target: target,
+				err:    fmt.Errorf("tui: client is nil"),
+			}
 		}
 		subscription, err := client.SubscribeSession(ctx, sessionID)
 		if err != nil {
 			return sessionResumedMessage{
-				err: fmt.Errorf("subscribe session: %w", err),
+				target: target,
+				err:    fmt.Errorf("subscribe session: %w", err),
 			}
 		}
 		snapshot, err := client.LoadSession(ctx, sessionID)
 		if err != nil {
 			subscription.Close()
 			return sessionResumedMessage{
-				err: fmt.Errorf("load session: %w", err),
+				target: target,
+				err:    fmt.Errorf("load session: %w", err),
 			}
 		}
 		return sessionResumedMessage{
 			snapshot:     snapshot,
 			subscription: subscription,
+			entry:        entry,
+			target:       target,
 		}
 	}
 }
 
-// handleSessionsLoaded 把异步加载结果应用到恢复会话选择器。
-func (m *model) handleSessionsLoaded(message sessionsLoadedMessage) {
+// handleSubagentsLoaded 把异步加载结果应用到子代理会话列表。
+func (m *model) handleSubagentsLoaded(message subagentsLoadedMessage) {
 	switch m.slashMode {
-	case slashMenuSessionsLoading:
-		if message.tree {
-			return
-		}
-		m.slashMode = slashMenuSessions
 	case slashMenuSubagentsLoading:
-		if !message.tree {
-			return
-		}
 		m.slashMode = slashMenuSubagents
 		m.scrollTranscriptToBottom()
-	case slashMenuSessions:
-		if message.tree {
-			return
-		}
 	case slashMenuSubagents:
-		if !message.tree {
-			return
-		}
 	default:
 		return
 	}
 	m.sessionError = message.err
-	if message.tree {
-		m.handleSubagentTree(message.entries)
-		return
-	}
-
-	m.sessionChoices = nil
-	m.sessionSelection = 0
 	if message.err != nil {
 		return
 	}
-	for _, session := range message.sessions {
-		if session.TurnCount == 0 {
-			continue
-		}
-		// 恢复列表排除当前会话和子 Agent 会话。
-		if session.ID == m.sessionID || session.ParentSessionID != "" {
-			continue
-		}
-		m.sessionChoices = append(m.sessionChoices, session)
-	}
-	m.scrollTranscriptToBottom()
+	m.handleSubagentTree(message.entries)
 }
 
 // handleSubagentTree 用会话树和运行状态刷新子代理选择器。
 func (m *model) handleSubagentTree(entries []runtime.SessionEntry) {
-	m.sessionChoices = make([]domain.Session, 0, len(entries))
-	m.sessionStatuses = make(map[string]runtime.TurnStatus, len(entries))
-	for _, entry := range entries {
-		m.sessionChoices = append(m.sessionChoices, entry.Session)
-		m.sessionStatuses[entry.Session.ID] = entry.Status
-	}
+	m.sessionChoices = entries
 	if len(m.sessionChoices) == 0 {
 		m.sessionSelection = 0
-	} else {
-		m.sessionSelection = min(
-			max(0, m.sessionSelection),
-			len(m.sessionChoices)-1,
-		)
+		return
 	}
+	m.sessionSelection = min(max(0, m.sessionSelection), len(m.sessionChoices)-1)
 }
 
 // handleSessionResumed 切换当前会话、重绘历史并启动新订阅等待。
 func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	if message.err != nil {
-		m.slashMode = m.resumeOrigin
-		if m.slashMode != slashMenuSubagents {
-			m.slashMode = slashMenuSessions
+		if message.target == resumeFromSubagent {
+			m.slashMode = slashMenuSubagents
+			m.sessionError = message.err
+		} else {
+			m.switcherSwitching = false
+			m.switcherError = message.err
 		}
-		m.sessionError = message.err
 		m.scrollTranscriptToBottom()
 		return nil
 	}
@@ -674,17 +578,19 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	}
 	m.sessionReady = true
 	m.sessionClosed = false
-	m.running = false
+	// 切到正在运行的会话时沿用列表里的轮次状态，Esc 取消和 Tab 排队
+	// 不用等下一个轮次事件才生效。
+	m.running = message.entry.Status == runtime.TurnRunning
 	m.starting = false
-	m.activeTurnID = ""
-	m.lastTurnID = ""
-	m.startedAt = time.Time{}
+	m.activeTurnID = message.entry.TurnID
+	m.lastTurnID = message.entry.TurnID
+	m.startedAt = message.entry.StartedAt
 	m.completedElapsed = 0
 	m.queuedCount = 0
 	m.contextUsedTokens = 0
 	m.helpVisible = false
 	m.selection = textSelection{}
-	m.sessionStatuses = nil
+	m.occupancy = message.snapshot.Occupancy
 	m.inputHistory = nil
 	m.pendingImages = nil
 	m.imageTasks = 0
@@ -692,9 +598,18 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.resetInputHistoryNavigation()
 	m.resetReasoning()
 	m.closeSlashMenu(true)
+	m.closeSwitcher()
 	m.restoreHistory(message.snapshot.Messages)
 	m.scrollTranscriptToBottom()
-	return waitForSessionEvents(m.events, m.eventGeneration)
+
+	commands := make([]tea.Cmd, 0, 2)
+	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
+		commands = append(commands, wait)
+	}
+	if m.running {
+		commands = append(commands, m.spinner.Tick)
+	}
+	return tea.Batch(commands...)
 }
 
 // slashMenuView 渲染输入框上方的斜杠命令或会话选择器。
@@ -754,10 +669,6 @@ func (m *model) slashMenuView(width int) string {
 		lines = append(lines, prefix+m.theme.faint.Render(
 			ansi.Truncate(hint, menuWidth, "…"),
 		))
-	case slashMenuSessionsLoading:
-		lines = append(lines, prefix+m.theme.muted.Render(
-			ansi.Truncate(textSlashSessionsLoading, menuWidth, "…"),
-		))
 	case slashMenuSubagentsLoading:
 		lines = append(lines, prefix+m.theme.muted.Render(
 			ansi.Truncate(textSlashSubagentsLoading, menuWidth, "…"),
@@ -765,45 +676,6 @@ func (m *model) slashMenuView(width int) string {
 	case slashMenuResuming:
 		lines = append(lines, prefix+m.theme.muted.Render(
 			ansi.Truncate(textSlashSessionResuming, menuWidth, "…"),
-		))
-	case slashMenuSessions:
-		lines = append(lines, prefix+m.theme.tool.Render(
-			ansi.Truncate(textSlashResumeTitle, menuWidth, "…"),
-		))
-		if m.sessionError != nil {
-			lines = append(lines, prefix+m.theme.error.Render(
-				ansi.Truncate(m.sessionError.Error(), menuWidth, "…"),
-			))
-		}
-		if len(m.sessionChoices) == 0 && m.sessionError == nil {
-			lines = append(lines, prefix+m.theme.faint.Render(
-				ansi.Truncate(textSlashNoSessions, menuWidth, "…"),
-			))
-		}
-		if len(m.sessionChoices) > 0 {
-			start, end := sessionChoiceWindow(
-				m.sessionSelection,
-				len(m.sessionChoices),
-			)
-			for index := start; index < end; index++ {
-				session := m.sessionChoices[index]
-				line := "  " + sessionChoiceTitle(session) + "  " +
-					sessionChoiceMeta(session)
-				if index == m.sessionSelection {
-					line = "› " + sessionChoiceTitle(session) + "  " +
-						sessionChoiceMeta(session)
-					lines = append(
-						lines,
-						m.slashSelectedLine(prefix, line, menuWidth),
-					)
-					continue
-				}
-				line = ansi.Truncate(line, menuWidth, "…")
-				lines = append(lines, prefix+m.theme.muted.Render(line))
-			}
-		}
-		lines = append(lines, prefix+m.theme.faint.Render(
-			ansi.Truncate(textSlashSessionsHint, menuWidth, "…"),
 		))
 	case slashMenuSubagents:
 		lines = append(lines, prefix+m.theme.tool.Render(
@@ -825,21 +697,24 @@ func (m *model) slashMenuView(width int) string {
 				len(m.sessionChoices),
 			)
 			for index := start; index < end; index++ {
-				session := m.sessionChoices[index]
-				status := m.sessionStatuses[session.ID]
-				dot := m.theme.faint.Render("○")
-				if status == runtime.TurnRunning {
-					dot = m.theme.success.Render("●")
+				entry := m.sessionChoices[index]
+				status := textSessionStatusBlank
+				if entry.Status == runtime.TurnRunning {
+					status = m.theme.success.Render(textSessionRunningMark)
 				}
-				body := subagentChoiceText(session, status, m.sessionID)
+				body := subagentChoiceText(
+					entry,
+					m.sessionID,
+				)
 				lines = append(
 					lines,
-					m.subagentChoiceLine(
+					m.sessionChoiceLine(
 						prefix,
-						dot,
+						status,
 						body,
 						menuWidth,
 						index == m.sessionSelection,
+						false,
 					),
 				)
 			}
@@ -872,37 +747,41 @@ func (m *model) slashSelectedLine(prefix string, text string, width int) string 
 	return prefix + m.theme.menuSelected.Render(text)
 }
 
-// subagentChoiceLine 渲染带运行状态圆点的子代理会话行。
-func (m *model) subagentChoiceLine(
+// sessionChoiceLine 渲染一行会话。
+//
+// 行首只有三格：选中光标、运行状态和分隔空格。空闲会话的状态格留白，
+// 不画占位符号。
+func (m *model) sessionChoiceLine(
 	prefix string,
-	dot string,
+	status string,
 	body string,
 	width int,
 	selected bool,
+	dim bool,
 ) string {
 	width = max(1, width)
-	const marker = "› "
-	const markerWidth = 2
-	bodyWidth := max(1, width-markerWidth-2)
+	const leading = 3
+	bodyWidth := max(1, width-leading)
 	body = ansi.Truncate(body, bodyWidth, "…")
 	if selected {
 		if padding := bodyWidth - ansi.StringWidth(body); padding > 0 {
 			body += strings.Repeat(" ", padding)
 		}
 		return prefix +
-			m.theme.menuSelectedMarker.Render(marker) +
-			dot + " " +
+			m.theme.menuSelectedMarker.Render("›") +
+			status + " " +
 			m.theme.menuSelected.Render(body)
 	}
-	return prefix + "  " + dot + " " + m.theme.muted.Render(body)
+	style := m.theme.muted
+	if dim {
+		style = m.theme.faint
+	}
+	return prefix + " " + status + " " + style.Render(body)
 }
 
-// subagentChoiceText 返回子代理会话行中除去圆点的说明文字。
-func subagentChoiceText(
-	session domain.Session,
-	status runtime.TurnStatus,
-	currentSessionID string,
-) string {
+// subagentChoiceText 返回子代理会话行中除去状态标记的说明文字。
+func subagentChoiceText(entry runtime.SessionEntry, currentSessionID string) string {
+	session := entry.Session
 	body := sessionChoiceTitle(session)
 	tags := make([]string, 0, 4)
 	if session.AgentType == domain.AgentTypeMain {
@@ -910,7 +789,7 @@ func subagentChoiceText(
 	} else {
 		tags = append(tags, textSlashSubagentChild)
 	}
-	if status == runtime.TurnRunning {
+	if entry.Status == runtime.TurnRunning {
 		tags = append(tags, textSlashSubagentRunning)
 	}
 	if session.ID == currentSessionID {
@@ -967,29 +846,4 @@ func sessionChoiceTitle(session domain.Session) string {
 		return textNewSession
 	}
 	return title
-}
-
-// sessionChoiceMeta 返回会话选择器展示的时间和短标识。
-func sessionChoiceMeta(session domain.Session) string {
-	updatedAt := session.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = session.CreatedAt
-	}
-	meta := shortSessionID(session.ID)
-	if !updatedAt.IsZero() {
-		meta = updatedAt.Format("01-02 15:04") + " · " + meta
-	}
-	if session.TurnCount > 0 {
-		meta += fmt.Sprintf(" · %d轮", session.TurnCount)
-	}
-	return meta
-}
-
-// shortSessionID 返回便于在窄终端辨认的会话短标识。
-func shortSessionID(sessionID string) string {
-	const visible = 8
-	if len(sessionID) <= visible {
-		return sessionID
-	}
-	return "…" + sessionID[len(sessionID)-visible:]
 }

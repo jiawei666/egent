@@ -65,7 +65,9 @@ func (m *model) transcriptView() string {
 // scrollContentView 在对话末尾留出间隔后追加状态行和输入组件，
 // 使它们随历史一起滚动。
 func (m *model) scrollContentView() string {
-	parts := []string{m.transcriptView(), ""}
+	// 对话正文和下方 dock（待插入输入、状态行、切换面板、输入卡片）之间
+	// 留两行间隔，让底部这组控件和正文分得开。
+	parts := []string{m.transcriptView(), "", ""}
 	if pending := m.pendingSteerView(); pending != "" {
 		// 待插入输入和运行状态行之间留一行空白，避免两段元信息粘在一起。
 		parts = append(parts, pending, "")
@@ -289,7 +291,7 @@ func (m *model) helpView() string {
 		keyHelpLine("ctrl+v", textHelpImage),
 		keyHelpLine("/", textHelpSlash),
 		keyHelpLine("esc", textHelpStop),
-		keyHelpLine("tab", textHelpQueue),
+		keyHelpLine("tab", textHelpTab),
 		keyHelpLine("home / end", textHelpJump),
 		keyHelpLine("pgup / pgdown / wheel", textHelpScroll),
 		keyHelpLine("drag", textHelpCopy),
@@ -491,6 +493,9 @@ func (m *model) composerDock() string {
 	if status := m.mcpStatusView(width); status != "" {
 		parts = append(parts, status)
 	}
+	if switcher := m.switcherView(width); switcher != "" {
+		parts = append(parts, switcher)
+	}
 	if menu := m.slashMenuView(width); menu != "" {
 		parts = append(parts, menu)
 	}
@@ -516,7 +521,7 @@ func (m *model) composerFrame() string {
 	}
 
 	height := m.composerHeight()
-	body := append(m.composerAttachmentLines(), m.composerBodyLines()...)
+	body := m.composerContentLines(contentWidth)
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
@@ -581,7 +586,7 @@ func (m *model) composerCardLine(line string, contentWidth int) string {
 // composerCompactFrame 在极窄终端中降级为无边框输入行。
 func (m *model) composerCompactFrame(width int) string {
 	height := m.composerHeight()
-	body := append(m.composerAttachmentLines(), m.composerBodyLines()...)
+	body := m.composerContentLines(width)
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
@@ -595,13 +600,41 @@ func (m *model) composerCompactFrame(width int) string {
 	return strings.Join(lines, "\n")
 }
 
+// composerContentLines 返回输入卡片正文的显示行。
+//
+// 会话被其他进程占用时整块正文换成锁定提示：此时输入框不接受输入，
+// 也不渲染光标和待发送附件。
+func (m *model) composerContentLines(width int) []string {
+	if m.inputLocked() {
+		return []string{m.theme.warning.Render(ansi.Truncate(
+			fmt.Sprintf(textSessionOccupiedLine, m.occupancy.PID)+
+				textSessionOccupiedRetry,
+			max(1, width),
+			"…",
+		))}
+	}
+	lines := append(m.composerAttachmentLines(), m.composerBodyLines()...)
+	if m.switcherCreating {
+		return append([]string{m.theme.muted.Render(textSwitcherDirectoryLabel)}, lines...)
+	}
+	return lines
+}
+
 // composerHeight 返回当前输入框固定占用的行数。
 func (m *model) composerHeight() int {
+	if m.inputLocked() {
+		return 1
+	}
 	textHeight := min(max(1, composerDisplayLineCount(
 		m.composer.Value(),
 		m.composer.Width(),
 	)), maxComposerLines)
-	return m.composerAttachmentRows() + textHeight
+	height := m.composerAttachmentRows() + textHeight
+	if m.switcherCreating {
+		// 目录输入上方多一行「工作目录」标签。
+		height++
+	}
+	return height
 }
 
 // composerBodyLines 渲染输入框正文的可见行，包含反色光标。

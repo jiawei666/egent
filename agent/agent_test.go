@@ -1535,3 +1535,79 @@ func TestReActAgentFallsBackToStartupRuntimeContext(t *testing.T) {
 		t.Fatalf("runtime context = %q, want startup context", got)
 	}
 }
+
+// TestReActAgentConsumesInjectionBeforeFinishing 验证收尾前到达的插话不会被丢掉。
+//
+// 模型已经在写最终正文、步骤里没有工具调用时，如果这时收件箱来了插话，
+// 轮次不能直接结束：应当再走一步，让模型把插话一并处理。
+func TestReActAgentConsumesInjectionBeforeFinishing(t *testing.T) {
+	t.Parallel()
+
+	inbox := domain.NewMessageInbox()
+	calls := 0
+	requests := make([]string, 0, 2)
+	model := &fakeLLM{
+		stream: func(
+			_ context.Context,
+			request domain.LLMRequest,
+			_ domain.LLMStreamHandler,
+		) (domain.LLMResponse, error) {
+			calls++
+			requests = append(requests, joinMessageTexts(request.Messages))
+			if calls == 1 {
+				// 模型正在写最终正文时到达的插话。
+				inbox.Push(domain.InboxNextStep, userMessage("插一句"))
+			}
+			return domain.LLMResponse{
+				Message: domain.Message{
+					ID:   fmt.Sprintf("assistant-%d", calls),
+					Role: domain.RoleAssistant,
+					Parts: []domain.ContentPart{
+						domain.TextPart{Text: fmt.Sprintf("answer %d", calls)},
+					},
+				},
+				StopReason: domain.LLMStopReasonEndTurn,
+			}, nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+		Streaming:      true,
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:   "turn-inject-finish",
+		Messages: []domain.Message{userMessage("开始")},
+		Inbox:    inbox,
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+	var result *domain.TurnResult
+	for {
+		event, recvErr := stream.Recv(context.Background())
+		if recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				break
+			}
+			t.Fatalf("Recv() error = %v", recvErr)
+		}
+		if event.Type == domain.EventTurnCompleted {
+			result = event.Result
+		}
+	}
+
+	if calls != 2 {
+		t.Fatalf("model calls = %d, want a follow-up step for the injection", calls)
+	}
+	if !strings.Contains(requests[1], "插一句") {
+		t.Fatalf("second request = %q, want injected text", requests[1])
+	}
+	if result == nil || messageText(result.Message) != "answer 2" {
+		t.Fatalf("turn result = %#v, want the follow-up answer", result)
+	}
+}

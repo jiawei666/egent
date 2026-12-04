@@ -46,7 +46,7 @@ func newCompactTestManager(
 	if err != nil {
 		t.Fatalf("NewReActAgent() error = %v", err)
 	}
-	manager := NewManagerWithRepositories(sessions, messages, compactions)
+	manager := NewManagerWithRepositories(sessions, messages, compactions, nil)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
 		Agent: worker,
@@ -268,7 +268,7 @@ func TestCompactSessionReusesRegisteredAgent(t *testing.T) {
 	}
 
 	created := 0
-	manager := NewManagerWithRepositories(sessions, messages, compactions)
+	manager := NewManagerWithRepositories(sessions, messages, compactions, nil)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
 		Agent: worker,

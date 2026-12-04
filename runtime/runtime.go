@@ -43,26 +43,38 @@ type Manager struct {
 	children map[string]map[string]struct{}
 	// eventHubs 按会话标识保存多订阅者事件 Hub。
 	eventHubs map[string]*sessionEventHub
+	// sessionStarts 记录正在启动、尚未登记轮次句柄的会话，用于在本进程内
+	// 串行化同一会话的轮次。
+	sessionStarts map[string]struct{}
 	// sessionRepo 是会话事实的持久化仓储。
 	sessionRepo domain.SessionRepository
 	// messageRepo 是原始消息的持久化仓储。
 	messageRepo domain.MessageRepository
 	// compactionRepo 是上下文压缩检查点的持久化仓储。
 	compactionRepo domain.CompactionRepository
+	// leaseRepo 是跨进程会话占用仓储；为空时只在本进程内协调。
+	// 它在构造时注入，之后不再变更，因此读取不需要加锁。
+	leaseRepo domain.SessionLeaseRepository
+	// ownerID 是本进程实例标识，用于标记并区分会话占用。
+	ownerID string
+	// pid 是当前进程号，写进会话占用供其他进程提示。
+	pid int
 }
 
 // NewManager 创建一个仅使用内存状态的 Runtime。
 func NewManager() *Manager {
-	return NewManagerWithRepositories(nil, nil, nil)
+	return NewManagerWithRepositories(nil, nil, nil, nil)
 }
 
 // NewManagerWithRepositories 创建由显式仓储支持的 Runtime。
 //
-// 仓储传 nil 时保持仅使用内存的行为，便于测试或无持久化运行。
+// 仓储传 nil 时保持仅使用内存的行为，便于测试或无持久化运行；会话占用仓储
+// 为空时只做本进程内的轮次协调，不做跨进程避让。
 func NewManagerWithRepositories(
 	sessions domain.SessionRepository,
 	messages domain.MessageRepository,
 	compactions domain.CompactionRepository,
+	leases domain.SessionLeaseRepository,
 ) *Manager {
 	return &Manager{
 		agents:         make(map[domain.AgentType]AgentRegistration),
@@ -70,9 +82,13 @@ func NewManagerWithRepositories(
 		sessions:       make(map[string]*runtimeSession),
 		children:       make(map[string]map[string]struct{}),
 		eventHubs:      make(map[string]*sessionEventHub),
+		sessionStarts:  make(map[string]struct{}),
 		sessionRepo:    sessions,
 		messageRepo:    messages,
 		compactionRepo: compactions,
+		leaseRepo:      leases,
+		ownerID:        newLeaseOwner(),
+		pid:            currentProcessID(),
 	}
 }
 
@@ -149,12 +165,49 @@ func (m *Manager) startTurn(
 	if err != nil {
 		return nil, err
 	}
+	turnID := newTurnID()
+	// 同一会话在本进程内只允许一个轮次，这是进程内不变量，用内存判断即可；
+	// 会话占用表只负责跨进程协调。
+	if err := m.reserveSessionTurn(request.SessionID); err != nil {
+		slog.Warn(
+			"turn start refused",
+			"session_id", request.SessionID,
+			"turn_id", turnID,
+			"error", err,
+		)
+		return nil, err
+	}
+	reserved := true
+	defer func() {
+		if reserved {
+			m.releaseSessionTurnReservation(request.SessionID)
+		}
+	}()
+
+	// 先取得会话占用再写任何持久化数据：被其他进程占用时不能留下轮次序号
+	// 和本轮输入，否则会话会凭空多出一条没有执行的轮次。
+	if err := m.acquireSessionLease(ctx, request.SessionID); err != nil {
+		slog.Warn(
+			"turn start refused",
+			"session_id", request.SessionID,
+			"turn_id", turnID,
+			"error", err,
+		)
+		return nil, err
+	}
+	// 取得占用后的任何失败都要立即归还；成功时交给心跳协程释放。
+	leaseOwned := true
+	defer func() {
+		if leaseOwned {
+			m.releaseSessionLease(request.SessionID, m.ownerID)
+		}
+	}()
+
 	turnSequence, err := m.allocateTurnSequence(ctx, request.SessionID)
 	if err != nil {
 		return nil, err
 	}
 
-	turnID := newTurnID()
 	info := TurnInfo{
 		TurnID:       turnID,
 		TurnSequence: turnSequence,
@@ -244,6 +297,12 @@ func (m *Manager) startTurn(
 		m.children[request.ParentTurnID][turnID] = struct{}{}
 	}
 	m.mu.Unlock()
+	// 句柄已经登记，运行状态改由 turnHandles 反映；占用跟随轮次句柄，
+	// 轮次结算后自动释放，崩溃时依靠心跳过期。
+	leaseOwned = false
+	m.releaseSessionTurnReservation(request.SessionID)
+	reserved = false
+	go m.keepSessionLease(request.SessionID, m.ownerID, handle.done)
 	slog.Info(
 		"turn started",
 		"session_id", request.SessionID,
@@ -254,6 +313,44 @@ func (m *Manager) startTurn(
 	)
 	go m.drainTurn(handle)
 	return handle, nil
+}
+
+// reserveSessionTurn 取得会话在本进程内的轮次名额。
+//
+// 同一会话已有启动中的轮次或运行中的轮次时返回 ErrRuntimeSessionBusy：拿不到
+// 名额就不启动，交给调用方决定怎么提示，不在 Runtime 里排队或改义成插话。
+// 句柄状态在 Runtime 锁之外读取：入队回调会持有轮次锁再取 Runtime 锁，
+// 反过来加锁会死锁。
+func (m *Manager) reserveSessionTurn(sessionID string) error {
+	m.mu.Lock()
+	if _, exists := m.sessionStarts[sessionID]; exists {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeSessionBusy, sessionID)
+	}
+	m.sessionStarts[sessionID] = struct{}{}
+	handles := make([]*TurnHandle, 0, len(m.turnHandles))
+	for _, handle := range m.turnHandles {
+		if handle.info.SessionID == sessionID {
+			handles = append(handles, handle)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, handle := range handles {
+		if isTerminalTurnStatus(handle.Status()) {
+			continue
+		}
+		m.releaseSessionTurnReservation(sessionID)
+		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeSessionBusy, sessionID)
+	}
+	return nil
+}
+
+// releaseSessionTurnReservation 归还会话在本进程内的轮次名额。
+func (m *Manager) releaseSessionTurnReservation(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.sessionStarts, sessionID)
 }
 
 // StartTurns 并发启动一组轮次；任一轮次启动失败时取消本批次已启动轮次。

@@ -231,6 +231,20 @@ func detectTerminalBackground() string {
 	return fmt.Sprintf("#%02X%02X%02X", red, green, blue)
 }
 
+// pulse 返回运行状态圆点在第 level 级亮度上的样式。
+//
+// 颜色从更弱的辅助色混向成功色，形成由暗到亮的脉冲；level 超界时收敛到
+// 两端，避免调用方额外夹取。
+func (t theme) pulse(level int, levels int) lipgloss.Style {
+	alpha := 1.0
+	if levels > 1 {
+		alpha = float64(max(0, min(level, levels-1))) / float64(levels-1)
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(
+		blendHex(t.colors.faint, t.colors.success, alpha),
+	))
+}
+
 // blendHex 按不透明度把 tint 叠到 base 上，返回十六进制颜色。
 func blendHex(base string, tint string, alpha float64) string {
 	baseRed, baseGreen, baseBlue, ok := parseHexColor(base)
@@ -283,6 +297,11 @@ type theme struct {
 	directory lipgloss.Style
 	// success 是成功状态样式。
 	success lipgloss.Style
+	// running 是运行中状态标记样式，使用主题强调色。
+	running lipgloss.Style
+	// directoryInput 是新建会话时目录输入的样式：强调色加下划线，
+	// 和普通草稿区分开。
+	directoryInput lipgloss.Style
 	// error 是错误状态样式。
 	error lipgloss.Style
 	// warning 是警告状态样式。
@@ -345,6 +364,11 @@ func newTheme() theme {
 			Foreground(lipgloss.Color(colors.accent)),
 		success: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.success)),
+		running: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.accent)),
+		directoryInput: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colors.accent)).
+			Underline(true),
 		error: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.error)),
 		warning: lipgloss.NewStyle().

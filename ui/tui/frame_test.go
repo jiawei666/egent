@@ -11,6 +11,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
 )
 
 // updateFrames 控制是否重写帧快照文件。
@@ -31,12 +33,22 @@ type frameSnapshotCase struct {
 	width int
 	// height 是终端高度。
 	height int
+	// switcher 表示场景打开会话切换器。
+	switcher bool
+	// locked 表示场景里会话被其他进程占用、输入框封锁。
+	locked bool
+	// creating 表示场景处于新建会话的目录输入状态。
+	creating bool
 }
 
 // frameSnapshotCases 是需要固定在测试里的界面尺寸。
 var frameSnapshotCases = []frameSnapshotCase{
 	{name: "wide", width: 96, height: 30},
 	{name: "narrow", width: 44, height: 24},
+	{name: "switcher", width: 96, height: 30, switcher: true},
+	{name: "switcher-narrow", width: 44, height: 24, switcher: true},
+	{name: "locked", width: 96, height: 30, locked: true},
+	{name: "new-session", width: 96, height: 30, creating: true},
 }
 
 // frameModel 构造带代表性内容的界面，用于帧快照和帧图片。
@@ -80,6 +92,70 @@ func frameModel(t *testing.T, width int, height int) *model {
 	return current
 }
 
+// frameCaseModel 按快照场景构造界面。
+func frameCaseModel(t *testing.T, current frameSnapshotCase) *model {
+	t.Helper()
+	if current.switcher {
+		return frameSwitcherModel(t, current.width, current.height)
+	}
+	ui := frameModel(t, current.width, current.height)
+	if current.locked {
+		ui.occupancy = runtime.SessionOccupancy{Held: true, PID: 4242}
+		ui.relayout()
+	}
+	if current.creating {
+		ui.switcherOpen = true
+		ui.beginNewSession()
+		ui.relayout()
+	}
+	return ui
+}
+
+// frameSwitcherModel 构造打开会话切换器的界面，用于固定切换面板排版。
+//
+// 会话时间落在与当天不同的日期上，时间标签固定显示月日，快照不会随运行
+// 日期漂移。
+func frameSwitcherModel(t *testing.T, width int, height int) *model {
+	current := frameModel(t, width, height)
+	current.workingDirectory = "/tmp/egent-test"
+	current.sessionID = "session-current"
+	current.switcherOpen = true
+	current.switcherEntries = []runtime.SessionEntry{
+		{
+			Session: domain.Session{
+				ID:         "session-current",
+				Title:      "接入会话切换器",
+				TurnCount:  6,
+				WorkingDir: "/tmp/egent-test",
+				UpdatedAt:  time.Date(2025, 3, 14, 9, 20, 0, 0, time.Local),
+			},
+			Status: runtime.TurnRunning,
+		},
+		{
+			Session: domain.Session{
+				ID:         "session-other",
+				Title:      "修复 SQLITE_BUSY 重试",
+				TurnCount:  11,
+				WorkingDir: "/tmp/egent-test",
+				UpdatedAt:  time.Date(2025, 3, 13, 19, 2, 0, 0, time.Local),
+			},
+		},
+		{
+			Session: domain.Session{
+				ID:         "session-notes",
+				Title:      "整理周报与结论",
+				TurnCount:  2,
+				WorkingDir: "/tmp/notes",
+				UpdatedAt:  time.Date(2025, 3, 12, 9, 12, 0, 0, time.Local),
+			},
+			Status: runtime.TurnRunning,
+		},
+	}
+	current.switcherSelectionID = "session-other"
+	current.relayout()
+	return current
+}
+
 // TestFrameSnapshot 用整帧纯文本快照固定界面布局。
 //
 // 快照只比对去掉 ANSI 样式后的文本，配色由 TestFrameSurfaceColors 和帧图片
@@ -87,7 +163,7 @@ func frameModel(t *testing.T, width int, height int) *model {
 func TestFrameSnapshot(t *testing.T) {
 	for _, current := range frameSnapshotCases {
 		t.Run(current.name, func(t *testing.T) {
-			ui := frameModel(t, current.width, current.height)
+			ui := frameCaseModel(t, current)
 			got := normalizeFrameText(ansi.Strip(ui.viewBase()))
 			path := filepath.Join("testdata", "frames", current.name+".txt")
 			if *updateFrames {
@@ -144,7 +220,7 @@ func TestDumpFramePNG(t *testing.T) {
 	background := hexToRGBA(t, terminalBackground())
 
 	for _, current := range frameSnapshotCases {
-		ui := frameModel(t, current.width, current.height)
+		ui := frameCaseModel(t, current)
 		cells := parseFrameCells(ui.viewBase(), foreground, background)
 		path := filepath.Join(directory, current.name+".png")
 		writeFramePNG(t, path, cells)

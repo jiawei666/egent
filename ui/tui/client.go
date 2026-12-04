@@ -23,8 +23,18 @@ type Client interface {
 		ctx context.Context,
 		sessionID string,
 	) (*runtime.SessionSubscription, error)
-	// ListSessions 返回最近更新的历史会话。
-	ListSessions(ctx context.Context, limit int) ([]domain.Session, error)
+	// ListSessionEntries 返回最近更新的历史会话及其轮次状态。
+	ListSessionEntries(
+		ctx context.Context,
+		limit int,
+	) ([]runtime.SessionEntry, error)
+	// CloseSession 关闭一个会话，关闭后它不再出现在会话列表里。
+	CloseSession(ctx context.Context, sessionID string) error
+	// SessionOccupancy 返回会话是否正被另一个进程的轮次占用。
+	SessionOccupancy(
+		ctx context.Context,
+		sessionID string,
+	) (runtime.SessionOccupancy, error)
 	// LoadSession 返回历史会话及其原始消息。
 	LoadSession(ctx context.Context, sessionID string) (runtime.SessionSnapshot, error)
 	// SessionTree 返回当前会话所在根会话及全部子代理会话，并带上轮次状态。

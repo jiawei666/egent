@@ -62,17 +62,18 @@ const (
 
 // A3 快捷键帮助文案，保持英文界面骨架。
 const (
-	textHelpTitle   = "Keyboard"
-	textHelpSend    = "send message"
-	textHelpNewline = "insert a newline"
-	textHelpImage   = "attach a clipboard image or paste clipboard text"
-	textHelpStop    = "interrupt the running turn"
-	textHelpQueue   = "queue the draft / complete a slash command"
-	textHelpSlash   = "open the slash command menu"
-	textHelpScroll  = "scroll the transcript"
-	textHelpJump    = "jump to the transcript start or end"
-	textHelpCopy    = "select interface text and copy on release"
-	textHelpQuit    = "clear the draft, then quit on the next press"
+	textHelpTitle    = "Keyboard"
+	textHelpSend     = "send message"
+	textHelpNewline  = "insert a newline"
+	textHelpImage    = "attach a clipboard image or paste clipboard text"
+	textHelpStop     = "interrupt the running turn"
+	textHelpTab      = "switch sessions or complete a slash command"
+	textHelpSessions = "switch to another session"
+	textHelpSlash    = "open the slash command menu"
+	textHelpScroll   = "scroll the transcript"
+	textHelpJump     = "jump to the transcript start or end"
+	textHelpCopy     = "select interface text and copy on release"
+	textHelpQuit     = "clear the draft, then quit on the next press"
 )
 
 // A6 底部上下文占用提示。
@@ -85,14 +86,8 @@ const (
 const (
 	textSlashCommandClear      = "清空当前界面并开始新会话"
 	textSlashCommandCompact    = "把较早的历史压缩成检查点摘要"
-	textSlashCommandResume     = "恢复历史会话"
-	textSlashResumeTitle       = "恢复会话"
-	textSlashSessionsLoading   = "正在加载历史会话…"
-	textSlashSessionResuming   = "正在恢复会话…"
-	textSlashNoSessions        = "没有可恢复的历史会话"
+	textSlashSessionResuming   = "正在切换会话…"
 	textSlashCommandsHint      = "↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭"
-	textSlashSessionsHint      = "↑↓ 选择 · Enter 恢复 · Esc 返回"
-	textSlashBusy              = "当前轮次运行中，无法恢复会话"
 	textSlashClearBusy         = "当前轮次运行中，无法开始新会话"
 	textSlashCompactBusy       = "当前轮次运行中，无法压缩上下文"
 	textSlashCommandBusySuffix = "（运行中不可用）"
@@ -108,11 +103,35 @@ const (
 	textSlashSubagentTitle     = "Agent 会话"
 	textSlashSubagentsLoading  = "正在加载代理会话…"
 	textSlashNoSubagents       = "还没有可显示的代理会话"
-	textSlashSubagentsHint     = "● 运行中 · ○ 空闲 · ↑↓ 选择 · Enter 切换 · Esc 返回"
+	textSlashSubagentsHint     = "· 运行中 · ↑↓ 选择 · Enter 切换 · Esc 关闭"
 	textSlashSubagentMain      = "main"
 	textSlashSubagentChild     = "sub"
 	textSlashSubagentRunning   = "运行中"
 	textSlashSubagentCurrent   = "当前"
+)
+
+// 会话切换器与跨进程占用文案。
+const (
+	textSwitcherTitle            = "切换会话"
+	textSwitcherNewSession       = "+ 新建会话"
+	textSwitcherNewSessionTitle  = "切换会话 · 新建"
+	textSwitcherDirectoryHint    = "Tab 补全 · Enter 新建 · Esc 返回"
+	textSwitcherDirectoryLabel   = "工作目录"
+	textSwitcherDirectoryEmpty   = "目录不能为空"
+	textSwitcherDirectoryMissing = "目录不存在：%s"
+	textSwitcherTitleFormat      = "切换会话 · %d 个项目"
+	textSwitcherLoading          = "正在加载会话…"
+	textSwitcherSwitching        = "正在切换会话…"
+	textSwitcherHint             = "↑↓ 选择 · Enter 切换 · Delete 关闭 · Esc 收起"
+	textSwitcherClosedFormat     = "已关闭会话「%s」"
+	textSwitcherCurrent          = "当前"
+	textSwitcherTurnCount        = "%d轮"
+	textSessionRunningMark       = "·"
+	textSessionStatusBlank       = " "
+	textSwitcherUnknownDirectory = "未记录目录"
+	textSessionOccupiedLine      = "会话正被另一个进程占用（pid %d），只能查看历史"
+	textSessionOccupiedRetry     = " · Ctrl+R 重新检查"
+	textSessionOccupiedNotice    = "这个会话正被另一个进程运行，无法发送消息"
 )
 
 // B4 工具活动文案。

@@ -379,10 +379,12 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 		return nil, fmt.Errorf("create subagent: %w", err)
 	}
 
+	// 会话占用仓储落在 SQLite 上：多个 egent 进程共用数据库时能互相避让。
 	manager := runtime.NewManagerWithRepositories(
 		a.db.Sessions,
 		a.db.Messages,
 		a.db.Compactions,
+		a.db.Leases,
 	)
 	for _, registration := range []runtime.AgentRegistration{
 		{

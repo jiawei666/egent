@@ -36,12 +36,12 @@
 | `skills/` | Agent Skills 发现、`SKILL.md` frontmatter 解析、技能清单渲染和 `skill` 工具；只依赖标准库和 `domain`。 |
 | `mcp/` | MCP 客户端：stdio 与 streamable HTTP 连接、工具命名、结果投影和连接关闭。 |
 | `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩和会话恢复；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩和 `Tab` 会话切换器；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
 | `storage/sqlite/migration/` | Goose 迁移执行器；版本化 SQL 放在 `migrations/`，通过 `go:embed` 嵌入。 |
-| `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`；存放表映射与读写实现。 |
+| `storage/sqlite/repository/` | 平铺的实体仓储：`session.go`、`message.go`、`compaction.go`、`session_lease.go`；存放表映射与读写实现。 |
 | `pkg/errors/` | 跨包匹配的哨兵错误，包名为 `apperrors`。 |
 | `pkg/imageproc/` | 图片解码、尺寸预算、缩放和 data URL 编码；供 TUI 与工具共用。 |
 | `pkg/workspace/` | 仓库根目录定位与「根目录到当前目录」的逐层展开；供 `prompts` 与 `skills` 共用。 |
@@ -94,8 +94,17 @@
   按退避整体重试，避免一次瞬时锁冲突让整条轮次失败。
 - 所有表都不使用外键，不通过 `FOREIGN KEY`、`REFERENCES` 或
   `ON DELETE CASCADE` 维护依赖关系。对象依赖由应用层显式处理。
+- 跨进程轮次协调使用 `session_leases` 表：一个进程启动轮次前取得会话占用，
+  每 5 秒刷新心跳，轮次结束释放；20 秒没有心跳视为持有者已退出，可被其他进程
+  接管。占用只覆盖正在执行的轮次，不限制其他进程读取历史；TUI 打开被占用的
+  会话时封住输入框并显示占用进程号，只保留滚动、切会话、退出和 `Ctrl+R` 主动
+  重新检查，不做后台轮询。跨进程识别统一走
+  `SessionLeaseRepository`，不引入文件锁或额外的 daemon。
+- 占用表只按会话记账，不记录轮次：同一会话在进程内只允许一个轮次，由
+  `Manager` 的内存名额保证，重复启动返回 `ErrRuntimeSessionBusy`；因此表里不需要
+  栅栏标记，轮次结束按 `session + owner` 释放即可。
 - 按实体使用 `SessionRepository`、`MessageRepository`、
-  `CompactionRepository`。沿用这些接口，不重新增加泛化的 `History` 聚合层，
+  `CompactionRepository`、`SessionLeaseRepository`。沿用这些接口，不重新增加泛化的 `History` 聚合层，
   也不为当前单一 SQLite 实现扩展通用存储框架。
 - 一个实体表的行映射和读写方法放在同一个仓储文件，方法挂在对应的
   `SessionStore`、`MessageStore` 等结构体上。所有仓储放在同一平铺目录，
@@ -156,6 +165,10 @@
 - Agent 发布模型增量前合并连续同类型 delta：首条立即发送，后续按约 40ms
   或 256 字节的阈值发送，并在步骤或轮次终态前强制 flush。TUI 按批消费会话
   事件，每个批次只重绘一次，避免慢渲染让订阅者积压。
+- 同一会话在同一进程内只允许一个轮次：`StartTurn` 拿不到名额（已有启动中的
+  轮次或运行中的轮次，由内存名额 `sessionStarts` 与 `turnHandles` 判断）时直接
+  返回 `ErrRuntimeSessionBusy`，不排队、不改义成插话，由调用方提示；Agent 在写出
+  收尾正文、即将结束轮次前会再检查一次收件箱，模型生成期间到达的插话因此不会丢。
 - 当前架构只有 `main` 和 `sub` 两层 Agent。`subagent` 工具只注册给主 Agent，
   子 Agent 不能再创建子 Agent；Runtime 的 `StartSubagent` 会拒绝在子轮次里
   继续启动子轮次，不要为子 Agent 增加委托入口或嵌套能力。`SessionTree` 只
@@ -173,6 +186,17 @@
   `closed_at` 并取消运行中的轮次，不删除只追加的消息历史。
 - `/subagent` 展示根主会话和全部未关闭子代理会话，从子会话打开也能切回主会话；
   列表按秒刷新轮次状态，运行中显示实心圆点。
+- 会话切换器由 `Tab` 唤出，`Tab` 或 `Esc` 关闭。`Tab` 只做两件事：斜杠菜单
+  可见时补全命令，其余情况开关切换器；它不发送也不排队草稿。列表按
+  `WorkingDir` 分组、按更新时间倒序，当前会话只展示不可选，子代理会话仍走
+  `/subagent`；运行中的会话用从暗到亮脉冲的圆点标记，面板高度随终端高度增长。
+  切换不中断原会话的轮次，界面沿用列表里的轮次状态以便直接取消或排队。
+  列表第一行固定是「新建会话」：选中后输入会话目录（默认当前目录，`Tab` 按目录
+  补全并补上尾部斜杠，`Esc` 退回列表并恢复原草稿），目录输入复用输入框但换成
+  强调色下划线并加「工作目录」标签，确认后按该目录开始一个空会话，仍沿用懒创建。`Delete` 关闭选中会话，只写 `closed_at` 并停止它在本进程的轮次，关闭后不再
+  出现在列表里，只能查看历史；结果只以面板内约 2 秒的临时提示表达，不写
+  transcript；`Esc` 在斜杠菜单和会话列表里直接收起整层，不
+  退回上一层菜单。
 - 退出终端有两条路径：`ctrl+c` 在输入框有草稿（含已附加图片）时只清空草稿，
   草稿为空时才结束进程；`/exit` 命令直接退出。两者在轮次运行中同样可用。
 
@@ -333,7 +357,9 @@
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/slash.go`。 |
 | 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`app/`、`ui/tui/slash.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`agent/compact.go`、`runtime/compact.go`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`、`ui/tui/slash.go` 的 `/compact`。 |
-| 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、会话恢复、工具长输出、文件 diff 和窄屏布局。 |
+| 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、工具长输出、文件 diff 和窄屏布局。 |
+| 修改会话切换器 | `ui/tui/switcher.go`、`ui/tui/slash.go`、`ui/tui/model.go` 的 `handleKey`/`Update`、`ui/tui/client.go`、`runtime/session_tree.go`（`SessionEntry`）、`runtime/session.go`（`ListSessionEntries`）；验证 Tab 优先级、按目录分组、当前会话不可选、脉冲圆点、切换后沿用运行中轮次状态，并跑 `go test ./ui/tui -update-frames` 复查整帧排版。 |
+| 修改跨进程会话占用 | `domain/repository.go`、`storage/sqlite/repository/session_lease.go`、SQL 迁移、`runtime/lease.go`、`runtime/runtime.go` 的 `startTurn`、`app/app.go`；验证占用冲突、心跳刷新、轮次结束释放、过期接管和界面只读提示。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`.agents/skills/egent-npm-release/SKILL.md`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`；每轮发布结束后清理 `npm/packages/*/bin/` 与 `npm/*.tgz`。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`app/`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
 

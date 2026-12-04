@@ -4,16 +4,21 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jiawei666/egent/domain"
 )
 
-// SessionEntry 描述子代理列表中的一个会话及其最近轮次状态。
+// SessionEntry 描述会话列表中的一个会话及其最近轮次状态。
 type SessionEntry struct {
 	// Session 是会话元数据。
 	Session domain.Session
 	// Status 是会话最近一个轮次的状态；没有轮次时为空。
 	Status TurnStatus
+	// TurnID 是本进程内该会话运行中轮次的标识；空闲时为空。
+	TurnID string
+	// StartedAt 是运行中轮次的开始时间；空闲时为零值。
+	StartedAt time.Time
 }
 
 // SessionTree 返回当前会话所在根会话及其全部尚未关闭的子代理会话。
@@ -57,17 +62,24 @@ func (m *Manager) SessionTree(
 		return nil, fmt.Errorf("runtime: list child sessions: %w", err)
 	}
 	entries := make([]SessionEntry, 0, len(children)+1)
-	entries = append(entries, SessionEntry{
-		Session: root,
-		Status:  m.sessionTurnStatus(root.ID),
-	})
+	entries = append(entries, m.sessionEntry(root))
 	for _, child := range children {
-		entries = append(entries, SessionEntry{
-			Session: child,
-			Status:  m.sessionTurnStatus(child.ID),
-		})
+		entries = append(entries, m.sessionEntry(child))
 	}
 	return entries, nil
+}
+
+// sessionEntry 组合会话元数据与本进程内的轮次状态。
+func (m *Manager) sessionEntry(session domain.Session) SessionEntry {
+	entry := SessionEntry{
+		Session: session,
+		Status:  m.sessionTurnStatus(session.ID),
+	}
+	if handle := m.latestRunningTurn(session.ID); handle != nil {
+		entry.TurnID = handle.info.TurnID
+		entry.StartedAt = handle.startedAt
+	}
+	return entry
 }
 
 // sessionTurnStatus 返回会话最近一个轮次的状态。

@@ -128,7 +128,7 @@ func TestSessionRestoresPersistedAgentAndTools(t *testing.T) {
 		}
 	}
 
-	first := NewManagerWithRepositories(repository, nil, nil)
+	first := NewManagerWithRepositories(repository, nil, nil, nil)
 	registerAgents(first)
 	created, err := first.CreateSession(context.Background(), CreateSessionRequest{
 		ID:        "session-child",
@@ -143,7 +143,7 @@ func TestSessionRestoresPersistedAgentAndTools(t *testing.T) {
 		t.Fatalf("created tool refs = %#v, want read,grep", created.ToolRefs)
 	}
 
-	restarted := NewManagerWithRepositories(repository, nil, nil)
+	restarted := NewManagerWithRepositories(repository, nil, nil, nil)
 	registerAgents(restarted)
 	handle, err := restarted.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-child",
@@ -232,7 +232,7 @@ func TestSessionRestoreSkipsMissingTools(t *testing.T) {
 			},
 		},
 	}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 	model := newSessionHistoryLLM()
 	tools := newSessionTestRegistry(t, "read", "grep")
 	testAgent := newSessionTestAgent(t, model, tools)
@@ -280,7 +280,7 @@ func TestSessionRestoresExplicitEmptyTools(t *testing.T) {
 			},
 		},
 	}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 	model := newSessionHistoryLLM()
 	tools := newSessionTestRegistry(t, "read")
 	testAgent := newSessionTestAgent(t, model, tools)
@@ -381,7 +381,7 @@ func TestStartTurnRejectsSessionWithoutAgent(t *testing.T) {
 			"session-without-agent": {ID: "session-without-agent"},
 		},
 	}
-	manager := NewManagerWithRepositories(repository, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil)
 	testAgent := newSessionTestAgent(
 		t,
 		newSessionHistoryLLM(),

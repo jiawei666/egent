@@ -413,6 +413,11 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					// 步骤已完成，但轮次未结束；空结果让循环继续调用模型。
 					return StepResult{}, nil
 				}
+				// 收尾前再看一眼收件箱：模型写这段正文期间到达的插话不能丢，
+				// 有输入就继续下一步，由模型把它们一并处理。
+				if input.Inbox.HasNextStep() {
+					return StepResult{}, nil
+				}
 				return StepResult{
 					Done: true,
 					Result: domain.TurnResult{
