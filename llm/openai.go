@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -76,6 +77,10 @@ func (client *OpenAI) Generate(ctx context.Context, request domain.LLMRequest) (
 }
 
 // Stream 执行 Responses 流式请求并转发文本与推理增量。
+//
+// 按协议，response.completed 携带的完整响应才是最终结果，但部分网关会在收尾
+// 事件里丢掉 output。这里同时累积流内的输出项与已转发文本，只在最终响应没有
+// 可交付内容时用它补齐，避免已经流出的正文和工具调用被整轮丢弃。
 func (client *OpenAI) Stream(
 	ctx context.Context,
 	request domain.LLMRequest,
@@ -93,6 +98,7 @@ func (client *OpenAI) Stream(
 	defer stream.Close()
 
 	var final *responses.Response
+	streamed := newOpenAIStreamResult()
 	for stream.Next() {
 		event := stream.Current()
 		switch value := event.AsAny().(type) {
@@ -100,6 +106,7 @@ func (client *OpenAI) Stream(
 			if err := emitOpenAIDelta(onDelta, domain.LLMDelta{Text: value.Delta}); err != nil {
 				return domain.LLMResponse{}, err
 			}
+			streamed.addText(value.Delta)
 		case responses.ResponseReasoningSummaryTextDeltaEvent:
 			if err := emitOpenAIDelta(
 				onDelta,
@@ -111,6 +118,8 @@ func (client *OpenAI) Stream(
 			if err := emitOpenAIDelta(onDelta, domain.LLMDelta{Reasoning: value.Delta}); err != nil {
 				return domain.LLMResponse{}, err
 			}
+		case responses.ResponseOutputItemDoneEvent:
+			streamed.addItem(value.OutputIndex, value.Item)
 		case responses.ResponseCompletedEvent:
 			response := value.Response
 			final = &response
@@ -152,7 +161,103 @@ func (client *OpenAI) Stream(
 	if err := openAIResponseError(*final); err != nil {
 		return domain.LLMResponse{}, err
 	}
-	return openAIDomainResponse(final, client.location)
+
+	response := *final
+	if len(response.Output) == 0 {
+		response.Output = streamed.items()
+	}
+	result, err := openAIDomainResponse(&response, client.location)
+	if err != nil {
+		return domain.LLMResponse{}, err
+	}
+	if !openAIHasAnswer(result.Message.Parts) {
+		if text := streamed.textValue(); text != "" {
+			result.Message.Parts = append(
+				result.Message.Parts,
+				domain.TextPart{Text: text},
+			)
+		}
+	}
+	if !openAIHasAnswer(result.Message.Parts) {
+		return domain.LLMResponse{}, fmt.Errorf(
+			"openai: stream response %s has no text, tool calls, or search results",
+			response.ID,
+		)
+	}
+	return result, nil
+}
+
+// openAIStreamResult 累积流式输出，用于最终响应缺少输出时补齐内容。
+type openAIStreamResult struct {
+	// itemsByIndex 按输出序号保存 response.output_item.done 给出的完整输出项。
+	itemsByIndex map[int64]responses.ResponseOutputItemUnion
+	// text 保存已经转发给调用方的文本增量。
+	text strings.Builder
+}
+
+// newOpenAIStreamResult 创建流式输出累积器。
+func newOpenAIStreamResult() *openAIStreamResult {
+	return &openAIStreamResult{
+		itemsByIndex: make(map[int64]responses.ResponseOutputItemUnion),
+	}
+}
+
+// addText 追加一段已经转发的文本增量。
+func (result *openAIStreamResult) addText(delta string) {
+	result.text.WriteString(delta)
+}
+
+// addItem 记录一个已完成的输出项。
+func (result *openAIStreamResult) addItem(
+	index int64,
+	item responses.ResponseOutputItemUnion,
+) {
+	result.itemsByIndex[index] = item
+}
+
+// items 按输出序号返回累积到的输出项，保持与模型输出一致的原顺序。
+func (result *openAIStreamResult) items() []responses.ResponseOutputItemUnion {
+	if len(result.itemsByIndex) == 0 {
+		return nil
+	}
+	indexes := make([]int64, 0, len(result.itemsByIndex))
+	for index := range result.itemsByIndex {
+		indexes = append(indexes, index)
+	}
+	sort.Slice(indexes, func(left, right int) bool {
+		return indexes[left] < indexes[right]
+	})
+	items := make([]responses.ResponseOutputItemUnion, 0, len(indexes))
+	for _, index := range indexes {
+		items = append(items, result.itemsByIndex[index])
+	}
+	return items
+}
+
+// textValue 返回累积到的完整文本。
+func (result *openAIStreamResult) textValue() string {
+	return result.text.String()
+}
+
+// openAIHasAnswer 报告输出分段中是否有可交付内容：正文、工具调用或搜索结果。
+func openAIHasAnswer(parts []domain.ContentPart) bool {
+	for _, part := range parts {
+		switch value := part.(type) {
+		case domain.TextPart:
+			if strings.TrimSpace(value.Text) != "" {
+				return true
+			}
+		case *domain.TextPart:
+			if value != nil && strings.TrimSpace(value.Text) != "" {
+				return true
+			}
+		case domain.ToolCallPart, *domain.ToolCallPart:
+			return true
+		case domain.WebSearchPart, *domain.WebSearchPart:
+			return true
+		}
+	}
+	return false
 }
 
 // params 把领域请求转换为 OpenAI Responses 参数。

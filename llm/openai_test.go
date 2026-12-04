@@ -1,10 +1,16 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/domain"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
@@ -324,4 +330,196 @@ func TestOpenAIOutputMarksInvalidToolCallsWhenComplete(t *testing.T) {
 	if text != "safe text" {
 		t.Fatalf("text = %q, want safe text", text)
 	}
+}
+
+// TestOpenAIStreamUsesOutputItemsWhenFinalOutputEmpty 验证收尾事件丢失输出时，
+// 会用流内累积的输出项补齐正文，而不是返回空消息。
+func TestOpenAIStreamUsesOutputItemsWhenFinalOutputEmpty(t *testing.T) {
+	server := newOpenAISSEServer(t,
+		`{"type":"response.created","response":{"id":"resp_1","created_at":1,"model":"test-model","status":"in_progress","output":[]}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}`,
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"pong"}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"pong","annotations":[]}]}}`,
+		`{"type":"response.completed","response":{"id":"resp_1","created_at":1,"model":"test-model","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
+	)
+
+	var deltas strings.Builder
+	response, err := newStreamTestClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		func(delta domain.LLMDelta) error {
+			deltas.WriteString(delta.Text)
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	if text := textOfParts(response.Message.Parts); text != "pong" {
+		t.Fatalf("message text = %q, want pong", text)
+	}
+	if response.StopReason != domain.LLMStopReasonEndTurn {
+		t.Fatalf("stop reason = %q, want end_turn", response.StopReason)
+	}
+	if deltas.String() != "pong" {
+		t.Fatalf("streamed deltas = %q, want pong", deltas.String())
+	}
+	if response.Usage.OutputTokens != 5 {
+		t.Fatalf("output tokens = %d, want 5", response.Usage.OutputTokens)
+	}
+}
+
+// TestOpenAIStreamKeepsToolCallsWhenFinalOutputEmpty 验证收尾事件丢失输出时，
+// 流内累积的工具调用不会被丢弃。
+func TestOpenAIStreamKeepsToolCallsWhenFinalOutputEmpty(t *testing.T) {
+	server := newOpenAISSEServer(t,
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"先看工作区"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"bash","arguments":"{\"command\":\"git status\"}"}}`,
+		`{"type":"response.completed","response":{"id":"resp_2","created_at":1,"model":"test-model","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}`,
+	)
+
+	response, err := newStreamTestClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	if response.StopReason != domain.LLMStopReasonToolCalls {
+		t.Fatalf("stop reason = %q, want tool_calls", response.StopReason)
+	}
+	calls := 0
+	for _, part := range response.Message.Parts {
+		call, ok := part.(domain.ToolCallPart)
+		if !ok {
+			continue
+		}
+		calls++
+		if call.CallID != "call_1" || call.Name != "bash" {
+			t.Fatalf("tool call = %+v", call)
+		}
+		if string(call.Arguments) != `{"command":"git status"}` {
+			t.Fatalf("tool arguments = %s", call.Arguments)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("tool call count = %d, want 1", calls)
+	}
+}
+
+// TestOpenAIStreamFallsBackToDeltasWhenOutputItemsMissing 验证连输出项都没有时，
+// 用已经转发的文本增量补齐正文。
+func TestOpenAIStreamFallsBackToDeltasWhenOutputItemsMissing(t *testing.T) {
+	server := newOpenAISSEServer(t,
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"你好"}`,
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"！"}`,
+		`{"type":"response.completed","response":{"id":"resp_3","created_at":1,"model":"test-model","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}}`,
+	)
+
+	response, err := newStreamTestClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	if text := textOfParts(response.Message.Parts); text != "你好！" {
+		t.Fatalf("message text = %q, want 你好！", text)
+	}
+}
+
+// TestOpenAIStreamFailsOnEmptyResponse 验证既没有输出项也没有文本增量时直接报错，
+// 不再静默结束轮次。
+func TestOpenAIStreamFailsOnEmptyResponse(t *testing.T) {
+	server := newOpenAISSEServer(t,
+		`{"type":"response.completed","response":{"id":"resp_4","created_at":1,"model":"test-model","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}`,
+	)
+
+	_, err := newStreamTestClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err == nil {
+		t.Fatal("Stream() error = nil, want empty output error")
+	}
+	if !strings.Contains(err.Error(), "has no text, tool calls, or search results") {
+		t.Fatalf("Stream() error = %v", err)
+	}
+}
+
+// TestOpenAIStreamKeepsWebSearchOnlyResponse 验证只返回搜索结果时不当作空响应报错。
+func TestOpenAIStreamKeepsWebSearchOnlyResponse(t *testing.T) {
+	server := newOpenAISSEServer(t,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"egent"}}}`,
+		`{"type":"response.completed","response":{"id":"resp_5","created_at":1,"model":"test-model","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":6,"total_tokens":16}}}`,
+	)
+
+	response, err := newStreamTestClient(t, server.URL).Stream(
+		context.Background(),
+		retryTestRequest(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	searches := 0
+	for _, part := range response.Message.Parts {
+		if search, ok := part.(domain.WebSearchPart); ok {
+			searches++
+			if search.Query != "egent" {
+				t.Fatalf("search query = %q", search.Query)
+			}
+		}
+	}
+	if searches != 1 {
+		t.Fatalf("search part count = %d, want 1", searches)
+	}
+}
+
+// newOpenAISSEServer 创建按固定事件序列返回 Responses 流式响应的测试服务器。
+func newOpenAISSEServer(t *testing.T, events ...string) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		_ *http.Request,
+	) {
+		writer.Header().Set("Content-Type", "text/event-stream")
+		writer.WriteHeader(http.StatusOK)
+		for _, event := range events {
+			if _, err := io.WriteString(writer, "data: "+event+"\n\n"); err != nil {
+				t.Errorf("write stream event: %v", err)
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newStreamTestClient 创建指向测试服务器的 OpenAI 客户端。
+func newStreamTestClient(t *testing.T, baseURL string) *OpenAI {
+	t.Helper()
+
+	restoreLLMConfig(t, config.ProviderOpenAI, baseURL)
+	client, err := NewOpenAI()
+	if err != nil {
+		t.Fatalf("NewOpenAI() error = %v", err)
+	}
+	client.location = time.UTC
+	return client
+}
+
+// textOfParts 拼接消息分段里的正文。
+func textOfParts(parts []domain.ContentPart) string {
+	var text strings.Builder
+	for _, part := range parts {
+		if value, ok := part.(domain.TextPart); ok {
+			text.WriteString(value.Text)
+		}
+	}
+	return text.String()
 }
