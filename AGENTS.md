@@ -280,8 +280,7 @@
   `EGENT_` 变量时只读 `.env` 和进程环境变量，不读取也不创建用户配置；否则读取
   `~/.egent/config.json`，缺失时自动生成模板。进程环境变量在两种模式下都优先。
   用户配置文件用 JSON，由 `config/home.go` 固定定位到 `~/.egent`、生成模板和
-  严格解析，未知字段直接报错；解析前会剥掉 `//` 行注释，模板用它说明可留空的
-  字段，用户也可以自己加行注释。新增配置同步更新 `config/item.go`、
+  严格解析，未知字段直接报错。新增配置同步更新 `config/item.go`、
   `config/home.go`、加载与校验逻辑、`.env.example`、`README.md` 及对应测试；
   `domain` 和核心循环不自行读取环境变量。
 - 联网搜索使用提供商原生服务端工具：OpenAI Responses 的 `web_search`、
