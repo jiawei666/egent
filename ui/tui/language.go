@@ -108,6 +108,15 @@ const (
 	textSlashSubagentChild     = "sub"
 	textSlashSubagentRunning   = "运行中"
 	textSlashSubagentCurrent   = "当前"
+
+	textSlashCommandModel          = "切换运行模型（下一轮生效）"
+	textSlashModelTitle            = "选择模型"
+	textSlashModelHint             = "↑↓ 选择 · Enter 切换 · Esc 关闭"
+	textSlashModelCurrentSuffix    = "（当前）"
+	textSlashModelSwitched         = "已切换模型：%s"
+	textSlashModelSwitchedNextTurn = "已切换模型：%s（当前轮次结束后生效）"
+	textSlashModelUnavailable      = "本次启动没有可切换的模型列表"
+	textSlashModelNoChoices        = "提供商没有返回可用模型，可用 EGENT_LLM_MODEL 指定"
 )
 
 // 会话切换器与跨进程占用文案。

@@ -321,3 +321,74 @@ func TestLoadLLMFixedReasoningSummary(t *testing.T) {
 		)
 	}
 }
+
+// TestLoadLLMModelOptional 验证模型名可以留空，交给启动时的列表选择。
+func TestLoadLLMModelOptional(t *testing.T) {
+	clearEgentEnvironment(t)
+	t.Setenv("EGENT_TIMEZONE", "UTC")
+	t.Setenv("EGENT_LLM_PROVIDER", "openai")
+	t.Setenv("EGENT_LLM_API_KEY", "test-key")
+
+	loaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.LLM.Model != "" {
+		t.Fatalf("Model = %q, want empty", loaded.LLM.Model)
+	}
+	if loaded.LLM.ModelFromEnv {
+		t.Fatal("ModelFromEnv = true, want false without EGENT_LLM_MODEL")
+	}
+	if loaded.LLM.ContextWindow != DefaultContextWindow {
+		t.Fatalf(
+			"ContextWindow = %d, want %d",
+			loaded.LLM.ContextWindow,
+			DefaultContextWindow,
+		)
+	}
+}
+
+// TestLoadLLMSubagentModel 验证子 Agent 模型的来源和空值语义。
+func TestLoadLLMSubagentModel(t *testing.T) {
+	clearEgentEnvironment(t)
+	t.Setenv("EGENT_TIMEZONE", "UTC")
+	t.Setenv("EGENT_LLM_PROVIDER", "anthropic")
+	t.Setenv("EGENT_LLM_API_KEY", "test-key")
+
+	loaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.LLM.SubagentModel != "" {
+		t.Fatalf("SubagentModel = %q, want empty by default", loaded.LLM.SubagentModel)
+	}
+
+	t.Setenv("EGENT_LLM_SUBAGENT_MODEL", "claude-haiku-4-5")
+	loaded, err = Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.LLM.SubagentModel != "claude-haiku-4-5" {
+		t.Fatalf("SubagentModel = %q, want claude-haiku-4-5", loaded.LLM.SubagentModel)
+	}
+}
+
+// TestLoadLLMModelFromEnv 验证环境变量模型会被标记，启动时不被选中记录覆盖。
+func TestLoadLLMModelFromEnv(t *testing.T) {
+	clearEgentEnvironment(t)
+	t.Setenv("EGENT_TIMEZONE", "UTC")
+	t.Setenv("EGENT_LLM_PROVIDER", "openai")
+	t.Setenv("EGENT_LLM_MODEL", "gpt-5-codex")
+	t.Setenv("EGENT_LLM_API_KEY", "test-key")
+
+	loaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !loaded.LLM.ModelFromEnv {
+		t.Fatal("ModelFromEnv = false, want true with EGENT_LLM_MODEL")
+	}
+	if loaded.LLM.Model != "gpt-5-codex" {
+		t.Fatalf("Model = %q, want gpt-5-codex", loaded.LLM.Model)
+	}
+}

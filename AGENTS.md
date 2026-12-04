@@ -209,6 +209,15 @@
 
 - 模型窗口与输出硬上限属于 `domain.ModelLimits`，由调用方按实际模型能力
   提供；上下文配置只描述策略。新增模型时不能用裁剪比例代替模型能力信息。
+- 模型名不写死在配置里：启动时按「`EGENT_LLM_MODEL` > `~/.egent/state.json`
+  选中记录 > `config.json` 遗留的 `llm.model` > 提供商模型列表第一项」确定模型，
+  列表来自提供商 `/models`，取不到又没有任何候选时报错退出。选中记录写入
+  `state.json`（程序读写，不碰用户手写的 `config.json`），开发模式不读写它。
+  `llm.subagent_model` 为空时子 Agent 跟随主 Agent 当前模型。
+- TUI 的 `/model` 只改进程级选择，**下一轮生效**：正在运行的轮次按原模型跑完，
+  不在一轮内跨模型续写推理数据。模型窗口按每次 `contextmgr` 调用传入
+  （`domain.ModelLimits`），管理器实例和估算校准不重建；限制变化时重置估算
+  校准倍率。
 - 上下文窗口由 `config` 的内置模型表按模型名解析。主流模型族在
   `model_catalog.go` 中校准；其余模型使用 `model_catalog_generated.go` 的
   models.dev 完整快照。查询时先匹配校准模型族和内部路由，再查精确 ID；

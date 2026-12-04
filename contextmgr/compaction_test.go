@@ -90,6 +90,7 @@ func TestPrepareRequestWithCompactionReplacesOldMessages(t *testing.T) {
 			RuntimeContext:     "runtime context",
 			Messages:           messages,
 		},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -186,6 +187,7 @@ func TestPrepareRequestWithCompactionFallsBackWhenSummaryFails(t *testing.T) {
 	preparation, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -279,6 +281,7 @@ func TestCompactRetainsRecentTurns(t *testing.T) {
 	preparation, err := manager.CompactSession(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -338,6 +341,7 @@ func TestCompactWithoutOlderTurnsKeepsHistory(t *testing.T) {
 				Parts:        []domain.ContentPart{domain.TextPart{Text: "only turn"}},
 			},
 		}},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -401,6 +405,7 @@ func TestCompactShrinksRetainedTurnsUnderBudget(t *testing.T) {
 	preparation, err := manager.CompactSession(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -441,6 +446,7 @@ func TestCompactSingleTurnKeepsHistory(t *testing.T) {
 			Role:         domain.RoleUser,
 			Parts:        []domain.ContentPart{domain.TextPart{Text: "only turn"}},
 		}}},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -493,6 +499,7 @@ func TestCompactRetainBudgetCapsRetainedTurns(t *testing.T) {
 	preparation, err := manager.CompactSession(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -555,6 +562,7 @@ func TestCompactSessionRetainsHalfOfHistory(t *testing.T) {
 	preparation, err := manager.CompactSession(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {
@@ -617,6 +625,7 @@ func TestCompactSessionSkipsHistoryTooSmallToCompress(t *testing.T) {
 	preparation, err := manager.CompactSession(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		summarizer,
 	)
 	if err != nil {

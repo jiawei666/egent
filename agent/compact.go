@@ -25,6 +25,7 @@ func (a *ReActAgent) prepareContext(
 	prepared, err := a.config.ContextManager.PrepareRequestWithCompaction(
 		ctx,
 		a.contextRequest(workingDirectory, messages, tools),
+		a.config.ModelLimits,
 		a.config.Summarizer,
 	)
 	if err != nil {
@@ -60,6 +61,7 @@ func (a *ReActAgent) Compact(
 	prepared, err := a.config.ContextManager.CompactSession(
 		ctx,
 		a.contextRequest("", messages, tools),
+		a.config.ModelLimits,
 		a.config.Summarizer,
 	)
 	if err != nil {

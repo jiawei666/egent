@@ -126,11 +126,11 @@ func DefaultTemplate() string {
 	settings := fileSettings{
 		TimeZone: ptr("local"),
 		LLM: fileLLMSettings{
-			Provider:  ptr(string(ProviderOpenAI)),
-			Model:     ptr(""),
-			APIKey:    ptr(""),
-			BaseURL:   ptr(""),
-			WebSearch: ptr(false),
+			Provider:      ptr(string(ProviderOpenAI)),
+			SubagentModel: ptr(""),
+			APIKey:        ptr(""),
+			BaseURL:       ptr(""),
+			WebSearch:     ptr(false),
 		},
 		Storage: fileStorageSettings{
 			Database: ptr(shortenHome(filepath.Join(dir, "egent.db"))),
@@ -194,8 +194,11 @@ type fileSettings struct {
 type fileLLMSettings struct {
 	// Provider 是模型提供商。
 	Provider *string `json:"provider"`
-	// Model 是模型名称。
-	Model *string `json:"model"`
+	// Model 是遗留的手写模型名；模板不再生成，仅在环境变量和本机选中记录
+	// 都没有值时作为启动初始值。
+	Model *string `json:"model,omitempty"`
+	// SubagentModel 是子 Agent 使用的模型，留空时跟随主 Agent 的当前模型。
+	SubagentModel *string `json:"subagent_model"`
 	// APIKey 是模型访问密钥。
 	APIKey *string `json:"api_key"`
 	// BaseURL 是可选的自定义接口地址。

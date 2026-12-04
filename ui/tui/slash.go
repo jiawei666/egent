@@ -34,6 +34,8 @@ const (
 	slashMenuSubagentsLoading
 	// slashMenuSubagents 表示正在查看当前会话的子代理会话。
 	slashMenuSubagents
+	// slashMenuModels 表示正在选择运行模型。
+	slashMenuModels
 )
 
 // slashCommandGroup 是斜杠菜单中的命令分组。
@@ -77,6 +79,12 @@ func defaultSlashCommands() []slashCommand {
 			description: textSlashCommandCompact,
 			group:       slashGroupSystem,
 			busyNotice:  textSlashCompactBusy,
+		},
+		{
+			name:         "model",
+			description:  textSlashCommandModel,
+			group:        slashGroupSystem,
+			allowRunning: true,
 		},
 		{
 			name:         "subagent",
@@ -198,7 +206,7 @@ func (m *model) skillSlashCommands() []slashCommand {
 func (m *model) slashMenuVisible() bool {
 	switch m.slashMode {
 	case slashMenuCommands, slashMenuResuming,
-		slashMenuSubagentsLoading, slashMenuSubagents:
+		slashMenuSubagentsLoading, slashMenuSubagents, slashMenuModels:
 		return true
 	default:
 		return false
@@ -230,6 +238,16 @@ func (m *model) moveSlashSelection(delta int) bool {
 			m.sessionSelection,
 			delta,
 			len(m.sessionChoices),
+		)
+		return true
+	case slashMenuModels:
+		if len(m.modelChoices) == 0 {
+			return true
+		}
+		m.modelSelection = wrapSelection(
+			m.modelSelection,
+			delta,
+			len(m.modelChoices),
 		)
 		return true
 	case slashMenuResuming, slashMenuSubagentsLoading:
@@ -272,6 +290,9 @@ func (m *model) closeSlashMenu(clearInput bool) {
 	m.sessionChoices = nil
 	m.sessionSelection = 0
 	m.sessionError = nil
+	m.modelChoices = nil
+	m.modelSelection = 0
+	m.modelError = nil
 	if clearInput {
 		m.composer.Reset()
 		m.resetInputHistoryNavigation()
@@ -325,6 +346,8 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			m.composer.Reset()
 			m.scrollTranscriptToBottom()
 			return m.loadSubagentTreeCommand()
+		case "model":
+			return m.openModelMenu()
 		case "exit":
 			return tea.Quit
 		default:
@@ -339,7 +362,72 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 		m.sessionError = nil
 		m.scrollTranscriptToBottom()
 		return m.switchSessionCommand(entry, resumeFromSubagent)
+	case slashMenuModels:
+		return m.acceptModelSelection()
 	}
+	return nil
+}
+
+// openModelMenu 打开模型选择面板。
+//
+// 只在应用层提供模型列表时可用；没有列表说明本次启动没能拉取到提供商
+// 模型，提示用户改用环境变量指定。
+func (m *model) openModelMenu() tea.Cmd {
+	m.composer.Reset()
+	if m.modelSwitcher == nil {
+		m.closeSlashMenu(true)
+		m.addNotice(textSlashModelUnavailable, "slash:model")
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+	choices := m.modelSwitcher.Models()
+	if len(choices) == 0 {
+		m.closeSlashMenu(true)
+		m.addNotice(textSlashModelNoChoices, "slash:model")
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+
+	m.slashMode = slashMenuModels
+	m.modelChoices = choices
+	m.modelSelection = 0
+	m.modelError = nil
+	current := m.modelSwitcher.CurrentModel()
+	for index, name := range choices {
+		if name == current {
+			m.modelSelection = index
+			break
+		}
+	}
+	m.scrollTranscriptToBottom()
+	return nil
+}
+
+// acceptModelSelection 切换当前选中的模型并刷新底部栏。
+//
+// 切换立即生效于下一轮；当前轮次已经在跑时提示“下一轮生效”，避免让人
+// 以为正在输出的内容会中途换模型。
+func (m *model) acceptModelSelection() tea.Cmd {
+	if len(m.modelChoices) == 0 || m.modelSwitcher == nil {
+		return nil
+	}
+	name := m.modelChoices[m.modelSelection]
+	if err := m.modelSwitcher.SetModel(name); err != nil {
+		m.modelError = err
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+
+	running := m.running || m.starting
+	m.modelName = m.modelSwitcher.CurrentModel()
+	m.contextWindow = m.modelSwitcher.CurrentContextWindow()
+	m.closeSlashMenu(true)
+	notice := fmt.Sprintf(textSlashModelSwitched, m.modelName)
+	if running {
+		notice = fmt.Sprintf(textSlashModelSwitchedNextTurn, m.modelName)
+	}
+	m.addNotice(notice, "slash:model")
+	m.scrollTranscriptToBottom()
 	return nil
 }
 
@@ -732,6 +820,44 @@ func (m *model) slashMenuView(width int) string {
 		}
 		lines = append(lines, prefix+m.theme.faint.Render(
 			ansi.Truncate(textSlashSubagentsHint, menuWidth, "…"),
+		))
+	case slashMenuModels:
+		lines = append(lines, prefix+m.theme.tool.Render(
+			ansi.Truncate(textSlashModelTitle, menuWidth, "…"),
+		))
+		if m.modelError != nil {
+			lines = append(lines, prefix+m.theme.error.Render(
+				ansi.Truncate(m.modelError.Error(), menuWidth, "…"),
+			))
+		}
+		current := ""
+		if m.modelSwitcher != nil {
+			current = m.modelSwitcher.CurrentModel()
+		}
+		start, end := commandChoiceWindow(m.modelSelection, len(m.modelChoices))
+		for index := start; index < end; index++ {
+			name := m.modelChoices[index]
+			line := "  " + name
+			if name == current {
+				line += " " + textSlashModelCurrentSuffix
+			}
+			if index == m.modelSelection {
+				line = "› " + name
+				if name == current {
+					line += " " + textSlashModelCurrentSuffix
+				}
+				lines = append(
+					lines,
+					m.slashSelectedLine(prefix, line, menuWidth),
+				)
+				continue
+			}
+			lines = append(lines, prefix+m.theme.muted.Render(
+				ansi.Truncate(line, menuWidth, "…"),
+			))
+		}
+		lines = append(lines, prefix+m.theme.faint.Render(
+			ansi.Truncate(textSlashModelHint, menuWidth, "…"),
 		))
 	}
 	return strings.Join(lines, "\n")

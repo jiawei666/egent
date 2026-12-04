@@ -20,6 +20,8 @@ type Config struct {
 	Dir string
 	// File 是实际读取的主配置文件路径，文件可能尚不存在。
 	File string
+	// DevMode 表示本次启动使用仓库内 .env，不读写用户配置目录下的状态文件。
+	DevMode bool
 	// TimeZone 是会话时间使用的时区。
 	TimeZone TimeZone
 	// LLM 是语言模型连接配置。
@@ -55,8 +57,13 @@ type TimeZone struct {
 type LLM struct {
 	// Provider 是当前使用的模型提供商。
 	Provider Provider
-	// Model 是请求使用的模型标识。
+	// Model 是启动时显式指定的模型；为空时由启动流程按本机选中记录和
+	// 提供商模型列表决定。
 	Model string
+	// ModelFromEnv 表示 Model 来自环境变量，启动时不再被本机选中记录覆盖。
+	ModelFromEnv bool
+	// SubagentModel 是子 Agent 使用的模型；为空时跟随主 Agent 的当前模型。
+	SubagentModel string
 	// ContextWindow 是从内置模型表解析出的上下文窗口 token 上限。
 	ContextWindow int
 	// MaxTokens 是单次响应固定的最大 token 数。

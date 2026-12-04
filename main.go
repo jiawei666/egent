@@ -66,13 +66,12 @@ func run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
-	return runTUI(ctx, cfg, application, manager)
+	return runTUI(ctx, application, manager)
 }
 
 // runTUI 启动终端界面，并把取消视为正常退出。
 func runTUI(
 	ctx context.Context,
-	cfg config.Config,
 	application *app.Application,
 	manager *runtime.Manager,
 ) error {
@@ -80,8 +79,9 @@ func runTUI(
 		AgentType:          domain.AgentTypeMain,
 		SessionTitle:       "New session",
 		InitialInstruction: application.SystemPrompt(),
-		ModelName:          cfg.LLM.Model,
-		ContextWindow:      cfg.LLM.ContextWindow,
+		ModelName:          application.CurrentModel(),
+		ContextWindow:      application.CurrentContextWindow(),
+		ModelSwitcher:      application,
 		WorkingDirectory:   application.WorkingDirectory(),
 		LogPath:            application.LogPath(),
 		Skills:             application.Skills(),
@@ -144,7 +144,7 @@ func runConfigCommand(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "wrote config template to %s\n", path)
-	fmt.Fprintln(stdout, "fill in llm.model and llm.api_key, then run egent")
+	fmt.Fprintln(stdout, "fill in llm.api_key, then run egent")
 	return nil
 }
 

@@ -25,6 +25,7 @@ func TestPrepareRequestUsesModelWindowAndOutputReserve(t *testing.T) {
 			Messages:  []domain.Message{userMessage("hello")},
 			MaxTokens: 512,
 		},
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -64,6 +65,7 @@ func TestPrepareRequestCountsRuntimeContext(t *testing.T) {
 	withoutContext, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		request,
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -74,6 +76,7 @@ func TestPrepareRequestCountsRuntimeContext(t *testing.T) {
 	withContext, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		request,
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -104,6 +107,7 @@ func TestPrepareRequestUsesModelMaximumWhenOutputIsUnset(t *testing.T) {
 		domain.LLMRequest{
 			Messages: []domain.Message{userMessage("hello")},
 		},
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -131,6 +135,7 @@ func TestPrepareRequestRejectsOutputAboveModelMaximum(t *testing.T) {
 			Messages:  []domain.Message{userMessage("hello")},
 			MaxTokens: 2_001,
 		},
+		domain.ModelLimits{},
 		nil,
 	)
 	if !errors.Is(err, apperrors.ErrContextInvalidLimits) {
@@ -225,6 +230,7 @@ func TestPrepareRequestClipsToolResultsWithoutMutatingHistory(t *testing.T) {
 	preparation, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -270,6 +276,7 @@ func TestPrepareRequestDropsOldMessages(t *testing.T) {
 	preparation, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -365,6 +372,7 @@ func TestPrepareRequestFailsWhenLatestGroupExceedsBudget(t *testing.T) {
 		domain.LLMRequest{
 			Messages: []domain.Message{userMessage(strings.Repeat("a", 10_000))},
 		},
+		domain.ModelLimits{},
 		nil,
 	)
 	if !errors.Is(err, apperrors.ErrContextBudgetExceeded) {
@@ -386,6 +394,7 @@ func TestObserveUsageCalibratesEstimates(t *testing.T) {
 	before, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		request,
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {
@@ -397,6 +406,7 @@ func TestObserveUsageCalibratesEstimates(t *testing.T) {
 	after, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		request,
+		domain.ModelLimits{},
 		nil,
 	)
 	if err != nil {

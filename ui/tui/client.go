@@ -69,6 +69,8 @@ type Options struct {
 	InitialInstruction string
 	// ModelName 是状态栏展示的模型名称。
 	ModelName string
+	// ModelSwitcher 提供服务商模型列表和切换能力，为空时不支持 /model。
+	ModelSwitcher ModelSwitcher
 	// ContextWindow 是底部栏展示上下文占用时使用的模型窗口 token 上限。
 	ContextWindow int
 	// WorkingDirectory 是启动 TUI 时的工作目录。
@@ -87,6 +89,20 @@ type Options struct {
 	//
 	// 为空表示没有需要等待的 MCP 加载。
 	MCPReady <-chan MCPLoadResult
+}
+
+// ModelSwitcher 是应用层提供的模型切换入口。
+//
+// 列表为空时不支持 /model；切换只影响之后启动的轮次。
+type ModelSwitcher interface {
+	// Models 返回可切换的模型标识列表。
+	Models() []string
+	// CurrentModel 返回当前模型标识。
+	CurrentModel() string
+	// CurrentContextWindow 返回当前模型的上下文窗口 token 上限。
+	CurrentContextWindow() int
+	// SetModel 切换当前模型并持久化选中记录。
+	SetModel(name string) error
 }
 
 // MCPLoadResult 描述后台 MCP 加载的最终结果。

@@ -66,6 +66,15 @@ func (e *tokenEstimator) estimateMessages(messages []domain.Message) int {
 	return e.scaled(estimateMessagesRaw(messages))
 }
 
+// reset 把校准倍率恢复到初始值。
+//
+// 切换模型后，之前学到的字符与 token 比例不再适用，继续沿用会把预算带偏。
+func (e *tokenEstimator) reset() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.scale = 1
+}
+
 // observe 根据一次真实请求的估算值和实际输入用量平滑校准倍率。
 func (e *tokenEstimator) observe(estimatedInput, actualInput int) {
 	if estimatedInput <= 0 || actualInput <= 0 {

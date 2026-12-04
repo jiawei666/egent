@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +61,8 @@ type Application struct {
 	db *database.Database
 	// model 是主语言模型实现。
 	model domain.LLM
+	// models 是当前选中的模型、能力限制和可切换列表。
+	models *modelChoice
 	// systemPrompt 是稳定的系统提示词。
 	systemPrompt string
 	// runtimeContext 是宿主环境和 AGENTS.md 上下文。
@@ -126,7 +129,6 @@ func New(
 		"egent starting",
 		"pid", os.Getpid(),
 		"provider", string(cfg.LLM.Provider),
-		"model", cfg.LLM.Model,
 		"database", cfg.SQLite.Path,
 		"config_file", cfg.File,
 		"workdir", cfg.Tools.WorkingDirectory,
@@ -141,6 +143,9 @@ func New(
 	app.model, err = llm.New()
 	if err != nil {
 		return nil, fmt.Errorf("create model: %w", err)
+	}
+	if err := app.initModelSelection(ctx); err != nil {
+		return nil, err
 	}
 	app.systemPrompt, err = prompts.BuildSystemPrompt()
 	if err != nil {
@@ -171,11 +176,11 @@ func New(
 	app.runtimeContexts = map[string]string{
 		app.workingDirectory: app.runtimeContext,
 	}
+	// 上下文管理器按启动时选中的模型建立基线预算；后续每次请求仍按当前
+	// 模型限制覆盖，切换模型不需要重建管理器。
+	_, startupLimits := app.models.snapshot()
 	app.contextConfig = contextmgr.Config{
-		Model: domain.ModelLimits{
-			ContextWindow:   cfg.LLM.ContextWindow,
-			MaxOutputTokens: cfg.LLM.MaxTokens,
-		},
+		Model:              startupLimits,
 		TriggerRatio:       cfg.Context.TriggerRatio,
 		HeadroomRatio:      cfg.Context.HeadroomRatio,
 		RetainRatio:        cfg.Context.RetainRatio,
@@ -186,7 +191,7 @@ func New(
 	if err != nil {
 		return nil, err
 	}
-	app.summarizer = contextmgr.NewLLMSummarizer(summarizerModel, cfg.LLM.Model)
+	app.summarizer = contextmgr.NewLLMSummarizer(summarizerModel, app.CurrentModel())
 	return app, nil
 }
 
@@ -254,6 +259,8 @@ type agentSpec struct {
 	description string
 	// instruction 是该 Agent 使用的系统提示词。
 	instruction string
+	// subagent 表示这是子 Agent，可按配置使用独立模型。
+	subagent bool
 	// tools 是该 Agent 可调用的工具注册表。
 	tools *domain.ToolRegistry
 	// context 是该 Agent 使用的上下文管理器。
@@ -292,13 +299,18 @@ func (a *Application) runtimeContextFor(workingDirectory string) string {
 }
 
 // newAgent 用共享依赖创建 ReAct Agent。
+//
+// 模型名和窗口按当前选择解析：每次构造只读一次快照，因此运行中切换模型
+// 不影响已经开始的轮次，下一轮自然使用新值。
 func (a *Application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
+	modelName, modelLimits := a.agentModel(spec)
 	return agent.NewReActAgent(agent.ReActConfig{
 		Description:          spec.description,
 		Instruction:          spec.instruction,
 		RuntimeContext:       a.runtimeContext,
 		RuntimeContextFor:    a.runtimeContextFor,
-		ModelName:            a.cfg.LLM.Model,
+		ModelName:            modelName,
+		ModelLimits:          modelLimits,
 		Model:                a.model,
 		Tools:                spec.tools,
 		Middlewares:          a.middlewares,
@@ -316,7 +328,8 @@ func (a *Application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
 
 // newAgentFactory 创建按会话工具注册表构造 Agent 的工厂。
 //
-// 上下文管理器按 Agent 类型共享，保留 token 估算校准。
+// 上下文管理器按 Agent 类型共享，保留 token 估算校准；模型切换由每次构造
+// Agent 时传入的模型限制体现，不重建管理器。
 func (a *Application) newAgentFactory(
 	spec agentSpec,
 ) func(tools *domain.ToolRegistry) (agent.Agent, error) {
@@ -325,6 +338,19 @@ func (a *Application) newAgentFactory(
 		sessionSpec.tools = tools
 		return a.newAgent(sessionSpec)
 	}
+}
+
+// agentModel 返回该 Agent 本轮使用的模型名和能力限制。
+//
+// 子 Agent 配置了独立模型时使用它，否则跟随主 Agent 当前选中的模型。
+func (a *Application) agentModel(spec agentSpec) (string, domain.ModelLimits) {
+	name, limits := a.models.snapshot()
+	if spec.subagent {
+		if configured := strings.TrimSpace(a.cfg.LLM.SubagentModel); configured != "" {
+			return configured, a.limitsFor(configured)
+		}
+	}
+	return name, limits
 }
 
 // Manager 创建主/子 Agent，注册工具和 subagent 入口，返回可用的 Runtime。
@@ -371,6 +397,7 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 	}
 	subagentAgent, err := a.newAgent(agentSpec{
 		description: "egent subagent",
+		subagent:    true,
 		instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
 		tools:       subagentToolRegistry,
 		context:     subagentContextManager,
@@ -403,6 +430,7 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 			Tools: subagentToolRegistry,
 			NewAgent: a.newAgentFactory(agentSpec{
 				description: "egent subagent",
+				subagent:    true,
 				instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
 				context:     subagentContextManager,
 			}),

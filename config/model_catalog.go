@@ -444,6 +444,14 @@ var builtinModelNamespaces = []string{
 	"@cf/",
 }
 
+// ContextWindowFor 返回模型名对应的上下文窗口，未知模型使用保守默认值。
+//
+// 运行时切换模型时由调用方重新查询，不在启动时固化。
+func ContextWindowFor(model string) int {
+	window, _ := resolveContextWindow(model)
+	return window
+}
+
 // resolveContextWindow 按模型名查询内置上下文窗口。
 func resolveContextWindow(model string) (int, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(model))

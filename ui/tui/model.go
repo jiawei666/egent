@@ -41,6 +41,14 @@ type model struct {
 	sessionReady bool
 	// modelName 是状态栏展示的模型名称。
 	modelName string
+	// modelSwitcher 提供可切换模型列表并执行切换，为空时不支持 /model。
+	modelSwitcher ModelSwitcher
+	// modelChoices 是 /model 面板中的模型列表。
+	modelChoices []string
+	// modelSelection 是 /model 面板的选中项。
+	modelSelection int
+	// modelError 是 /model 面板切换失败的原因。
+	modelError error
 	// contextWindow 是底部栏展示上下文占用时使用的模型窗口 token 上限。
 	contextWindow int
 	// contextUsedTokens 是最近一次模型调用报告的输入与输出 token 总数。
@@ -237,6 +245,7 @@ func newModel(
 		initialInstruction: options.InitialInstruction,
 		sessionReady:       subscription != nil,
 		modelName:          options.ModelName,
+		modelSwitcher:      options.ModelSwitcher,
 		contextWindow:      max(0, options.ContextWindow),
 		workingDirectory:   options.WorkingDirectory,
 		gitBranch:          options.GitBranch,

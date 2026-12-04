@@ -3,6 +3,7 @@ package contextmgr
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jiawei666/egent/domain"
@@ -10,12 +11,17 @@ import (
 
 // Manager 对模型请求和工具结果应用感知模型窗口的 token 预算。
 //
-// 一个 Manager 可以安全地被多个并发工具调用共享。
+// 一个 Manager 可以安全地被多个并发工具调用共享；模型窗口按每次调用传入，
+// 因此运行时切换模型不需要重建 Manager。
 type Manager struct {
 	// config 是已校验并补全默认值的上下文策略。
 	config Config
 	// estimator 是带动态校准的内部 token 估计器。
 	estimator *tokenEstimator
+	// limitsMu 保护 lastLimits 的读写。
+	limitsMu sync.Mutex
+	// lastLimits 是最近一次请求使用的模型限制。
+	lastLimits domain.ModelLimits
 }
 
 // Preparation 是为一次模型调用生成的请求投影结果。
@@ -97,17 +103,19 @@ func (m *Manager) AdmitToolResult(
 // PrepareRequestWithCompaction 为一次模型调用生成受预算约束的请求视图，
 // 并在需要时摘要被移除的历史。
 //
-// 输入消息会被复制而不会原地修改；请求的 MaxTokens 为零时使用模型最大输出
-// token 作为保守预留。
+// limits 是本次调用所用模型的窗口和输出上限；零值时回退到创建 Manager 时的
+// 配置。输入消息会被复制而不会原地修改；请求的 MaxTokens 为零时使用模型
+// 最大输出 token 作为保守预留。
 func (m *Manager) PrepareRequestWithCompaction(
 	ctx context.Context,
 	request domain.LLMRequest,
+	limits domain.ModelLimits,
 	summarizer *LLMSummarizer,
 ) (Preparation, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return m.prepareRequest(ctx, request, summarizer)
+	return m.prepareRequest(ctx, request, limits, summarizer)
 }
 
 // CompactSession 主动压缩历史。
@@ -119,6 +127,7 @@ func (m *Manager) PrepareRequestWithCompaction(
 func (m *Manager) CompactSession(
 	ctx context.Context,
 	request domain.LLMRequest,
+	limits domain.ModelLimits,
 	summarizer *LLMSummarizer,
 ) (Preparation, error) {
 	if ctx == nil {
@@ -127,7 +136,8 @@ func (m *Manager) CompactSession(
 	if m == nil {
 		return Preparation{}, fmt.Errorf("context: manager is nil")
 	}
-	budget, err := resolveBudget(m.config.Model, request.MaxTokens, m.config)
+	limits = m.applyLimits(limits)
+	budget, err := resolveBudget(limits, request.MaxTokens, m.config)
 	if err != nil {
 		return Preparation{}, err
 	}
@@ -176,6 +186,7 @@ func (m *Manager) CompactSession(
 		stats,
 		fixedTokens,
 		budget,
+		limits,
 		summarizer,
 	)
 }
@@ -184,12 +195,14 @@ func (m *Manager) CompactSession(
 func (m *Manager) prepareRequest(
 	ctx context.Context,
 	request domain.LLMRequest,
+	limits domain.ModelLimits,
 	summarizer *LLMSummarizer,
 ) (Preparation, error) {
 	if m == nil {
 		return Preparation{}, fmt.Errorf("context: manager is nil")
 	}
-	budget, err := resolveBudget(m.config.Model, request.MaxTokens, m.config)
+	limits = m.applyLimits(limits)
+	budget, err := resolveBudget(limits, request.MaxTokens, m.config)
 	if err != nil {
 		return Preparation{}, err
 	}
@@ -234,6 +247,7 @@ func (m *Manager) prepareRequest(
 		stats,
 		fixedTokens,
 		budget,
+		limits,
 		summarizer,
 	)
 }
@@ -248,6 +262,7 @@ func (m *Manager) applyCompaction(
 	stats projectionStats,
 	fixedTokens int,
 	budget Budget,
+	limits domain.ModelLimits,
 	summarizer *LLMSummarizer,
 ) (Preparation, error) {
 	request := preparation.Request
@@ -261,7 +276,7 @@ func (m *Manager) applyCompaction(
 		Model:              request.Model,
 		InitialInstruction: request.InitialInstruction,
 		Messages:           cloneContextMessages(dropped),
-		MaxTokens:          m.summaryMaxTokens(),
+		MaxTokens:          m.summaryMaxTokens(limits),
 	})
 	if summarizeErr != nil {
 		preparation.CompactionError = summarizeErr
@@ -329,15 +344,35 @@ func (m *Manager) applyCompaction(
 }
 
 // summaryMaxTokens 返回不超过主模型输出上限的摘要 token 预算。
-func (m *Manager) summaryMaxTokens() int {
+func (m *Manager) summaryMaxTokens(limits domain.ModelLimits) int {
 	maxTokens := m.config.SummaryMaxTokens
-	if maxTokens > m.config.Model.MaxOutputTokens {
-		maxTokens = m.config.Model.MaxOutputTokens
+	if maxTokens > limits.MaxOutputTokens {
+		maxTokens = limits.MaxOutputTokens
 	}
 	if maxTokens <= 0 {
 		return DefaultSummaryMaxTokens
 	}
 	return maxTokens
+}
+
+// applyLimits 返回本次调用使用的模型限制。
+//
+// limits 为零时回退到创建 Manager 时的配置。模型能力变化时重置估算校准：
+// 上一模型学到的字符与 token 比例对新模型不再适用，留着会把预算带偏。
+func (m *Manager) applyLimits(limits domain.ModelLimits) domain.ModelLimits {
+	effective := limits
+	if effective.ContextWindow <= 0 || effective.MaxOutputTokens <= 0 {
+		effective = m.config.Model
+	}
+
+	m.limitsMu.Lock()
+	changed := m.lastLimits != effective
+	m.lastLimits = effective
+	m.limitsMu.Unlock()
+	if changed && m.estimator != nil {
+		m.estimator.reset()
+	}
+	return effective
 }
 
 // droppedSequenceRange 计算被丢弃消息中最小的持久化序号范围。

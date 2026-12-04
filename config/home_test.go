@@ -49,6 +49,7 @@ func clearEgentEnvironment(t *testing.T) {
 		"EGENT_TIMEZONE",
 		"EGENT_LLM_PROVIDER",
 		"EGENT_LLM_MODEL",
+		"EGENT_LLM_SUBAGENT_MODEL",
 		"EGENT_LLM_API_KEY",
 		"EGENT_LLM_BASE_URL",
 		"EGENT_WEB_SEARCH_ENABLED",
@@ -499,8 +500,8 @@ func TestInitFileWritesTemplate(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load() after init error = nil, want a guidance error")
 	}
-	// 空模板要一次说清缺哪几项、改哪个文件，这是安装后唯一的引导。
-	for _, want := range []string{path, "llm.model", "llm.api_key", "EGENT_LLM_MODEL"} {
+	// 空模板要一次说清缺哪项、改哪个文件，这是安装后唯一的引导。
+	for _, want := range []string{path, "llm.api_key", "EGENT_LLM_API_KEY"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("Load() error = %q, want it to mention %q", err, want)
 		}

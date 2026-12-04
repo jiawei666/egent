@@ -44,6 +44,11 @@ type ReActConfig struct {
 	RuntimeContextFor func(workingDirectory string) string
 	// ModelName 是请求模型时使用的标识。
 	ModelName string
+	// ModelLimits 是本次轮次所用模型的窗口和输出上限。
+	//
+	// 零值时由上下文管理器回退到创建时的配置；运行时切换模型后，下一轮
+	// 构造 Agent 时写入新值，不需要重建上下文管理器。
+	ModelLimits domain.ModelLimits
 	// Model 是执行模型请求的语言模型实现。
 	Model domain.LLM
 	// Tools 是当前 Agent 可调用的工具注册表。

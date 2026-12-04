@@ -137,9 +137,9 @@ npm install -g @jiawei666/egent
 egent
 ```
 
-首次运行会自动创建 `~/.egent/config.json`（权限 `0600`），按提示填写
-`llm.model` 和 `llm.api_key` 后再运行 `egent`；也可以用 `egent config init`
-提前生成或重建模板。配置、会话数据库和日志默认都在 `~/.egent` 下，不依赖
+首次运行会自动创建 `~/.egent/config.json`（权限 `0600`），填写 `llm.api_key`
+后再运行 `egent`；模型由启动时拉取的提供商模型列表决定，用 `/model` 随时
+切换。也可以用 `egent config init` 提前生成或重建模板。配置、会话数据库和日志默认都在 `~/.egent` 下，不依赖
 当前目录。
 
 ### 从源码运行
@@ -150,12 +150,12 @@ cd egent
 cp .env.example .env
 ```
 
-编辑 `.env`，至少补齐以下三项：
+编辑 `.env`，至少补齐协议和凭据：
 
 ```text
 EGENT_LLM_PROVIDER=openai      # 或 anthropic
-EGENT_LLM_MODEL=gpt-5-codex    # 换成实际使用的模型名
 EGENT_LLM_API_KEY=sk-...       # OpenAI 和 Anthropic 协议共用
+EGENT_LLM_MODEL=gpt-5-codex    # 可选，留空则按模型列表自动选择
 ```
 
 `EGENT_LLM_BASE_URL` 可选；留空时使用所选协议的官方地址。OpenAI 兼容地址通常
@@ -196,7 +196,7 @@ go build -o egent .
   "timezone": "local",
   "llm": {
     "provider": "openai",
-    "model": "gpt-5-codex",
+    "subagent_model": "",
     "api_key": "sk-...",
     "base_url": "",
     "web_search": false
@@ -233,6 +233,7 @@ go build -o egent .
 | `timezone` | `EGENT_TIMEZONE` |
 | `llm.provider` | `EGENT_LLM_PROVIDER` |
 | `llm.model` | `EGENT_LLM_MODEL` |
+| `llm.subagent_model` | `EGENT_LLM_SUBAGENT_MODEL` |
 | `llm.api_key` | `EGENT_LLM_API_KEY` |
 | `llm.base_url` | `EGENT_LLM_BASE_URL` |
 | `llm.web_search` | `EGENT_WEB_SEARCH_ENABLED` |
@@ -262,13 +263,33 @@ go build -o egent .
 | --- | --- | --- |
 | `EGENT_TIMEZONE` | 系统时区 | IANA 时区名或 `local`，用于时间相关提示 |
 | `EGENT_LLM_PROVIDER` | `openai` | `openai` 或 `anthropic` |
-| `EGENT_LLM_MODEL` | 无（必填） | 模型名称 |
+| `EGENT_LLM_MODEL` | 无 | 显式指定模型；留空时按选中记录和模型列表决定 |
+| `EGENT_LLM_SUBAGENT_MODEL` | 无 | 子 Agent 模型；留空跟随主 Agent 当前模型 |
 | `EGENT_LLM_API_KEY` | 无（必填） | 当前协议共用的 API 凭据 |
 | `EGENT_LLM_BASE_URL` | 官方地址 | 当前协议兼容端点，留空使用官方地址 |
 | `EGENT_SQLITE_PATH` | `~/.egent/egent.db` | SQLite 数据库路径 |
 | `EGENT_WORKDIR` | `.` | 文件与命令工具的默认工作目录 |
 | `EGENT_WEB_SEARCH_ENABLED` | `false` | 启用提供商原生联网搜索，复用模型凭据 |
 | `EGENT_LOG_PATH` | `~/.egent/log/egent.log` | 运行日志文件，自动创建父目录并以追加方式写入 |
+
+### 启动选模与切换
+
+启动时向提供商拉取一次可用模型列表（OpenAI 兼容接口与 Anthropic Messages
+接口的 `/models`），按以下顺序决定使用哪个模型：
+
+1. `EGENT_LLM_MODEL` 环境变量；
+2. `~/.egent/state.json` 里上次选中的模型；
+3. `config.json` 中遗留的 `llm.model`（旧配置兼容，模板不再生成）；
+4. 模型列表的第一项。
+
+列表取不到且前三种都没有值时，启动直接报错并提示检查网络或设置
+`EGENT_LLM_MODEL`。选中结果写入 `state.json`（权限 `0600`，只由程序读写，
+不碰手写的 `config.json`）；开发模式下不读写该文件。
+
+TUI 里用 `/model` 打开模型选择面板，选中后立即写入记录并刷新底部栏。切换只
+影响下一轮：正在运行的轮次已经构建好 Agent，会按原模型跑完，避免同一轮次跨
+模型续写上一模型的推理数据。上下文预算按当前模型的窗口重新计算，token 估算
+的校准比例在切换时重置。
 
 上下文窗口由内置模型表按模型名解析：主流国内外模型族使用校准值，其余模型
 使用随程序发布的 models.dev 精确快照；快照中同一模型在不同网关窗口不一致时

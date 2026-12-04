@@ -32,8 +32,9 @@ func Load() (Config, error) {
 
 	// 当前目录的 .env 含 EGENT_ 变量时视为仓库内开发环境：只读 .env 和进程环境
 	// 变量，不读取、也不自动创建 ~/.egent/config.json。
+	devMode := hasEgentDotEnv()
 	settings := fileSettings{}
-	if !hasEgentDotEnv() {
+	if !devMode {
 		// 新用户首次启动自动创建目录和模板；创建失败不阻断纯环境变量启动。
 		if _, _, err := EnsureFile(); err != nil {
 			slog.Warn("create config template failed", "path", configPath, "error", err)
@@ -59,8 +60,9 @@ func Load() (Config, error) {
 		)
 	}
 
+	modelEnv := env("EGENT_LLM_MODEL", "")
 	model := pickString(
-		env("EGENT_LLM_MODEL", ""),
+		modelEnv,
 		settings.LLM.Model,
 		"",
 	)
@@ -69,11 +71,17 @@ func Load() (Config, error) {
 		settings.LLM.APIKey,
 		"",
 	)
-	// 新用户拿到的是空模板，一次说清缺哪几项、改哪个文件，比逐个字段报错
-	// 更容易照着做；这里也是安装后唯一能看到引导的地方。
-	if model == "" || apiKey == "" {
-		return Config{}, missingLLMConfigError(configPath, model == "", apiKey == "")
+	// 新用户拿到的是空模板，先提示填密钥；模型由启动时的列表拉取决定，
+	// 所以这里不再要求先写死模型名。
+	if apiKey == "" {
+		return Config{}, missingLLMConfigError(configPath)
 	}
+
+	subagentModel := pickString(
+		env("EGENT_LLM_SUBAGENT_MODEL", ""),
+		settings.LLM.SubagentModel,
+		"",
+	)
 
 	webSearch, err := pickBool(
 		"llm.web_search",
@@ -119,16 +127,18 @@ func Load() (Config, error) {
 		settings.Storage.Database,
 		filepath.Join(configDir, "egent.db"),
 	))
-	contextWindow, _ := resolveContextWindow(model)
 
 	cfg := Config{
 		Dir:      configDir,
 		File:     configPath,
+		DevMode:  devMode,
 		TimeZone: timeZone,
 		LLM: LLM{
 			Provider:         provider,
 			Model:            model,
-			ContextWindow:    contextWindow,
+			ModelFromEnv:     modelEnv != "",
+			SubagentModel:    subagentModel,
+			ContextWindow:    ContextWindowFor(model),
 			MaxTokens:        DefaultMaxTokens,
 			ReasoningSummary: DefaultReasoningSummary,
 			WebSearch:        webSearch,
@@ -429,25 +439,15 @@ func env(name string, fallback string) string {
 	return value
 }
 
-// missingLLMConfigError 汇总缺失的模型配置项，给出可以直接照做的引导。
-func missingLLMConfigError(path string, missingModel bool, missingKey bool) error {
-	fields := make([]string, 0, 2)
-	envNames := make([]string, 0, 2)
-	if missingModel {
-		fields = append(fields, "llm.model")
-		envNames = append(envNames, "EGENT_LLM_MODEL")
-	}
-	if missingKey {
-		fields = append(fields, "llm.api_key")
-		envNames = append(envNames, "EGENT_LLM_API_KEY")
-	}
+// missingLLMConfigError 说明缺失的模型凭据和可以直接照做的配置位置。
+func missingLLMConfigError(path string) error {
 	return fmt.Errorf(
-		"还没有配置模型\n"+
+		"还没有配置模型凭据\n"+
 			"  配置文件：%s\n"+
 			"  需要填写：%s\n"+
 			"  也可以改用环境变量：%s",
 		path,
-		strings.Join(fields, "、"),
-		strings.Join(envNames, "、"),
+		"llm.api_key",
+		"EGENT_LLM_API_KEY",
 	)
 }
