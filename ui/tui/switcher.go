@@ -250,41 +250,23 @@ func (m *model) switcherCandidates(
 	return candidates
 }
 
-// switcherRowCount 返回包含"新建会话"行的总行数。
-func (m *model) switcherRowCount() int {
-	return len(m.switcherEntries) + 1
-}
-
-// switcherIndexID 返回第 index 行对应的选中标识。
-func (m *model) switcherIndexID(index int) string {
-	if index == 0 {
-		return switcherNewSessionID
-	}
-	return m.switcherEntries[index-1].Session.ID
-}
-
-// switcherSelectionIndex 返回选中项在行空间中的下标；没有选中项时返回 -1。
-func (m *model) switcherSelectionIndex() int {
-	if len(m.switcherEntries) == 0 && m.switcherSelectionID == "" {
-		return -1
-	}
-	for index := 0; index < m.switcherRowCount(); index++ {
-		if m.switcherIndexID(index) == m.switcherSelectionID {
-			return index
+// switcherSelectionOrder 返回按界面顺序排列的可选行标识。
+//
+// 界面按目录重排过，方向键必须跟着这个顺序走，不能按底层的更新时间顺序，
+// 否则选中项会在视觉上跳来跳去。第一项固定是"新建会话"。
+func (m *model) switcherSelectionOrder() []string {
+	order := make([]string, 0, len(m.switcherEntries)+1)
+	order = append(order, switcherNewSessionID)
+	for _, row := range m.switcherLayoutRows() {
+		if row.header != "" {
+			continue
+		}
+		entry := m.switcherEntries[row.index]
+		if m.switcherSelectableEntry(entry) {
+			order = append(order, entry.Session.ID)
 		}
 	}
-	return -1
-}
-
-// switcherSelectableRow 报告某一行是否可以选中。
-func (m *model) switcherSelectableRow(index int) bool {
-	if index < 0 || index >= m.switcherRowCount() {
-		return false
-	}
-	if index == 0 {
-		return true
-	}
-	return m.switcherSelectableEntry(m.switcherEntries[index-1])
+	return order
 }
 
 // switcherSelectedIndex 返回选中会话在列表中的下标；选中"新建会话"或没有
@@ -305,16 +287,22 @@ func (m *model) switcherSelectedIndex() int {
 //
 // 没有可切换的会话时落到"新建会话"行，保证面板里永远有可执行的动作。
 func (m *model) ensureSwitcherSelection() {
-	if m.switcherSelectableRow(m.switcherSelectionIndex()) {
+	order := m.switcherSelectionOrder()
+	if len(order) == 0 {
+		m.switcherSelectionID = ""
 		return
 	}
-	for index := 1; index < m.switcherRowCount(); index++ {
-		if m.switcherSelectableRow(index) {
-			m.switcherSelectionID = m.switcherIndexID(index)
+	for _, id := range order {
+		if id == m.switcherSelectionID {
 			return
 		}
 	}
-	m.switcherSelectionID = switcherNewSessionID
+	// 默认停在界面上第一个会话，而不是顶部的"新建会话"。
+	if len(order) > 1 {
+		m.switcherSelectionID = order[1]
+		return
+	}
+	m.switcherSelectionID = order[0]
 }
 
 // switcherSelectable 报告下标对应的会话是否可以切换。
@@ -330,24 +318,21 @@ func (m *model) switcherSelectableEntry(entry runtime.SessionEntry) bool {
 	return entry.Session.ID != "" && entry.Session.ID != m.sessionID
 }
 
-// moveSwitcherSelection 在"新建会话"和可切换会话之间循环移动选中项。
+// moveSwitcherSelection 按界面顺序在"新建会话"和可切换会话之间循环移动。
 func (m *model) moveSwitcherSelection(delta int) {
-	total := m.switcherRowCount()
-	if total == 0 || delta == 0 {
+	order := m.switcherSelectionOrder()
+	if len(order) == 0 || delta == 0 {
 		return
 	}
-	start := m.switcherSelectionIndex()
-	if start < 0 {
-		start = 0
-	}
-	for step := 1; step <= total; step++ {
-		index := ((start+delta*step)%total + total) % total
-		if !m.switcherSelectableRow(index) {
-			continue
+	current := 0
+	for index, id := range order {
+		if id == m.switcherSelectionID {
+			current = index
+			break
 		}
-		m.switcherSelectionID = m.switcherIndexID(index)
-		return
 	}
+	next := ((current+delta)%len(order) + len(order)) % len(order)
+	m.switcherSelectionID = order[next]
 }
 
 // acceptSwitcherSelection 切换到选中的会话。
@@ -769,7 +754,7 @@ func (m *model) loadOccupancyCommand() tea.Cmd {
 // handleOccupancyLoaded 应用一次按需的占用检查结果。
 //
 // 占用状态只在打开会话时读取、以及用户主动请求时刷新，不做后台轮询；
-// 对面释放后按一次 Ctrl+R 就能恢复输入并重新取得持有。
+// 对面释放后按一次 Ctrl+G 就能恢复输入并重新取得持有。
 func (m *model) handleOccupancyLoaded(message occupancyLoadedMessage) tea.Cmd {
 	if message.err != nil {
 		slog.Warn(

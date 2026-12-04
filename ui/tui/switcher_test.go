@@ -232,11 +232,11 @@ func TestOccupiedSessionLocksComposer(t *testing.T) {
 	if command != nil {
 		t.Fatal("封住的输入框不应响应回车")
 	}
-	// ctrl+r 才是主动刷新。
-	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	// ctrl+g 才是主动刷新。
+	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
 	current = updated.(*model)
 	if command == nil {
-		t.Fatal("ctrl+r 应触发占用刷新")
+		t.Fatal("ctrl+g 应触发占用刷新")
 	}
 	if _, ok := command().(occupancyLoadedMessage); !ok {
 		t.Fatalf("command message = %T, want occupancyLoadedMessage", command())
@@ -286,8 +286,8 @@ func TestOccupancyManualRefresh(t *testing.T) {
 	current.composer.SetValue("草稿还在")
 	current.composer.CursorEnd()
 
-	// 被占用时 ctrl+r 触发一次主动检查。
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	// 被占用时 ctrl+g 触发一次主动检查。
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
 	current = updated.(*model)
 	if command == nil {
 		t.Fatal("Enter 应触发一次占用刷新")
@@ -305,9 +305,9 @@ func TestOccupancyManualRefresh(t *testing.T) {
 		t.Fatal("仍被占用时输入框应保持封锁")
 	}
 
-	// 对方释放后再按一次 ctrl+r 就恢复输入。
+	// 对方释放后再按一次 ctrl+g 就恢复输入。
 	current.client.(*slashTestClient).occupancy = runtime.SessionOccupancy{}
-	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
 	current = updated.(*model)
 	updated, _ = current.Update(command())
 	current = updated.(*model)
@@ -797,7 +797,7 @@ func TestHoldFailureLocksComposer(t *testing.T) {
 	}
 }
 
-// TestOccupancyReleaseReacquiresHold 验证占用释放后 Ctrl+R 会重新取得持有。
+// TestOccupancyReleaseReacquiresHold 验证占用释放后 Ctrl+G 会重新取得持有。
 func TestOccupancyReleaseReacquiresHold(t *testing.T) {
 	client := &slashTestClient{}
 	current := testModel(t)
@@ -848,5 +848,56 @@ func TestSwitcherGroupsSameDirectoryOnce(t *testing.T) {
 	}
 	if !strings.Contains(menu, "A") || !strings.Contains(menu, "C") {
 		t.Fatalf("switcher = %q, want both alpha sessions listed", menu)
+	}
+}
+
+// TestOccupancyRefreshKeys 验证占用刷新接受多个快捷键。
+func TestOccupancyRefreshKeys(t *testing.T) {
+	keys := []tea.KeyMsg{
+		{Type: tea.KeyCtrlG},
+		{Type: tea.KeyCtrlR},
+		{Type: tea.KeyF5},
+	}
+	for _, key := range keys {
+		if !isOccupancyRefreshKey(key) {
+			t.Fatalf("key %q 应触发占用刷新", key.String())
+		}
+	}
+	// 普通字母仍然被吞掉。
+	if isOccupancyRefreshKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}) {
+		t.Fatal("小写 r 不应触发刷新")
+	}
+}
+
+// TestSwitcherMoveFollowsDisplayOrder 验证上下键按界面顺序移动。
+//
+// 会话按更新时间倒序，界面按目录重排；方向键若沿用数据顺序，选中项会在
+// 视觉上跳过好几个会话。
+func TestSwitcherMoveFollowsDisplayOrder(t *testing.T) {
+	current := testModel(t)
+	current.switcherOpen = true
+	current.switcherEntries = []runtime.SessionEntry{
+		{Session: domain.Session{ID: "a1", Title: "A1", WorkingDir: "/work/alpha"}},
+		{Session: domain.Session{ID: "b1", Title: "B1", WorkingDir: "/work/beta"}},
+		{Session: domain.Session{ID: "a2", Title: "A2", WorkingDir: "/work/alpha"}},
+		{Session: domain.Session{ID: "c1", Title: "C1", WorkingDir: "/work/gamma"}},
+	}
+
+	// 界面顺序：新建会话、A1、A2、B1、C1。
+	current.ensureSwitcherSelection()
+	if current.switcherSelectionID != "a1" {
+		t.Fatalf("初始选中 = %q, want a1", current.switcherSelectionID)
+	}
+	steps := []string{"a2", "b1", "c1", switcherNewSessionID, "a1"}
+	for _, want := range steps {
+		current.moveSwitcherSelection(1)
+		if current.switcherSelectionID != want {
+			t.Fatalf("下移到 %q, want %q（界面顺序）", current.switcherSelectionID, want)
+		}
+	}
+	// 反向移动回到上一项。
+	current.moveSwitcherSelection(-1)
+	if current.switcherSelectionID != switcherNewSessionID {
+		t.Fatalf("上移到 %q, want new session entry", current.switcherSelectionID)
 	}
 }

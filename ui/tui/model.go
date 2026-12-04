@@ -474,6 +474,18 @@ func normalizePasteNewlines(message tea.KeyMsg) tea.KeyMsg {
 	return message
 }
 
+// isOccupancyRefreshKey 报告按键是否是"重新检查会话占用"的快捷键。
+//
+// Ctrl+G 是主要快捷键；Ctrl+R 只在终端没把它拿去做反向搜索时才到得了，
+// F5 作为兜底。bubbletea v1 无法把 Ctrl+Shift+R 识别成独立按键，因此不绑定它。
+func isOccupancyRefreshKey(message tea.KeyMsg) bool {
+	switch message.String() {
+	case "ctrl+g", "ctrl+r", "f5":
+		return true
+	}
+	return false
+}
+
 // inputLockAllowed 报告输入框封住时仍然可用的按键。
 func inputLockAllowed(message tea.KeyMsg) bool {
 	switch message.String() {
@@ -510,9 +522,9 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		return m.handleSwitcherKey(message)
 	}
 	// 会话被别的进程占用时输入框封住：只放行退出、切换会话、帮助、滚动和
-	// ctrl+r 主动刷新，其余按键不落到输入框，避免让人以为还能继续对话。
+	// 主动刷新，其余按键不落到输入框，避免让人以为还能继续对话。
 	if m.inputLocked() {
-		if message.String() == "ctrl+r" {
+		if isOccupancyRefreshKey(message) {
 			return m.loadOccupancyCommand(), true
 		}
 		if !inputLockAllowed(message) {

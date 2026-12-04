@@ -130,7 +130,7 @@ const (
 	textSessionStatusBlank       = " "
 	textSwitcherUnknownDirectory = "未记录目录"
 	textSessionOccupiedLine      = "会话正被另一个进程占用（pid %d），只能查看历史"
-	textSessionOccupiedRetry     = " · Ctrl+R 重新检查"
+	textSessionOccupiedRetry     = " · Ctrl+G 重新检查"
 	textSessionOccupiedNotice    = "这个会话正被另一个进程运行，无法发送消息"
 )
 
