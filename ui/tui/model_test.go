@@ -845,8 +845,69 @@ func TestLongToolOutputIsCollapsed(t *testing.T) {
 	if !strings.Contains(compact, "… 12 more lines") {
 		t.Fatal("transcript does not report hidden output lines")
 	}
+	if strings.Contains(compact, "ctrl+o") {
+		t.Fatal("transcript still advertises the removed ctrl+o shortcut")
+	}
 	if strings.Contains(compact, "ctrl+t") {
 		t.Fatal("compact transcript contains the removed ctrl+t shortcut")
+	}
+}
+
+// TestToolOutputTruncatesLongLines 验证长行被截断成单行，而不是硬换行撑高预览。
+func TestToolOutputTruncatesLongLines(t *testing.T) {
+	current := testModel(t)
+	rendered := current.renderToolOutput(strings.Repeat("x", 200), 40, "", false)
+	if len(rendered) != 1 {
+		t.Fatalf("rendered lines = %d, want 1: %q", len(rendered), rendered)
+	}
+	line := ansi.Strip(rendered[0])
+	if !strings.HasSuffix(line, "…") {
+		t.Fatalf("rendered line = %q, want a truncated line", line)
+	}
+	if width := ansi.StringWidth(line); width > 40 {
+		t.Fatalf("rendered line width = %d, want <= 40", width)
+	}
+}
+
+// TestFailedToolOutputKeepsMoreLines 验证失败输出保留更多预览行。
+func TestFailedToolOutputKeepsMoreLines(t *testing.T) {
+	current := testModel(t)
+	lines := make([]string, 0, 30)
+	for index := 1; index <= 30; index++ {
+		lines = append(lines, fmt.Sprintf("line %d", index))
+	}
+	content := strings.Join(lines, "\n")
+
+	failed := ansi.Strip(strings.Join(current.renderToolOutput(content, 40, "", true), "\n"))
+	if !strings.Contains(failed, "line 6") {
+		t.Fatalf("failed preview = %q, want the sixth head line", failed)
+	}
+	if strings.Contains(failed, "line 7") {
+		t.Fatalf("failed preview = %q, want no line beyond the head limit", failed)
+	}
+	if !strings.Contains(failed, "line 25") {
+		t.Fatalf("failed preview = %q, want the sixth tail line", failed)
+	}
+	if !strings.Contains(failed, "… 18 more lines") {
+		t.Fatalf("failed preview = %q, want the hidden line hint", failed)
+	}
+
+	succeeded := ansi.Strip(strings.Join(current.renderToolOutput(content, 40, "", false), "\n"))
+	if strings.Contains(succeeded, "line 5") {
+		t.Fatalf("successful preview = %q, want only four head lines", succeeded)
+	}
+	if !strings.Contains(succeeded, "… 22 more lines") {
+		t.Fatalf("successful preview = %q, want the hidden line hint", succeeded)
+	}
+}
+
+// TestToolOutputCollapsesBlankLines 验证连续空行折叠成一行，且末尾空行不占行。
+func TestToolOutputCollapsesBlankLines(t *testing.T) {
+	current := testModel(t)
+	rendered := current.renderToolOutput("first\n\n\n\nsecond\n\n", 40, "", false)
+	plain := ansi.Strip(strings.Join(rendered, "\n"))
+	if plain != "first\n\nsecond" {
+		t.Fatalf("rendered output = %q, want collapsed blank lines", plain)
 	}
 }
 
@@ -1816,7 +1877,7 @@ func TestWelcomeAndComposerStayEnglish(t *testing.T) {
 	current := testModel(t)
 
 	welcome := ansi.Strip(current.welcomeView(80))
-	if !strings.Contains(welcome, "A coding agent in your terminal") {
+	if !strings.Contains(welcome, "A lightweight coding agent written in Go.") {
 		t.Fatalf("welcome = %q, want English subtitle", welcome)
 	}
 	if !strings.Contains(current.composer.Placeholder, "Ask egent to do something") {

@@ -198,7 +198,18 @@ func TestFinalAnswerKeepsInlineCodeHighlightWithoutFrame(t *testing.T) {
 	if strings.Contains(plain, "◆ egent") {
 		t.Fatalf("final answer still contains the removed title:\n%s", plain)
 	}
-	for _, line := range strings.Split(plain, "\n") {
+	// 欢迎页的快捷键方框同样使用竖线边框，这里只检查助手回复本身。
+	var answer *block
+	for index := range current.blocks {
+		if current.blocks[index].kind == blockAssistant {
+			answer = current.blocks[index]
+		}
+	}
+	if answer == nil {
+		t.Fatalf("transcript has no assistant block:\n%s", plain)
+	}
+	answerText := ansi.Strip(current.renderBlock(answer, current.contentWidth()))
+	for _, line := range strings.Split(answerText, "\n") {
 		if strings.HasPrefix(strings.TrimLeft(line, " "), "│") {
 			t.Fatalf("final answer still contains the removed left rail:\n%s", plain)
 		}

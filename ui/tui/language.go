@@ -12,14 +12,15 @@ import (
 // 欢迎页、输入区和系统通知文案，全部使用英文，避免中英混排。
 const (
 	textStarting        = "Starting egent…"
-	textWelcomeSubtitle = "A coding agent in your terminal"
-	// textWelcomeHint 是欢迎页只保留的两条快捷键提示。
+	textWelcomeSubtitle = "A lightweight coding agent written in Go."
+	// textWelcomeHint 是快捷键提示框放不下时退回的单行提示。
 	textWelcomeHint          = "Tab switch sessions · / slash commands"
 	textMCPStatusReady       = "MCP %d servers · %d tools"
 	textMCPStatusFailure     = "MCP unavailable: %s"
 	textMCPStatusLoading     = "Loading MCP…"
 	textMCPLoadingNotice     = "MCP servers are still loading"
 	textCompactingNotice     = "Compacting context"
+	textQuitConfirmHint      = "press ctrl+c again to quit"
 	textMCPLoadFailed        = "MCP load failed: %v"
 	textSkillInjected        = "Loaded skill %s"
 	textSkillInjectedUnknown = "Loaded skill"
@@ -33,6 +34,22 @@ const (
 	textInterrupted          = "interrupted"
 	textImageProcessing      = "images are still processing"
 	textClipboardEmpty       = "clipboard holds no image or text"
+)
+
+// 欢迎页快捷键提示框文案。
+const (
+	// textWelcomeShortcutsTitle 是提示框标题。
+	textWelcomeShortcutsTitle = "Shortcuts"
+	// textWelcomeShortcutSlash 说明斜杠键的用途。
+	textWelcomeShortcutSlash = "slash commands and skills"
+	// textWelcomeShortcutTab 说明 Tab 键的用途。
+	textWelcomeShortcutTab = "switch sessions"
+	// textWelcomeShortcutEnter 说明回车与换行的用途。
+	textWelcomeShortcutEnter = "send · alt+enter newline"
+	// textWelcomeShortcutEsc 说明 Esc 的用途。
+	textWelcomeShortcutEsc = "interrupt the running turn"
+	// textWelcomeShortcutQuit 说明 ctrl+c 的用途。
+	textWelcomeShortcutQuit = "quit, press twice"
 )
 
 // 运行状态文案。
@@ -60,10 +77,6 @@ const (
 	textMoreFilesFormat = "… %d more files"
 	// textContextLinesFormat 是 diff 上方被折叠的上下文行提示。
 	textContextLinesFormat = "… %d context lines"
-	// textExpandHint 是折叠提示里的展开操作。
-	textExpandHint = " (ctrl+o)"
-	// textExpandHintOpen 是展开后折叠提示里的收起操作。
-	textCollapseHint = " (ctrl+o)"
 )
 
 // 输入框上方待插入输入（steer）文案。
@@ -89,7 +102,7 @@ const (
 	textHelpScroll   = "scroll the transcript"
 	textHelpJump     = "jump to the transcript start or end"
 	textHelpCopy     = "select interface text and copy on release"
-	textHelpQuit     = "clear the draft, then quit on the next press"
+	textHelpQuit     = "clear the draft, then press twice to quit"
 )
 
 // 底部上下文占用提示。

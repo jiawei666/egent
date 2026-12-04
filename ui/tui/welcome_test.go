@@ -40,13 +40,46 @@ func TestWelcomeLogoAdaptsToWidth(t *testing.T) {
 	assertWelcomeWidth(t, narrow, 18)
 }
 
+// TestWelcomeShowsShortcutBox 验证欢迎页用方框列出按键操作。
+func TestWelcomeShowsShortcutBox(t *testing.T) {
+	current := testModel(t)
+
+	wide := ansi.Strip(current.welcomeView(80))
+	for _, want := range []string{
+		textWelcomeSubtitle,
+		textWelcomeShortcutsTitle,
+		textWelcomeShortcutSlash,
+		textWelcomeShortcutTab,
+		textWelcomeShortcutEnter,
+		textWelcomeShortcutEsc,
+		textWelcomeShortcutQuit,
+		"╭",
+		"╰",
+	} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide welcome = %q, want %q", wide, want)
+		}
+	}
+	assertWelcomeWidth(t, wide, 80)
+
+	// 窄终端放不下方框时退回单行快捷键提示，不留下被截断的边框。
+	narrow := ansi.Strip(current.welcomeView(24))
+	if !strings.Contains(narrow, "Tab switch sessions") {
+		t.Fatalf("narrow welcome = %q, want single-line hint", narrow)
+	}
+	if strings.Contains(narrow, "╭") {
+		t.Fatalf("narrow welcome = %q, want no truncated box", narrow)
+	}
+	assertWelcomeWidth(t, narrow, 24)
+}
+
 // TestWelcomeRemainsAboveMessages 验证欢迎块不会在首条消息后消失。
 func TestWelcomeRemainsAboveMessages(t *testing.T) {
 	current := testModel(t)
 	current.addUserBlock("first request", "")
 
 	transcript := ansi.Strip(current.transcriptView())
-	welcomeIndex := strings.Index(transcript, "A coding agent in your terminal")
+	welcomeIndex := strings.Index(transcript, textWelcomeSubtitle)
 	messageIndex := strings.Index(transcript, "first request")
 	t.Logf("transcript with welcome:\n%s", transcript)
 	if welcomeIndex < 0 {

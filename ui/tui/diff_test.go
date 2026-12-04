@@ -98,6 +98,9 @@ func TestRenderFileChangeCollapsesLeadingContext(t *testing.T) {
 	if !strings.Contains(rendered, "more lines") {
 		t.Fatalf("rendered diff = %q, want hidden line hint", rendered)
 	}
+	if strings.Contains(rendered, "ctrl+o") {
+		t.Fatalf("rendered diff = %q, want no removed ctrl+o shortcut", rendered)
+	}
 }
 
 // TestContextDiffRowHasNoBackground 验证未变化的上下文行不铺底色。

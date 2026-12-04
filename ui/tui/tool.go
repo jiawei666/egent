@@ -162,6 +162,10 @@ func (m *model) renderToolBody(current *block, width int, indent string) []strin
 }
 
 // renderToolOutput 渲染工具输出的首尾预览。
+//
+// 每条源行按可用宽度截断而不是硬换行：换行会让一行表格或日志膨胀成三四行
+// 屏显，八行预览就变成一整屏，既难扫读也数不清。完整内容仍在工具结果里，
+// 需要细节时由 Agent 重新读取。
 func (m *model) renderToolOutput(
 	content string,
 	width int,
@@ -169,23 +173,22 @@ func (m *model) renderToolOutput(
 	isError bool,
 ) []string {
 	style := m.theme.muted
+	limit := compactToolOutputLines
 	if isError {
 		style = m.theme.text
+		limit = errorToolOutputLines
 	}
-	all := strings.Split(content, "\n")
+	all := toolOutputLines(content)
 	available := max(1, width-ansi.StringWidth(indent))
-	lines := make([]string, 0, len(all)+1)
+	lines := make([]string, 0, limit+1)
 	emit := func(raw []string) {
 		for _, value := range raw {
-			text := strings.ReplaceAll(value, "\t", "    ")
-			for _, segment := range strings.Split(wrapPlain(text, available), "\n") {
-				lines = append(lines, indent+style.Render(segment))
-			}
+			text := ansi.Truncate(value, available, "…")
+			lines = append(lines, indent+style.Render(text))
 		}
 	}
 
-	limit := m.toolOutputLimit()
-	if limit <= 0 || len(all) <= limit {
+	if len(all) <= limit {
 		emit(all)
 		return lines
 	}
@@ -194,8 +197,28 @@ func (m *model) renderToolOutput(
 	emit(all[:head])
 	lines = append(lines, indent+m.theme.faint.Render(fmt.Sprintf(
 		textMoreLinesFormat, len(all)-limit,
-	))+m.theme.faint.Render(m.expandHint()))
+	)))
 	emit(all[len(all)-tail:])
+	return lines
+}
+
+// toolOutputLines 把工具输出切成展示行：展开制表符、去掉行尾空白，
+// 并把连续空行折叠成一行，避免预览被空白占满。
+func toolOutputLines(content string) []string {
+	raw := strings.Split(content, "\n")
+	lines := make([]string, 0, len(raw))
+	for _, value := range raw {
+		text := strings.ReplaceAll(value, "\t", "    ")
+		text = strings.ReplaceAll(text, "\r", "")
+		text = strings.TrimRight(text, " ")
+		if text == "" && len(lines) > 0 && lines[len(lines)-1] == "" {
+			continue
+		}
+		lines = append(lines, text)
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
 	return lines
 }
 

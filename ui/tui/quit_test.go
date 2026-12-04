@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 )
 
@@ -13,12 +16,22 @@ func ctrlC() tea.KeyMsg {
 }
 
 // quits 判断按键命令是否要求结束进程。
+//
+// 等待第二次 ctrl+c 的命令会挂起到确认窗口结束，这类命令不算退出，
+// 因此这里带超时执行，避免测试被窗口时长卡住。
 func quits(command tea.Cmd) bool {
 	if command == nil {
 		return false
 	}
-	_, ok := command().(tea.QuitMsg)
-	return ok
+	done := make(chan tea.Msg, 1)
+	go func() { done <- command() }()
+	select {
+	case message := <-done:
+		_, ok := message.(tea.QuitMsg)
+		return ok
+	case <-time.After(50 * time.Millisecond):
+		return false
+	}
 }
 
 // TestCtrlCDiscardsDraftBeforeQuit 验证有草稿时 ctrl+c 只清空输入框。
@@ -81,27 +94,81 @@ func TestCtrlCDiscardsDraftInSlashMenu(t *testing.T) {
 	}
 }
 
-// TestCtrlCQuitsWithEmptyDraft 验证草稿为空时 ctrl+c 退出。
-func TestCtrlCQuitsWithEmptyDraft(t *testing.T) {
+// TestCtrlCNeedsSecondPress 验证草稿为空时第一次 ctrl+c 只等待确认。
+func TestCtrlCNeedsSecondPress(t *testing.T) {
 	current := testModel(t)
 
 	command, handled := current.handleKey(ctrlC())
 	if !handled {
 		t.Fatal("ctrl+c 未被处理")
 	}
+	if quits(command) {
+		t.Fatal("第一次 ctrl+c 不应结束进程")
+	}
+	if !current.quitPending {
+		t.Fatal("第一次 ctrl+c 应进入待确认状态")
+	}
+	if !strings.Contains(ansi.Strip(current.scrollContentView()), textQuitConfirmHint) {
+		t.Fatal("待确认状态应在界面显示退出提示")
+	}
+
+	command, handled = current.handleKey(ctrlC())
+	if !handled {
+		t.Fatal("第二次 ctrl+c 未被处理")
+	}
 	if !quits(command) {
-		t.Fatal("空输入框按 ctrl+c 应结束进程")
+		t.Fatal("连续第二次 ctrl+c 应结束进程")
 	}
 }
 
-// TestCtrlCQuitsWithBlankDraft 验证只有空白字符的草稿不算草稿。
-func TestCtrlCQuitsWithBlankDraft(t *testing.T) {
+// TestCtrlCConfirmResetByOtherKey 验证按下其他键会取消待确认的退出。
+func TestCtrlCConfirmResetByOtherKey(t *testing.T) {
+	current := testModel(t)
+
+	current.handleKey(ctrlC())
+	current.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if current.quitPending {
+		t.Fatal("其他按键后不应继续等待退出确认")
+	}
+	if strings.Contains(ansi.Strip(current.scrollContentView()), textQuitConfirmHint) {
+		t.Fatal("取消待确认后不应再显示退出提示")
+	}
+	// 重新计数：之后一次 ctrl+c 不能直接退出。
+	command, _ := current.handleKey(ctrlC())
+	if quits(command) {
+		t.Fatal("确认被取消后，单次 ctrl+c 不应结束进程")
+	}
+}
+
+// TestCtrlCConfirmExpires 验证确认窗口到点后自动收起提示。
+func TestCtrlCConfirmExpires(t *testing.T) {
+	current := testModel(t)
+
+	current.handleKey(ctrlC())
+	seq := current.quitPendingSeq
+	message, _ := current.Update(quitConfirmExpiredMessage{seq: seq})
+	current = message.(*model)
+	if current.quitPending {
+		t.Fatal("到期后不应继续等待退出确认")
+	}
+	if strings.Contains(ansi.Strip(current.scrollContentView()), textQuitConfirmHint) {
+		t.Fatal("到期后不应再显示退出提示")
+	}
+	// 过期的消息不能影响新的确认。
+}
+
+// TestCtrlCNeedsSecondPressWithBlankDraft 验证只有空白字符的草稿同样需要两次。
+func TestCtrlCNeedsSecondPressWithBlankDraft(t *testing.T) {
 	current := testModel(t)
 	current.composer.SetValue("   \n\t")
 
 	command, _ := current.handleKey(ctrlC())
+	if quits(command) || !current.quitPending {
+		t.Fatal("空白草稿第一次 ctrl+c 应只等待确认")
+	}
+	command, _ = current.handleKey(ctrlC())
 	if !quits(command) {
-		t.Fatal("空白草稿按 ctrl+c 应结束进程")
+		t.Fatal("空白草稿连续第二次 ctrl+c 应结束进程")
 	}
 }
 

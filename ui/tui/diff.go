@@ -93,7 +93,7 @@ func (m *model) renderFileChanges(
 	width int,
 	indent string,
 ) []string {
-	perFile, total := m.diffPreviewLimits()
+	perFile, total := diffPreviewLines, diffPreviewTotalLines
 	lines := make([]string, 0, max(perFile, 4)+4)
 	used := 0
 	for index, change := range changes {
@@ -104,7 +104,7 @@ func (m *model) renderFileChanges(
 		if len(changes) > 1 && total > 0 && remaining < 3 {
 			lines = append(lines, indent+m.theme.faint.Render(fmt.Sprintf(
 				textMoreFilesFormat, len(changes)-index,
-			))+m.theme.faint.Render(m.expandHint()))
+			)))
 			break
 		}
 		if len(changes) > 1 {
@@ -166,7 +166,7 @@ func (m *model) renderFileChange(
 	if preview.hidden > 0 {
 		lines = append(lines, indent+m.theme.faint.Render(fmt.Sprintf(
 			textMoreLinesFormat, preview.hidden,
-		))+m.theme.faint.Render(m.expandHint()))
+		)))
 	}
 	return lines, len(preview.rows)
 }

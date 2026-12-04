@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -48,6 +49,50 @@ func (m *model) welcomeLogo(width int) string {
 	}
 
 	return centerWelcomeLines(m.theme.title.Render("egent"), width)
+}
+
+// welcomeShortcut 是欢迎页提示框里的一行按键说明。
+type welcomeShortcut struct {
+	// keys 是按键组合名称。
+	keys string
+	// description 是按键的作用。
+	description string
+}
+
+// welcomeShortcuts 按使用频率列出欢迎页展示的按键操作。
+var welcomeShortcuts = []welcomeShortcut{
+	{keys: "/", description: textWelcomeShortcutSlash},
+	{keys: "tab", description: textWelcomeShortcutTab},
+	{keys: "enter", description: textWelcomeShortcutEnter},
+	{keys: "esc", description: textWelcomeShortcutEsc},
+	{keys: "ctrl+c", description: textWelcomeShortcutQuit},
+}
+
+// welcomeShortcutBox 渲染欢迎页的快捷键方框；放不下时退回单行提示。
+func (m *model) welcomeShortcutBox(width int) string {
+	box := m.renderWelcomeShortcutBox()
+	if lipgloss.Width(box) <= width {
+		return box
+	}
+	return m.theme.faint.Render(truncateWelcomeText(textWelcomeHint, width))
+}
+
+// renderWelcomeShortcutBox 复用帮助面板的边框，渲染按键说明方框。
+func (m *model) renderWelcomeShortcutBox() string {
+	keysWidth := 0
+	for _, shortcut := range welcomeShortcuts {
+		keysWidth = max(keysWidth, lipgloss.Width(shortcut.keys))
+	}
+	lines := make([]string, 0, len(welcomeShortcuts)+1)
+	lines = append(lines, m.theme.muted.Bold(true).Render(textWelcomeShortcutsTitle))
+	for _, shortcut := range welcomeShortcuts {
+		keys := m.theme.faint.Render(
+			fmt.Sprintf("%-*s", keysWidth, shortcut.keys),
+		)
+		description := m.theme.muted.Render(shortcut.description)
+		lines = append(lines, keys+"  "+description)
+	}
+	return m.theme.help.Render(strings.Join(lines, "\n"))
 }
 
 // logoStyle 创建指定颜色的字标样式。

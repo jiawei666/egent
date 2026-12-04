@@ -126,8 +126,10 @@ type model struct {
 	activeTurnID string
 	// lastTurnID 是界面最近看到的轮次标识，轮次结束后继续保留用于调试。
 	lastTurnID string
-	// toolsExpanded 表示工具输出与 diff 是否解除折叠。
-	toolsExpanded bool
+	// quitPending 表示已经按过一次 ctrl+c，正在等待第二次确认退出。
+	quitPending bool
+	// quitPendingSeq 标识当前待确认的退出，用于丢弃被取代的到期消息。
+	quitPendingSeq uint64
 	// runStep 是运行中状态点的呼吸相位。
 	runStep int
 	// startedAt 是当前轮次开始时间。
@@ -364,6 +366,14 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case quitConfirmExpiredMessage:
+		if !m.quitPending || message.seq != m.quitPendingSeq {
+			return m, nil
+		}
+		m.quitPending = false
+		m.relayout()
+		return m, nil
+
 	case switcherNoticeExpiredMessage:
 		if m.switcherNotice == "" || message.seq != m.switcherNoticeSeq {
 			return m, nil
@@ -528,10 +538,34 @@ func (m *model) discardDraft() bool {
 	return true
 }
 
+// confirmQuit 处理草稿为空时的 ctrl+c：第一次按下只进入待确认状态并给出提示，
+// 在 quitConfirmWindow 内再按一次才真正结束进程，避免误触直接退出。
+func (m *model) confirmQuit() tea.Cmd {
+	if m.quitPending {
+		return tea.Quit
+	}
+	m.quitPending = true
+	m.quitPendingSeq++
+	seq := m.quitPendingSeq
+	return tea.Tick(quitConfirmWindow, func(time.Time) tea.Msg {
+		return quitConfirmExpiredMessage{seq: seq}
+	})
+}
+
+// clearQuitConfirm 放弃待确认的退出，并让已排定的到期消息失效。
+func (m *model) clearQuitConfirm() {
+	m.quitPending = false
+	m.quitPendingSeq++
+}
+
 // handleKey 处理 TUI 级快捷键；未处理的按键交给 composer。
 //
 // 会话切换器打开时优先处理：它覆盖输入区，浏览列表时按键不能落到草稿。
 func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
+	// 待确认的退出只认 ctrl+c：按了别的键说明用户还在操作，提示随之收起。
+	if m.quitPending && message.String() != "ctrl+c" {
+		m.clearQuitConfirm()
+	}
 	if m.switcherOpen {
 		return m.handleSwitcherKey(message)
 	}
@@ -557,9 +591,10 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		switch message.String() {
 		case "ctrl+c":
 			if m.discardDraft() {
+				m.clearQuitConfirm()
 				return nil, true
 			}
-			return tea.Quit, true
+			return m.confirmQuit(), true
 		case "esc":
 			// 菜单里按 Esc 直接收起整层，不退回命令列表。
 			m.closeSlashMenu(true)
@@ -586,9 +621,10 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 	switch message.String() {
 	case "ctrl+c":
 		if m.discardDraft() {
+			m.clearQuitConfirm()
 			return nil, true
 		}
-		return tea.Quit, true
+		return m.confirmQuit(), true
 
 	case "?":
 		if strings.TrimSpace(m.composer.Value()) == "" {
@@ -617,11 +653,6 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		// Tab 只负责补全和会话切换，不会发送或排队当前草稿；
 		// 斜杠命令补全在更上面的菜单分支里已经优先处理。
 		return m.toggleSwitcher(), true
-
-	case "ctrl+o":
-		m.toolsExpanded = !m.toolsExpanded
-		m.invalidateBlocks()
-		return nil, true
 
 	case "ctrl+v":
 		m.imageTasks++

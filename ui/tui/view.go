@@ -181,10 +181,7 @@ func (m *model) welcomeView(width int) string {
 		logoWidth,
 	), "  ")
 	hint := prefixLines(centerWelcomeLines(
-		m.theme.faint.Render(truncateWelcomeText(
-			textWelcomeHint,
-			width-2,
-		)),
+		m.welcomeShortcutBox(logoWidth),
 		logoWidth,
 	), "  ")
 	return strings.Join([]string{
@@ -218,8 +215,7 @@ func (m *model) renderBlockGroup(
 		current.cachedRevision == current.revision &&
 		current.cachedWidth == width &&
 		current.cachedGroupSize == group.size &&
-		current.cachedGroupIndex == group.index &&
-		current.cachedExpanded == m.toolsExpanded {
+		current.cachedGroupIndex == group.index {
 		return current.cached
 	}
 
@@ -243,7 +239,6 @@ func (m *model) renderBlockGroup(
 	current.cachedWidth = width
 	current.cachedGroupSize = group.size
 	current.cachedGroupIndex = group.index
-	current.cachedExpanded = m.toolsExpanded
 	return rendered
 }
 
@@ -582,12 +577,29 @@ func tailTruncate(value string, width int) string {
 	return "…" + ansi.Cut(value, valueWidth-width+1, valueWidth)
 }
 
+// quitConfirmView 在输入卡片上方渲染「再按一次 ctrl+c 退出」的提示。
+func (m *model) quitConfirmView(width int) string {
+	if !m.quitPending {
+		return ""
+	}
+	width = max(1, width)
+	indent, _, contentWidth := composerLayout(width)
+	prefix := strings.Repeat(" ", min(indent+2, max(0, width-1)))
+	labelWidth := max(1, min(contentWidth, width-ansi.StringWidth(prefix)))
+	return prefix + m.theme.warning.Render(
+		ansi.Truncate(textQuitConfirmHint, labelWidth, "…"),
+	)
+}
+
 // composerDock 渲染输入卡片及其下方对齐的模型信息。
 func (m *model) composerDock() string {
 	width := max(1, m.width)
 	_, cardWidth, contentWidth := composerLayout(width)
 	leftInset, _ := composerContentInsets(width)
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
+	if hint := m.quitConfirmView(width); hint != "" {
+		parts = append(parts, hint)
+	}
 	if status := m.mcpStatusView(width); status != "" {
 		parts = append(parts, status)
 	}
@@ -1051,30 +1063,6 @@ func (m *model) contextUsageStyle(percent int) lipgloss.Style {
 	default:
 		return m.theme.success
 	}
-}
-
-// toolOutputLimit 返回工具输出预览行数，展开时返回 0 表示不限制。
-func (m *model) toolOutputLimit() int {
-	if m.toolsExpanded {
-		return expandedToolOutputLines
-	}
-	return compactToolOutputLines
-}
-
-// diffPreviewLimits 返回单文件与整体 diff 预览行数，展开时返回 0 表示不限制。
-func (m *model) diffPreviewLimits() (int, int) {
-	if m.toolsExpanded {
-		return 0, 0
-	}
-	return diffPreviewLines, diffPreviewTotalLines
-}
-
-// expandHint 返回折叠提示里的展开操作后缀。
-func (m *model) expandHint() string {
-	if m.toolsExpanded {
-		return ""
-	}
-	return textExpandHint
 }
 
 // runDotStyle 返回运行中状态点的呼吸样式。

@@ -90,10 +90,11 @@ func (m *model) handleSwitcherKey(message tea.KeyMsg) (tea.Cmd, bool) {
 	switch message.String() {
 	case "ctrl+c":
 		if m.discardDraft() {
+			m.clearQuitConfirm()
 			m.closeSwitcher()
 			return nil, true
 		}
-		return tea.Quit, true
+		return m.confirmQuit(), true
 	case "esc", "tab":
 		m.closeSwitcher()
 		return nil, true
@@ -152,11 +153,12 @@ func (m *model) handleSwitcherDirectoryKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, true
 	case "ctrl+c":
 		if m.discardDraft() {
+			m.clearQuitConfirm()
 			m.setDirectoryInput(false)
 			m.setComposerValue("")
 			return nil, true
 		}
-		return tea.Quit, true
+		return m.confirmQuit(), true
 	}
 	// 其余按键交给输入框，光标移动、删除和行编辑沿用同一套行为。
 	composer, command := m.composer.Update(message)

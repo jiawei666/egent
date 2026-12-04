@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	// compactToolOutputLines 是折叠状态下工具输出保留的行数。
+	// compactToolOutputLines 是工具成功输出保留的展示行数。
 	compactToolOutputLines = 8
-	// expandedToolOutputLines 表示展开状态下不限制输出行数。
-	expandedToolOutputLines = 0
-	// diffPreviewLines 是折叠状态下单个文件 diff 保留的行数。
+	// quitConfirmWindow 是第二次 ctrl+c 确认退出的等待时间。
+	quitConfirmWindow = 3 * time.Second
+	// errorToolOutputLines 是工具失败输出保留的展示行数，报错信息更值得看。
+	errorToolOutputLines = 12
+	// diffPreviewLines 是单个文件 diff 保留的行数。
 	diffPreviewLines = 10
 	// diffPreviewTotalLines 是一次工具调用里所有 diff 合计保留的行数。
 	diffPreviewTotalLines = 20
@@ -100,8 +102,6 @@ type block struct {
 	cachedGroupSize int
 	// cachedGroupIndex 是缓存对应的批次位置。
 	cachedGroupIndex int
-	// cachedExpanded 是缓存对应的展开状态。
-	cachedExpanded bool
 }
 
 // maxPendingSteerLines 是输入框上方最多展示的待插入输入条数。
@@ -178,6 +178,12 @@ type switcherClosedMessage struct {
 type switcherNoticeExpiredMessage struct {
 	// seq 是提示的序号，用于丢弃被新提示取代的到期消息。
 	seq int
+}
+
+// quitConfirmExpiredMessage 表示等待第二次 ctrl+c 的时间窗口已经过期。
+type quitConfirmExpiredMessage struct {
+	// seq 是发起退出确认时的序号，用于丢弃被新按键取代的到期消息。
+	seq uint64
 }
 
 // occupancyLoadedMessage 是当前会话占用状态的检查结果。
