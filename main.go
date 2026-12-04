@@ -162,5 +162,6 @@ Configuration:
   config file: ~/.egent/config.json (created on first user-mode run)
   dev mode:    ./.env containing EGENT_* is used as-is, without the config file
   priority:    environment variables > ./.env > config.json
+  model:       optional; picked from EGENT_LLM_MODEL, the local selection, then the provider model list
 `)
 }

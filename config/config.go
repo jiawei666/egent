@@ -445,7 +445,8 @@ func missingLLMConfigError(path string) error {
 		"还没有配置模型凭据\n"+
 			"  配置文件：%s\n"+
 			"  需要填写：%s\n"+
-			"  也可以改用环境变量：%s",
+			"  也可以改用环境变量：%s\n"+
+			"  模型名可以不填：启动时按 EGENT_LLM_MODEL > 本机选中记录 > 提供商模型列表第一项自动选择",
 		path,
 		"llm.api_key",
 		"EGENT_LLM_API_KEY",

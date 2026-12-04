@@ -404,7 +404,8 @@ func TestLoadCreatesConfigFileWhenMissing(t *testing.T) {
 		t.Fatalf("read config error = %v", err)
 	}
 	var decoded map[string]any
-	if err := json.Unmarshal(content, &decoded); err != nil {
+	// 模板带有 // 行注释，先按加载路径剥掉注释再校验结构。
+	if err := json.Unmarshal(stripJSONComments(content), &decoded); err != nil {
 		t.Fatalf("template is not valid JSON: %v", err)
 	}
 
@@ -485,7 +486,8 @@ func TestInitFileWritesTemplate(t *testing.T) {
 		t.Fatalf("read config error = %v", err)
 	}
 	var decoded map[string]any
-	if err := json.Unmarshal(content, &decoded); err != nil {
+	// 模板带有 // 行注释，先按加载路径剥掉注释再校验结构。
+	if err := json.Unmarshal(stripJSONComments(content), &decoded); err != nil {
 		t.Fatalf("template is not valid JSON: %v", err)
 	}
 	for _, key := range []string{
@@ -524,5 +526,50 @@ func TestExpandUserPath(t *testing.T) {
 		if got := expandUserPath(input); got != want {
 			t.Fatalf("expandUserPath(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+// TestDefaultTemplateExplainsOptionalModel 验证模板用注释说明模型名可以留空。
+func TestDefaultTemplateExplainsOptionalModel(t *testing.T) {
+	template := DefaultTemplate()
+	if !strings.Contains(template, configModelHint) {
+		t.Fatalf("template = %q, want the model hint", template)
+	}
+	if strings.Contains(template, `"model"`) {
+		t.Fatalf("template = %q, want no model field", template)
+	}
+}
+
+// TestLoadAcceptsLineComments 验证配置文件里的 // 行注释会被忽略，
+// 字符串内部的 // 不受影响。
+func TestLoadAcceptsLineComments(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	content := `{
+  // 顶部说明
+  "llm": {
+    // 模型名留空时自动选择
+    "provider": "openai",
+    "base_url": "https://example.com/v1", // 行尾注释
+    "api_key": "sk-test"
+  }
+}
+`
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	settings, err := loadFileSettings(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if settings.LLM.Provider == nil || *settings.LLM.Provider != "openai" {
+		t.Fatalf("provider = %v, want openai", settings.LLM.Provider)
+	}
+	if settings.LLM.BaseURL == nil || *settings.LLM.BaseURL != "https://example.com/v1" {
+		t.Fatalf("base url = %v, want the address with // intact", settings.LLM.BaseURL)
+	}
+	if settings.LLM.APIKey == nil || *settings.LLM.APIKey != "sk-test" {
+		t.Fatalf("api key = %v, want sk-test", settings.LLM.APIKey)
 	}
 }

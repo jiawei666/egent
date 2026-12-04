@@ -117,7 +117,7 @@ func writeTemplate(path string, flags int) (bool, error) {
 // DefaultTemplate 生成默认配置文件内容。
 //
 // 存储路径按 ~/.egent 生成，与文件实际所在目录保持一致。
-// JSON 不支持注释，字段含义见 README 的配置章节。
+// 模板里带有 // 行注释；解析时会先剥掉注释，因此用户也可以自己加行注释。
 func DefaultTemplate() string {
 	dir, err := ConfigDir()
 	if err != nil {
@@ -164,7 +164,68 @@ func DefaultTemplate() string {
 	if err != nil {
 		return "{}\n"
 	}
-	return string(content) + "\n"
+	return annotateTemplate(string(content)) + "\n"
+}
+
+// configModelHint 是模板里关于 llm.model 的说明。
+//
+// 模型名已经不是必填项：启动时按环境变量、本机选中记录、提供商模型列表的
+// 顺序确定，所以模板里根本不生成这个字段，只用注释说明它可以留空。
+const configModelHint = "// model 可以不填：启动时按 EGENT_LLM_MODEL > 本机选中记录 > 提供商模型列表第一项自动选择"
+
+// annotateTemplate 往生成的 JSON 模板里插入字段说明注释。
+func annotateTemplate(content string) string {
+	marker := `"llm": {`
+	index := strings.Index(content, marker)
+	if index < 0 {
+		return content
+	}
+	offset := strings.Index(content[index:], "\n")
+	if offset < 0 {
+		return content
+	}
+	// 与 llm 内部字段对齐：顶层键 2 空格，段内字段 4 空格。
+	const indent = "    "
+	insertAt := index + offset + 1
+	return content[:insertAt] + indent + configModelHint + "\n" + content[insertAt:]
+}
+
+// stripJSONComments 去掉 JSON 文本里的 // 行注释。
+//
+// 字符串内部的 // 不受影响（例如 base_url 里的 http://）；注释到行尾结束，
+// 换行本身保留，这样解析错误里的行号仍然对得上。
+func stripJSONComments(content []byte) []byte {
+	stripped := make([]byte, 0, len(content))
+	inString := false
+	escaped := false
+	for index := 0; index < len(content); index++ {
+		current := content[index]
+		switch {
+		case inString:
+			stripped = append(stripped, current)
+			switch {
+			case escaped:
+				escaped = false
+			case current == '\\':
+				escaped = true
+			case current == '"':
+				inString = false
+			}
+		case current == '"':
+			inString = true
+			stripped = append(stripped, current)
+		case current == '/' && index+1 < len(content) && content[index+1] == '/':
+			for index < len(content) && content[index] != '\n' {
+				index++
+			}
+			if index < len(content) {
+				stripped = append(stripped, content[index])
+			}
+		default:
+			stripped = append(stripped, current)
+		}
+	}
+	return stripped
 }
 
 // ptr 返回指向给定值的指针，用于构造可选配置字段。
@@ -271,7 +332,7 @@ func loadFileSettings(path string) (fileSettings, error) {
 		return settings, fmt.Errorf("read config file %s: %w", path, err)
 	}
 
-	decoder := json.NewDecoder(bytes.NewReader(content))
+	decoder := json.NewDecoder(bytes.NewReader(stripJSONComments(content)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
 		return fileSettings{}, fmt.Errorf("parse config file %s: %w", path, err)
