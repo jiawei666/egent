@@ -99,12 +99,21 @@ func (t *bashTool) Execute(
 	}
 
 	command := exec.CommandContext(ctx, "bash", "-lc", input.Command)
+	// 取消（含超时）时结束整个进程组，避免命令派生的进程继续运行。
+	configureProcessGroup(command)
+	command.Cancel = func() error { return killProcessGroup(command) }
+	command.WaitDelay = time.Second
 	command.Dir = t.rootFor(execution)
 	output := newTailBuffer(defaultMaxBytes)
 	command.Stdout = output
 	command.Stderr = output
 
 	err := command.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// 命令本身已结束，只是仍有后代进程持有输出管道；
+		// 取消路径已经杀过进程组，这里按正常结束处理。
+		err = nil
+	}
 	content := output.String()
 	if output.Truncated() {
 		content = fmt.Sprintf("[Showing the last %s of command output.]\n%s", formatSize(defaultMaxBytes), content)

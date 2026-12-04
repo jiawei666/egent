@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -363,6 +365,36 @@ func TestPrinterSkipsEmptyText(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+}
+
+// TestScrubHeadlessEnvHidesVariablesFromChild 验证无头开关变量不会被工具子进程继承。
+//
+// 如果 bash 工具在仓库内执行 `go test ./...` 时仍能读到 EGENT_HEADLESS_PROMPT，
+// 测试入口就会再启动一整套嵌套的无头运行。
+func TestScrubHeadlessEnvHidesVariablesFromChild(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("子进程环境断言依赖 sh")
+	}
+	for _, name := range headlessEnvVars {
+		t.Setenv(name, "value")
+	}
+
+	scrubHeadlessEnv()
+
+	for _, name := range headlessEnvVars {
+		if value, ok := os.LookupEnv(name); ok {
+			t.Fatalf("os.LookupEnv(%q) = %q, want unset", name, value)
+		}
+	}
+
+	command := exec.Command("sh", "-c", "printenv EGENT_HEADLESS_PROMPT || echo unset")
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("sh -c printenv error = %v", err)
+	}
+	if got := strings.TrimSpace(string(output)); got != "unset" {
+		t.Fatalf("子进程读到 EGENT_HEADLESS_PROMPT = %q, want unset", got)
 	}
 }
 

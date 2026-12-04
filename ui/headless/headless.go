@@ -28,6 +28,25 @@ const (
 	maxTitleRunes = 40
 )
 
+// headlessEnvVars 是测试入口用来描述本次无头运行的开关变量。
+//
+// 这些变量只应在启动无头运行前读取一次：Run 开始后立即清除，否则它们会被
+// 工具派生的子进程继承。在仓库内执行 `go test ./...` 时，测试入口会读到
+// 同一个 EGENT_HEADLESS_PROMPT，又启动一整套嵌套的无头运行。
+var headlessEnvVars = []string{
+	"EGENT_HEADLESS_PROMPT",
+	"EGENT_HEADLESS_TITLE",
+	"EGENT_HEADLESS_SESSION",
+	"EGENT_HEADLESS_VERBOSE",
+}
+
+// scrubHeadlessEnv 清除无头运行的开关变量，避免被工具子进程重复触发。
+func scrubHeadlessEnv() {
+	for _, name := range headlessEnvVars {
+		_ = os.Unsetenv(name)
+	}
+}
+
 // Options 描述一次无头运行。
 type Options struct {
 	// Prompt 是本次轮次要执行的用户输入，必填。
@@ -122,6 +141,9 @@ func Run(ctx context.Context, options Options) error {
 	if version == "" {
 		version = DefaultVersion
 	}
+	// 参数已经从 Options 取到，后续不再需要这些环境变量；先清掉再装配，
+	// 保证 bash 工具派生的子进程不会重新进入无头入口。
+	scrubHeadlessEnv()
 
 	cfg, err := config.Load()
 	if err != nil {
