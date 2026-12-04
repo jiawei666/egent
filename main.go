@@ -1,6 +1,6 @@
 // Package main 是 egent 的启动入口：处理一次性命令，用 app 包装配依赖并启动 TUI。
 //
-// 命令行解析与一次性执行在 command.go，这里只保留进程生命周期和 TUI 装配。
+// 命令行解析与一次性执行在 cli 包，这里只保留进程生命周期、退出码和 TUI 装配。
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jiawei666/egent/app"
+	"github.com/jiawei666/egent/cli"
 	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
@@ -31,12 +32,32 @@ func main() {
 	)
 	defer stop()
 
-	if handled, err := runCommand(ctx, os.Args[1:], os.Stdout, os.Stderr); handled {
+	if handled, err := cli.Run(ctx, os.Args[1:], version, os.Stdout, os.Stderr); handled {
 		exitFor(err)
 		return
 	}
 
 	if err := run(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "egent:", err)
+		os.Exit(1)
+	}
+}
+
+// exitFor 按一次性命令的错误类型选择退出码。
+//
+// 脚本和 CI 靠退出码区分「轮次正常结束」和「轮次失败」，所以这里固定为
+// 0 完成、1 失败、2 用法错误、130 被信号中断。
+func exitFor(err error) {
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, cli.ErrUsage):
+		fmt.Fprintln(os.Stderr, "egent:", err)
+		os.Exit(2)
+	case errors.Is(err, context.Canceled):
+		fmt.Fprintln(os.Stderr, "egent: interrupted")
+		os.Exit(130)
+	default:
 		fmt.Fprintln(os.Stderr, "egent:", err)
 		os.Exit(1)
 	}

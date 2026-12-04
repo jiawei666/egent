@@ -49,8 +49,8 @@
 | `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
 | `log/` | 本地联调日志目录；默认日志写入 `~/.egent/log/egent.log`，该目录不纳入版本控制。 |
 | `app/` | 启动装配：日志、数据库、模型、提示词、技能、上下文、MCP、观测和 Runtime 注册；供 TUI 与无头入口共用，不含业务逻辑。 |
-| `main.go` | 入口：进程生命周期（信号、取消）、用 `app` 装配依赖、启动 TUI；`-ldflags -X main.version` 在这里注入版本号。 |
-| `command.go` | 命令行：子命令分发、`-p/--print` 的选项解析与一次性执行、`config init`、帮助与版本输出，以及退出码约定（0 完成、1 失败、2 用法错误、130 被中断）。选项解析统一用标准库 `flag`，`-p` 是布尔开关、提示词走位置参数，不手写取值扫描。 |
+| `main.go` | 入口：进程生命周期（信号、取消）、一次性命令的错误到退出码映射、用 `app` 装配依赖并启动 TUI；`-ldflags -X main.version` 在这里注入版本号，再传给 `cli.Run`。 |
+| `cli/` | 命令行：子命令分发、`-p/--print` 的选项解析与一次性执行、`config init`、帮助与版本输出；`Run` 返回「是否已处理」和错误，退出码由 `main.go` 决定（0 完成、1 失败、2 用法错误、130 被中断）。选项解析统一用标准库 `flag`，`-p` 是布尔开关、提示词走位置参数，不手写取值扫描。 |
 | `ui/headless/` | 无头单轮运行入口：复用 `app` 装配，正文写标准输出、过程写标准错误，结束时在标准错误输出 `session <id> turn <n> <status>`；没有 `main` 函数，由 `main.go` 的 `-p/--print` 与同目录测试用例启动。 |
 | `eval/` | 本地评测：`run.sh` 为每题准备隔离工作区（干净进程环境、独立 HOME、独立 `EGENT_WORKDIR` 与 SQLite）跑一次无头轮次，再用题目自带的 `check.sh` 判定；任务是自包含的小回归集，不依赖网络和本机状态。 |
 | `npm/` | npm 主包 `@jiawei666/egent`、启动器 `bin/egent.js` 和 `packages/` 下的平台子包；子包只存放构建产物，不提交二进制。 |

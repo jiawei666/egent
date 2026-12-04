@@ -677,7 +677,7 @@ MCP 的 resources 订阅、prompts、sampling、elicitation 和 roots 暂未实�
 
 ```text
 main.go                  入口：进程生命周期、app 装配、TUI 启动
-command.go               命令行：子命令分发、-p 选项解析、退出码约定
+cli/                     命令行：子命令分发、-p 选项解析、帮助与版本
 app/                     启动装配：日志、数据库、模型、工具、技能、MCP、观测
 ui/headless/             非交互单轮执行：-p/--print 的实现（正文进 stdout）
 ├── config/             环境变量、默认值与校验
