@@ -11,9 +11,10 @@ import (
 
 // 欢迎页、输入区和系统通知文案，全部使用英文，避免中英混排。
 const (
-	textStarting             = "Starting egent…"
-	textWelcomeSubtitle      = "A coding agent in your terminal"
-	textWelcomeHint          = "Describe a task, attach images with Ctrl+V, then press Enter."
+	textStarting        = "Starting egent…"
+	textWelcomeSubtitle = "A coding agent in your terminal"
+	// textWelcomeHint 是欢迎页只保留的两条快捷键提示。
+	textWelcomeHint          = "Tab switch sessions · / slash commands"
 	textMCPStatusReady       = "MCP %d servers · %d tools"
 	textMCPStatusFailure     = "MCP unavailable: %s"
 	textMCPStatusLoading     = "Loading MCP…"
