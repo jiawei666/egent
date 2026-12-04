@@ -28,17 +28,17 @@ func TestExtractImageReferencesMapsInlineLabels(t *testing.T) {
 
 // TestImageAttachmentLineUsesChineseLabels 验证历史占位标签使用中文序号。
 func TestImageAttachmentLineUsesChineseLabels(t *testing.T) {
-	if got := imageAttachmentLine(2); got != "[图片1][图片2]" {
+	if got := imageAttachmentLine(2); got != "[image 1][image 2]" {
 		t.Fatalf("imageAttachmentLine(2) = %q", got)
 	}
-	if got := documentAttachmentLine(2); got != "[文档1][文档2]" {
+	if got := documentAttachmentLine(2); got != "[document 1][document 2]" {
 		t.Fatalf("documentAttachmentLine(2) = %q", got)
 	}
 }
 
 // TestImageAttachmentLineKeepsLabelsContiguous 验证多张图片连续显示且不插入空格。
 func TestImageAttachmentLineKeepsLabelsContiguous(t *testing.T) {
-	if got := imageAttachmentLine(3); got != "[图片1][图片2][图片3]" {
+	if got := imageAttachmentLine(3); got != "[image 1][image 2][image 3]" {
 		t.Fatalf("imageAttachmentLine(3) = %q", got)
 	}
 }

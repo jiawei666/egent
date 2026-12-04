@@ -52,12 +52,35 @@ func (m *model) transcriptView() string {
 	lines := make([]string, 0, len(m.blocks)+2)
 	lines = append(lines, m.welcomeView(width), "")
 	var previous blockKind
-	for index, current := range m.blocks {
+	for index := 0; index < len(m.blocks); {
+		current := m.blocks[index]
 		if index > 0 && needsBlockGap(previous, current.kind) {
 			lines = append(lines, "")
 		}
-		lines = append(lines, m.renderBlock(current, width))
 		previous = current.kind
+		if current.kind != blockTool {
+			lines = append(lines, m.renderBlock(current, width))
+			index++
+			continue
+		}
+
+		// 连续的工具块组成一个批次，批次头只在第一块上渲染。
+		end := index
+		for end < len(m.blocks) && m.blocks[end].kind == blockTool {
+			end++
+		}
+		group := m.blocks[index:end]
+		info := toolGroupInfo{
+			size:     len(group),
+			duration: toolGroupDuration(group),
+			failed:   toolGroupFailed(group),
+			running:  toolGroupRunning(group),
+		}
+		for offset, member := range group {
+			info.index = offset
+			lines = append(lines, m.renderBlockGroup(member, width, info))
+		}
+		index = end
 	}
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }
@@ -182,9 +205,21 @@ func needsBlockGap(previous blockKind, current blockKind) bool {
 
 // renderBlock 渲染单个 transcript 块并复用未变化的缓存。
 func (m *model) renderBlock(current *block, width int) string {
+	return m.renderBlockGroup(current, width, toolGroupSingle())
+}
+
+// renderBlockGroup 按批次上下文渲染一个 transcript 块并复用缓存。
+func (m *model) renderBlockGroup(
+	current *block,
+	width int,
+	group toolGroupInfo,
+) string {
 	if current.cached != "" &&
 		current.cachedRevision == current.revision &&
-		current.cachedWidth == width {
+		current.cachedWidth == width &&
+		current.cachedGroupSize == group.size &&
+		current.cachedGroupIndex == group.index &&
+		current.cachedExpanded == m.toolsExpanded {
 		return current.cached
 	}
 
@@ -196,7 +231,7 @@ func (m *model) renderBlock(current *block, width int) string {
 	case blockAssistant:
 		rendered = m.renderAssistantBlock(current, width)
 	case blockTool:
-		rendered = m.renderToolBlock(current, width)
+		rendered = m.renderToolBlock(current, width, group)
 	case blockNotice:
 		rendered = m.renderNoticeBlock(current, width)
 	case blockError:
@@ -206,6 +241,9 @@ func (m *model) renderBlock(current *block, width int) string {
 	current.cached = rendered
 	current.cachedRevision = current.revision
 	current.cachedWidth = width
+	current.cachedGroupSize = group.size
+	current.cachedGroupIndex = group.index
+	current.cachedExpanded = m.toolsExpanded
 	return rendered
 }
 
@@ -398,14 +436,70 @@ func (m *model) statusText(width int) string {
 		if completedAt.IsZero() {
 			completedAt = time.Now()
 		}
-		return m.theme.faint.Render(fmt.Sprintf(
-			textStatusWorkedFormat,
-			formatElapsedShort(m.completedElapsed),
-			completedAt.Format("15:04"),
-		))
+		return m.turnSummaryLine(width, completedAt)
 	default:
 		return ""
 	}
+}
+
+// turnSummaryLine 渲染轮次结束后的收尾统计。
+//
+// 左侧是"这轮做了什么"（工具数、失败数），右侧是"花了多久、什么时候结束"。
+// 两段各自贴住左右边界，读起来是一块仪表而不是一句话。
+func (m *model) turnSummaryLine(width int, finishedAt time.Time) string {
+	tools := m.turnToolCount()
+	facts := make([]string, 0, 2)
+	if tools > 0 {
+		facts = append(facts, fmt.Sprintf(textTurnToolsFormat, tools))
+	}
+	if failed := m.turnFailureCount(); failed > 0 {
+		facts = append(facts, m.theme.error.Render(
+			fmt.Sprintf(textTurnFailureFormat, failed),
+		))
+	}
+	right := m.theme.faint.Render(fmt.Sprintf(
+		textTurnElapsedFormat,
+		formatDurationCompact(m.completedElapsed),
+		finishedAt.Format("15:04"),
+	))
+	if len(facts) == 0 {
+		return right
+	}
+	left := m.theme.muted.Render(strings.Join(facts, m.theme.faint.Render(" · ")))
+	return alignRight(left, right, m.metaColumn(width))
+}
+
+// turnToolCount 统计最近一个轮次里的工具调用次数。
+func (m *model) turnToolCount() int {
+	count := 0
+	for _, current := range m.blocks {
+		if current.kind != blockTool {
+			continue
+		}
+		if m.lastTurnID != "" && current.turnID != m.lastTurnID {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// turnFailureCount 统计最近一个轮次里失败的工具调用次数。
+func (m *model) turnFailureCount() int {
+	count := 0
+	for _, current := range m.blocks {
+		if current.kind != blockTool || current.toolResult == nil {
+			continue
+		}
+		if !current.toolResult.IsError {
+			continue
+		}
+		if m.lastTurnID != "" && current.turnID != m.lastTurnID {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 // mcpStatusLingerTime 是 MCP 启动状态在加载完成后的停留时间。
@@ -959,6 +1053,35 @@ func (m *model) contextUsageStyle(percent int) lipgloss.Style {
 	}
 }
 
+// toolOutputLimit 返回工具输出预览行数，展开时返回 0 表示不限制。
+func (m *model) toolOutputLimit() int {
+	if m.toolsExpanded {
+		return expandedToolOutputLines
+	}
+	return compactToolOutputLines
+}
+
+// diffPreviewLimits 返回单文件与整体 diff 预览行数，展开时返回 0 表示不限制。
+func (m *model) diffPreviewLimits() (int, int) {
+	if m.toolsExpanded {
+		return 0, 0
+	}
+	return diffPreviewLines, diffPreviewTotalLines
+}
+
+// expandHint 返回折叠提示里的展开操作后缀。
+func (m *model) expandHint() string {
+	if m.toolsExpanded {
+		return ""
+	}
+	return textExpandHint
+}
+
+// runDotStyle 返回运行中状态点的呼吸样式。
+func (m *model) runDotStyle() lipgloss.Style {
+	return m.theme.runDot(m.runStep, runDotLevels())
+}
+
 // contentWidth 返回 transcript 块可用的内容宽度。
 func (m *model) contentWidth() int {
 	return max(1, m.width-transcriptGutter)
@@ -988,14 +1111,14 @@ func formatElapsed(duration time.Duration) string {
 	totalSeconds := int(duration / time.Second)
 	switch {
 	case totalSeconds < 60:
-		return fmt.Sprintf("%d秒", totalSeconds)
+		return fmt.Sprintf("%ds", totalSeconds)
 	case totalSeconds < 60*60:
-		return fmt.Sprintf("%d分 %02d秒", totalSeconds/60, totalSeconds%60)
+		return fmt.Sprintf("%dm %02ds", totalSeconds/60, totalSeconds%60)
 	default:
 		hours := totalSeconds / 3600
 		minutes := totalSeconds % 3600 / 60
 		seconds := totalSeconds % 60
-		return fmt.Sprintf("%d小时 %02d分 %02d秒", hours, minutes, seconds)
+		return fmt.Sprintf("%dh %02dm %02ds", hours, minutes, seconds)
 	}
 }
 

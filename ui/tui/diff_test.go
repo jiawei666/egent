@@ -87,15 +87,16 @@ func TestRenderFileChangeCollapsesLeadingContext(t *testing.T) {
 		AddedLines:  6,
 	}
 
-	rendered := ansi.Strip(current.renderFileChange(change, 100))
+	renderedLines, _ := current.renderFileChange(change, 100, "", 3)
+	rendered := ansi.Strip(strings.Join(renderedLines, "\n"))
 	if !strings.Contains(rendered, "3 context lines") {
 		t.Fatalf("rendered diff = %q, want collapsed leading context", rendered)
 	}
 	if !strings.Contains(rendered, "newLine()") {
 		t.Fatalf("rendered diff = %q, want the first added row", rendered)
 	}
-	if !strings.Contains(rendered, "hidden diff lines") {
-		t.Fatalf("rendered diff = %q, want hidden diff hint", rendered)
+	if !strings.Contains(rendered, "more lines") {
+		t.Fatalf("rendered diff = %q, want hidden line hint", rendered)
 	}
 }
 
@@ -103,12 +104,13 @@ func TestRenderFileChangeCollapsesLeadingContext(t *testing.T) {
 func TestContextDiffRowHasNoBackground(t *testing.T) {
 	forceTrueColor(t)
 	current := testModel(t)
-	row := current.renderDiffRow(diffRow{
+	rows := current.renderDiffRow(diffRow{
 		kind:    diffContextKind,
 		oldLine: 1,
 		newLine: 1,
 		text:    "context",
-	}, 72)
+	}, 3, 72, "")
+	row := strings.Join(rows, "\n")
 	if strings.Contains(row, "48;2;") {
 		t.Fatalf("context diff row = %q, want no background", row)
 	}
@@ -133,13 +135,10 @@ func TestDiffPaletteUsesVisibleRedAndGreen(t *testing.T) {
 			colors.diffRemoveSurface,
 		)
 	}
-	if max(addedRed, addedGreen, addedBlue) < 0x50 {
-		t.Fatalf("added background = %s, want a visibly bright color", colors.diffAddSurface)
-	}
-	if max(removedRed, removedGreen, removedBlue) < 0x50 {
+	if colors.diffAddSurface == colors.diffRemoveSurface {
 		t.Fatalf(
-			"removed background = %s, want a visibly bright color",
-			colors.diffRemoveSurface,
+			"diff backgrounds = %s, want distinct colors",
+			colors.diffAddSurface,
 		)
 	}
 }
@@ -161,16 +160,18 @@ func TestRenderDiffRowUsesFullWidthBackground(t *testing.T) {
 	current := testModel(t)
 	width := 72
 
-	added := current.renderDiffRow(diffRow{
+	addedRows := current.renderDiffRow(diffRow{
 		kind:    diffAddedKind,
 		newLine: 12,
 		text:    strings.Repeat("added ", width),
-	}, width)
-	removed := current.renderDiffRow(diffRow{
+	}, 3, width, "")
+	removedRows := current.renderDiffRow(diffRow{
 		kind:    diffRemovedKind,
 		oldLine: 8,
 		text:    strings.Repeat("removed ", width),
-	}, width)
+	}, 3, width, "")
+	added := strings.Join(addedRows, "\n")
+	removed := strings.Join(removedRows, "\n")
 
 	addedStyle := lastSGRBefore(current.theme.diffAdd.Render("x"), "x")
 	removedStyle := lastSGRBefore(current.theme.diffRemove.Render("x"), "x")
@@ -188,9 +189,11 @@ func TestRenderDiffRowUsesFullWidthBackground(t *testing.T) {
 		t.Fatalf("removed diff = %q, want red background %q", removed, removedStyle)
 	}
 
+	// 色块不铺到终端最右，右侧固定留出 diffRightGap 列。
+	want := min(width, textMetaColumn) - diffRightGap
 	for _, line := range strings.Split(added+"\n"+removed, "\n") {
-		if got := ansi.StringWidth(line); got != width {
-			t.Fatalf("diff line width = %d, want %d: %q", got, width, line)
+		if got := ansi.StringWidth(line); got != want {
+			t.Fatalf("diff line width = %d, want %d: %q", got, want, line)
 		}
 	}
 }

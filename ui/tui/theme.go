@@ -72,10 +72,14 @@ const (
 	surfaceAlphaCode = 0.06
 	// surfaceAlphaTint 是菜单选中行底色的不透明度。
 	surfaceAlphaTint = 0.16
-	// surfaceAlphaDiff 是 diff 增删行底色的不透明度，需要比留白底色更明显。
-	surfaceAlphaDiff = 0.30
-	// surfaceAlphaDiffLight 是浅色终端上 diff 增删行的不透明度。
-	surfaceAlphaDiffLight = 0.15
+	// diffAddSurfaceDark 是深色终端的新增行底色，取 GitHub diff 配色。
+	diffAddSurfaceDark = "#213A2B"
+	// diffRemoveSurfaceDark 是深色终端的删除行底色。
+	diffRemoveSurfaceDark = "#4A221D"
+	// diffAddSurfaceLight 是浅色终端的新增行底色，取 GitHub diff 配色。
+	diffAddSurfaceLight = "#DAFBE1"
+	// diffRemoveSurfaceLight 是浅色终端的删除行底色。
+	diffRemoveSurfaceLight = "#FFEBE9"
 	// surfaceTintLight 是深色终端上叠加的浅色薄层颜色。
 	surfaceTintLight = "#FFFFFF"
 	// surfaceTintDark 是浅色终端上叠加的深色薄层颜色。
@@ -156,8 +160,8 @@ func currentPalette() palette {
 			userBlockForeground: "#ECEBF0",
 			userBlockBackground: blendHex(background, surfaceTintLight, surfaceAlphaSoft),
 			composerBorder:      "#4A4658",
-			diffAddSurface:      blendHex(background, colorJulep, surfaceAlphaDiff),
-			diffRemoveSurface:   blendHex(background, colorSriracha, surfaceAlphaDiff),
+			diffAddSurface:      diffAddSurfaceDark,
+			diffRemoveSurface:   diffRemoveSurfaceDark,
 			selectionSurface:    blendHex(background, colorCharple, surfaceAlphaTint),
 			codeSurface:         blendHex(background, surfaceTintLight, surfaceAlphaCode),
 			markdownHeading1:    draculaPink,
@@ -183,8 +187,8 @@ func currentPalette() palette {
 		userBlockForeground: "#24232B",
 		userBlockBackground: blendHex(background, surfaceTintDark, surfaceAlphaSoftLight),
 		composerBorder:      "#D6D1DF",
-		diffAddSurface:      blendHex(background, "#007A4D", surfaceAlphaDiffLight),
-		diffRemoveSurface:   blendHex(background, "#B52342", surfaceAlphaDiffLight),
+		diffAddSurface:      diffAddSurfaceLight,
+		diffRemoveSurface:   diffRemoveSurfaceLight,
 		selectionSurface:    blendHex(background, "#5438E8", surfaceAlphaTint),
 		codeSurface:         blendHex(background, surfaceTintDark, surfaceAlphaCode),
 		markdownHeading1:    alucardPink,
@@ -243,6 +247,44 @@ func (t theme) pulse(level int, levels int) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(
 		blendHex(t.colors.faint, t.colors.success, alpha),
 	))
+}
+
+// runDotLevels 返回当前色彩档位下运行中状态点使用的档数。
+//
+// 真彩走连续渐变，256 色退到 8 档，16 色只有 4 档，无色终端不参与动画。
+func runDotLevels() int {
+	switch lipgloss.ColorProfile() {
+	case termenv.TrueColor:
+		return 24
+	case termenv.ANSI256:
+		return 8
+	case termenv.ANSI:
+		return 4
+	default:
+		return 1
+	}
+}
+
+// runDot 返回运行中状态点在指定档位上的样式。
+//
+// 亮度按余弦在同一色系里往返，档数由终端色彩能力决定，避免量化成硬跳。
+func (t theme) runDot(step int, levels int) lipgloss.Style {
+	const (
+		// runDotBright 是呼吸最亮时的权重。
+		runDotBright = 1.0
+		// runDotDim 是呼吸最暗时的权重。
+		runDotDim = 0.34
+	)
+	if levels <= 1 {
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(t.colors.primary))
+	}
+	index := ((step % levels) + levels) % levels
+	breath := 0.5 + 0.5*math.Cos(2*math.Pi*float64(index)/float64(levels))
+	weight := runDotDim + (runDotBright-runDotDim)*breath
+	// 呼吸走主题紫这一支色系，只调亮度不换色相。
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(blendHex(
+		terminalBackground(), t.colors.primary, weight,
+	)))
 }
 
 // blendHex 按不透明度把 tint 叠到 base 上，返回十六进制颜色。
@@ -310,6 +352,10 @@ type theme struct {
 	tool lipgloss.Style
 	// toolMeta 是工具耗时和统计样式。
 	toolMeta lipgloss.Style
+	// statAdd 是 +N 改动统计的弱化样式。
+	statAdd lipgloss.Style
+	// statRemove 是 −N 改动统计的弱化样式。
+	statRemove lipgloss.Style
 	// border 是分割线样式。
 	border lipgloss.Style
 	// composerEdge 是输入框卡片边框样式。
@@ -378,6 +424,10 @@ func newTheme() theme {
 			Bold(true),
 		toolMeta: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.muted)),
+		statAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blendHex(colors.success, colors.text, 0.30))),
+		statRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blendHex(colors.error, colors.text, 0.20))),
 		border: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.border)),
 		composerEdge: lipgloss.NewStyle().

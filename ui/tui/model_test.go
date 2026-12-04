@@ -627,8 +627,8 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 	}
 	completedAt := startedAt.Add(3200 * time.Millisecond).Format("15:04")
 	wantStatus := fmt.Sprintf(
-		"Worked for %s • %s",
-		formatElapsedShort(current.completedElapsed),
+		textTurnElapsedFormat,
+		formatDurationCompact(current.completedElapsed),
 		completedAt,
 	)
 	status := ansi.Strip(current.statusLineView())
@@ -639,7 +639,7 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 	lines := strings.Split(ansi.Strip(current.View()), "\n")
 	statusIndex := -1
 	for index, line := range lines {
-		if strings.Contains(line, "Worked for") {
+		if strings.Contains(line, completedAt) {
 			statusIndex = index
 			break
 		}
@@ -669,7 +669,7 @@ func TestCompletedTurnShowsElapsedAboveComposer(t *testing.T) {
 	}
 	if top := strings.Split(ansi.Strip(current.composerFrame()), "\n")[0]; strings.Contains(
 		top,
-		"Worked for",
+		completedAt,
 	) {
 		t.Fatalf("top border = %q, want no elapsed text", top)
 	}
@@ -776,23 +776,24 @@ func TestToolFileChangeRendersCompactAndDetailedDiff(t *testing.T) {
 	))
 
 	compact := plainTranscript(current)
-	if !strings.Contains(compact, "改动 main.go") {
-		t.Fatal("compact transcript does not contain edited file title")
+	if !strings.Contains(compact, "edit(path=main.go)") {
+		t.Fatalf("transcript does not contain the tool signature: %q", compact)
 	}
-	if !strings.Contains(compact, "+2 -2") {
-		t.Fatal("compact transcript does not contain file line statistics")
+	if !strings.Contains(compact, "+2 −2") {
+		t.Fatal("transcript does not contain file line statistics")
 	}
-	if !strings.Contains(compact, `+ import "new"`) {
-		t.Fatal("compact transcript does not contain the beginning of the diff")
+	if !strings.Contains(compact, `import "new"`) {
+		t.Fatal("transcript does not contain the beginning of the diff")
 	}
-	if strings.Contains(compact, "+     new()") {
-		t.Fatal("compact transcript contains the full diff")
+	// 九个 diff 行没有超出折叠上限，整段直接展开，且不留折叠提示。
+	if !strings.Contains(compact, "new()") {
+		t.Fatalf("transcript does not contain the whole diff: %q", compact)
+	}
+	if strings.Contains(compact, "more lines") {
+		t.Fatalf("transcript collapsed a diff within the limit: %q", compact)
 	}
 	if strings.Contains(compact, "@@") {
-		t.Fatal("compact transcript contains a hunk header")
-	}
-	if !strings.Contains(compact, "hidden diff lines") {
-		t.Fatal("compact transcript does not report hidden diff lines")
+		t.Fatal("transcript contains a hunk header")
 	}
 	if strings.Contains(compact, "ctrl+t") {
 		t.Fatal("compact transcript contains the removed ctrl+t shortcut")
@@ -811,7 +812,10 @@ func TestLongToolOutputIsCollapsed(t *testing.T) {
 		Name:      "read",
 		Arguments: []byte(`{"path":"long.txt"}`),
 	}
-	lines := []string{"line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7"}
+	lines := make([]string, 0, 20)
+	for index := 1; index <= 20; index++ {
+		lines = append(lines, fmt.Sprintf("line %d", index))
+	}
 	current.handleSessionEvent(sessionEvent(
 		turnID,
 		1,
@@ -825,17 +829,21 @@ func TestLongToolOutputIsCollapsed(t *testing.T) {
 	))
 
 	compact := plainTranscript(current)
-	if !strings.Contains(compact, "读取 long.txt") {
-		t.Fatal("compact transcript does not contain the tool title")
+	if !strings.Contains(compact, "read(path=long.txt)") {
+		t.Fatalf("transcript does not contain the tool signature: %q", compact)
 	}
-	if !strings.Contains(compact, "line 3") {
-		t.Fatal("compact transcript does not contain the preview limit")
+	// 折叠上限是 8 行：保留首 4 行与尾 4 行，中间折叠。
+	if !strings.Contains(compact, "line 4") {
+		t.Fatal("transcript does not contain the head preview")
 	}
-	if strings.Contains(compact, "line 4") {
-		t.Fatal("compact transcript contains output beyond the preview limit")
+	if !strings.Contains(compact, "line 20") {
+		t.Fatal("transcript does not contain the tail preview")
 	}
-	if !strings.Contains(compact, "… 4 more lines") {
-		t.Fatal("compact transcript does not report hidden output lines")
+	if strings.Contains(compact, "line 9") {
+		t.Fatal("transcript contains output beyond the preview limit")
+	}
+	if !strings.Contains(compact, "… 12 more lines") {
+		t.Fatal("transcript does not report hidden output lines")
 	}
 	if strings.Contains(compact, "ctrl+t") {
 		t.Fatal("compact transcript contains the removed ctrl+t shortcut")
@@ -887,14 +895,14 @@ func TestModelRetryEventUsesDynamicStatus(t *testing.T) {
 	))
 
 	status := ansi.Strip(current.statusView())
-	if !strings.Contains(status, "重试 2/3") ||
-		!strings.Contains(status, "100ms 后") {
+	if !strings.Contains(status, "retry 2/3") ||
+		!strings.Contains(status, "in 100ms") {
 		t.Fatalf("status = %q, want first retry progress", status)
 	}
 	if strings.Contains(status, "connection reset") {
 		t.Fatalf("status = %q, want retry reason omitted", status)
 	}
-	if transcript := plainTranscript(current); strings.Contains(transcript, "重试") {
+	if transcript := plainTranscript(current); strings.Contains(transcript, "retry") {
 		t.Fatalf("transcript = %q, want retry state outside transcript", transcript)
 	}
 
@@ -912,11 +920,11 @@ func TestModelRetryEventUsesDynamicStatus(t *testing.T) {
 		},
 	))
 	status = ansi.Strip(current.statusView())
-	if !strings.Contains(status, "重试 3/3") ||
-		!strings.Contains(status, "200ms 后") {
+	if !strings.Contains(status, "retry 3/3") ||
+		!strings.Contains(status, "in 200ms") {
 		t.Fatalf("status = %q, want second retry progress", status)
 	}
-	if strings.Contains(status, "重试 2/3") {
+	if strings.Contains(status, "retry 2/3") {
 		t.Fatalf("status = %q, want previous retry replaced", status)
 	}
 

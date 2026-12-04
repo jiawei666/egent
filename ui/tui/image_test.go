@@ -45,11 +45,11 @@ func TestClipboardImagePasteShowsComposerAttachment(t *testing.T) {
 	if current.imageTasks != 0 {
 		t.Fatalf("image tasks = %d, want 0", current.imageTasks)
 	}
-	if value := current.composer.Value(); value != "[图片1]" {
+	if value := current.composer.Value(); value != "[image 1]" {
 		t.Fatalf("composer value = %q, want image reference", value)
 	}
 	view := ansi.Strip(current.composerFrame())
-	if !strings.Contains(view, "[图片1]") {
+	if !strings.Contains(view, "[image 1]") {
 		t.Fatalf("composer frame = %q, want image label", view)
 	}
 }
@@ -75,7 +75,7 @@ func TestClipboardPathPasteConvertsToImageReference(t *testing.T) {
 	}
 	current.Update(command())
 
-	if value := current.composer.Value(); value != "[图片1]" {
+	if value := current.composer.Value(); value != "[image 1]" {
 		t.Fatalf("composer value = %q, want image reference", value)
 	}
 	if len(current.pendingImages) != 1 {
@@ -101,7 +101,7 @@ func TestClipboardPathPasteWithoutPasteFlagConvertsToImageReference(t *testing.T
 	}
 	current.Update(command())
 
-	if value := current.composer.Value(); value != "[图片1]" {
+	if value := current.composer.Value(); value != "[image 1]" {
 		t.Fatalf("composer value = %q, want image reference", value)
 	}
 }
@@ -133,7 +133,7 @@ func TestClipboardMultiplePathPasteCreatesSequentialReferences(t *testing.T) {
 	}
 	current.Update(command())
 
-	if value := current.composer.Value(); value != "[图片1][图片2]" {
+	if value := current.composer.Value(); value != "[image 1][image 2]" {
 		t.Fatalf("composer value = %q, want sequential references", value)
 	}
 	if len(current.pendingImages) != 2 {
@@ -384,7 +384,7 @@ func TestRestoreHistoryShowsImagePlaceholder(t *testing.T) {
 		},
 	}})
 	transcript := plainTranscript(current)
-	if !strings.Contains(transcript, "[图片1]") {
+	if !strings.Contains(transcript, "[image 1]") {
 		t.Fatalf("transcript = %q, want image label", transcript)
 	}
 }
@@ -405,7 +405,7 @@ func TestRestoreHistoryShowsDocumentPlaceholder(t *testing.T) {
 		},
 	}})
 	transcript := plainTranscript(current)
-	if !strings.Contains(transcript, "[文档1]") {
+	if !strings.Contains(transcript, "[document 1]") {
 		t.Fatalf("transcript = %q, want document label", transcript)
 	}
 }

@@ -9,10 +9,28 @@ import (
 )
 
 const (
-	// compactToolOutputLines 是 compact 视图中普通工具结果的预览行数。
-	compactToolOutputLines = 3
-	// diffPreviewLines 是 compact 视图中 diff 的预览行数。
-	diffPreviewLines = 3
+	// compactToolOutputLines 是折叠状态下工具输出保留的行数。
+	compactToolOutputLines = 8
+	// expandedToolOutputLines 表示展开状态下不限制输出行数。
+	expandedToolOutputLines = 0
+	// diffPreviewLines 是折叠状态下单个文件 diff 保留的行数。
+	diffPreviewLines = 10
+	// diffPreviewTotalLines 是一次工具调用里所有 diff 合计保留的行数。
+	diffPreviewTotalLines = 20
+	// diffRightGap 是 diff 色块右侧保留的空白列数。
+	diffRightGap = 8
+	// textMetaColumn 是右对齐元信息的最大目标列。
+	textMetaColumn = 100
+	// textToolGroupIndent 是批次内工具行的缩进。
+	textToolGroupIndent = "   "
+	// textToolBodyIndent 是工具正文相对工具行的额外缩进。
+	textToolBodyIndent = "  "
+	// textToolDoneGlyph 是工具成功的状态字形。
+	textToolDoneGlyph = "•"
+	// textToolErrorGlyph 是工具失败的状态字形。
+	textToolErrorGlyph = "✗"
+	// textToolRunningGlyph 是工具运行中的状态字形。
+	textToolRunningGlyph = "•"
 	// maxComposerLines 是底部输入框自动增长的最大显示行数。
 	maxComposerLines = 10
 	// maxInputHistory 是输入框保留的历史输入条数。
@@ -78,6 +96,12 @@ type block struct {
 	cachedRevision int
 	// cachedWidth 是缓存对应的终端宽度。
 	cachedWidth int
+	// cachedGroupSize 是缓存对应的批次规模。
+	cachedGroupSize int
+	// cachedGroupIndex 是缓存对应的批次位置。
+	cachedGroupIndex int
+	// cachedExpanded 是缓存对应的展开状态。
+	cachedExpanded bool
 }
 
 // maxPendingSteerLines 是输入框上方最多展示的待插入输入条数。

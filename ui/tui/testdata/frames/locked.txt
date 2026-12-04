@@ -1,16 +1,16 @@
-
-  • read  agent/react.go
-  • run  go test ./agent
-
-  中间件按注册顺序由外向内包装，每次步骤调用一次。
-
-  ╭─────────────────────────────────────────────┬────────────────────────────────────────────╮
-  │ 层                                          │ 作用                                       │
-  ├─────────────────────────────────────────────┼────────────────────────────────────────────┤
-  │ Step                                        │ 包住模型与工具调用                         │
-  ├─────────────────────────────────────────────┼────────────────────────────────────────────┤
-  │ Model                                       │ 统一重试与重试事件                         │
-  ╰─────────────────────────────────────────────┴────────────────────────────────────────────╯
+     func (a *ReActAgent) run(ctx context.Context) error {
+         for {
+             call := a.model.Generate(ctx)
+             a.steps = append(a.steps, call)
+         }
+   • edit(path=agent/react.go)                                                    +4 −1 · 0.8s
+     116       for {
+     117 −         call := a.model.Generate(ctx)
+     117 +         call, err := a.model.Generate(ctx)
+     118 +         if err != nil {
+     119 +             return err
+     120 +         }
+     121       }
 
   • Context compacted
 
@@ -20,10 +20,10 @@
 
    [steer] Run the retry tests again once this step ends.
 
-   Worked for 5s • 23:31
+   2 tools                                                                       5.0s · 23:31
 
  ╭────────────────────────────────────────────────────────────────────────────────────────────╮
- │ 会话正被另一个进程占用（pid 4242），只能查看历史 · Ctrl+G 重新检查                         │
+ │ another process holds this session (pid 4242) · Ctrl+G to recheck                          │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
    deepseek-v4.1-flash                                                        /tmp/egent-test
    CTX ███░░░░░░░ 31%                                                                    main

@@ -498,7 +498,7 @@ func (m *model) compactCommand() tea.Cmd {
 	ctx := m.ctx
 	if client == nil {
 		m.addNotice(
-			fmt.Sprintf(textSlashCompactFailed, "客户端不可用"),
+			fmt.Sprintf(textSlashCompactFailed, "client unavailable"),
 			"notice:compact",
 		)
 		m.scrollTranscriptToBottom()
@@ -933,7 +933,7 @@ func subagentChoiceText(entry runtime.SessionEntry, currentSessionID string) str
 		tags = append(tags, textSlashSubagentCurrent)
 	}
 	if session.TurnCount > 0 {
-		tags = append(tags, fmt.Sprintf("%d轮", session.TurnCount))
+		tags = append(tags, fmt.Sprintf(textSwitcherTurnCount, session.TurnCount))
 	}
 	return body + "  " + strings.Join(tags, " · ")
 }

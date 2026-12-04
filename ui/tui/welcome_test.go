@@ -98,8 +98,8 @@ func TestMCPStatusShowsResult(t *testing.T) {
 
 	status := ansi.Strip(current.mcpStatusView(current.width))
 	for _, want := range []string{
-		"MCP 2 个服务器 · 20 个工具",
-		"MCP 未连接：github（connect server: connection refused）",
+		"MCP 2 servers · 20 tools",
+		"MCP unavailable: github（connect server: connection refused）",
 	} {
 		if !strings.Contains(status, want) {
 			t.Fatalf("status = %q, want %q", status, want)
@@ -113,10 +113,10 @@ func TestMCPStatusShowsOnlyFailures(t *testing.T) {
 	current.mcpFailures = []string{"worker（not found）"}
 
 	status := ansi.Strip(current.mcpStatusView(current.width))
-	if strings.Contains(status, "MCP 0 个服务器") {
+	if strings.Contains(status, "MCP 0 servers") {
 		t.Fatalf("status = %q, want no ready line", status)
 	}
-	if !strings.Contains(status, "MCP 未连接：worker（not found）") {
+	if !strings.Contains(status, "MCP unavailable: worker（not found）") {
 		t.Fatalf("status = %q, want failure line", status)
 	}
 }

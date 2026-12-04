@@ -85,6 +85,54 @@ func frameModel(t *testing.T, width int, height int) *model {
 			"| Model | 统一重试与重试事件 |\n",
 		revision: 1,
 	})
+	// 一段工具批次 + 一段 diff，用于固定树形渲染与 diff 配色。
+	current.addBlock(&block{
+		key:           "tool:1:read",
+		kind:          blockTool,
+		turnID:        "turn-1",
+		toolName:      "read",
+		toolArguments: []byte(`{"path":"agent/react.go"}`),
+		toolResult: &domain.ToolResult{
+			Content: strings.Join([]string{
+				"func (a *ReActAgent) run(ctx context.Context) error {",
+				"\tfor {",
+				"\t\tcall := a.model.Generate(ctx)",
+				"\t\ta.steps = append(a.steps, call)",
+				"\t}",
+			}, "\n"),
+		},
+		startedAt:  frameCompletedAt.Add(-2 * time.Second),
+		finishedAt: frameCompletedAt.Add(-1900 * time.Millisecond),
+		revision:   1,
+	})
+	current.addBlock(&block{
+		key:           "tool:1:edit",
+		kind:          blockTool,
+		turnID:        "turn-1",
+		toolName:      "edit",
+		toolArguments: []byte(`{"path":"agent/react.go"}`),
+		toolResult: &domain.ToolResult{
+			FileChanges: []domain.FileChange{{
+				Path: "agent/react.go",
+				Kind: domain.FileChangeUpdated,
+				UnifiedDiff: strings.Join([]string{
+					"@@ -116,2 +116,6 @@",
+					" \tfor {",
+					"-\t\tcall := a.model.Generate(ctx)",
+					"+\t\tcall, err := a.model.Generate(ctx)",
+					"+\t\tif err != nil {",
+					"+\t\t\treturn err",
+					"+\t\t}",
+					" \t}",
+				}, "\n"),
+				AddedLines:   4,
+				RemovedLines: 1,
+			}},
+		},
+		startedAt:  frameCompletedAt.Add(-1500 * time.Millisecond),
+		finishedAt: frameCompletedAt.Add(-700 * time.Millisecond),
+		revision:   1,
+	})
 	current.addPendingSteer("Run the retry tests again once this step ends.", "Run the retry tests again once this step ends.", nil)
 	current.addNotice("Context compacted", "notice:1")
 	current.addUserBlock("Show the diff for the retry path.", "")

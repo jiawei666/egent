@@ -120,7 +120,7 @@ func TestRestoreHistoryRendersSkillAsNotice(t *testing.T) {
 	if strings.Contains(view, "<skill>") {
 		t.Fatalf("transcript must not render the raw skill body:\n%s", view)
 	}
-	if !strings.Contains(view, "已加载技能 demo") {
+	if !strings.Contains(view, "Loaded skill demo") {
 		t.Fatalf("transcript is missing the skill notice:\n%s", view)
 	}
 }

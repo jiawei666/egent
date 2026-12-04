@@ -91,57 +91,152 @@ func parseUnifiedDiff(value string) []diffRow {
 func (m *model) renderFileChanges(
 	changes []domain.FileChange,
 	width int,
-) string {
-	parts := make([]string, 0, len(changes))
-	for _, change := range changes {
+	indent string,
+) []string {
+	perFile, total := m.diffPreviewLimits()
+	lines := make([]string, 0, max(perFile, 4)+4)
+	used := 0
+	for index, change := range changes {
+		remaining := perFile
+		if total > 0 {
+			remaining = min(perFile, total-used)
+		}
+		if len(changes) > 1 && total > 0 && remaining < 3 {
+			lines = append(lines, indent+m.theme.faint.Render(fmt.Sprintf(
+				textMoreFilesFormat, len(changes)-index,
+			))+m.theme.faint.Render(m.expandHint()))
+			break
+		}
 		if len(changes) > 1 {
-			added := m.theme.success.Render(fmt.Sprintf("+%d", change.AddedLines))
-			removed := m.theme.error.Render(fmt.Sprintf("-%d", change.RemovedLines))
-			path := m.theme.tool.Render(ansi.Truncate(
-				ansi.Strip(change.Path),
-				max(1, width-16),
-				"…",
-			))
-			parts = append(parts, "    "+path+"  "+added+" "+removed)
+			lines = append(lines, m.renderFileHeader(change, width, indent))
 		}
-		if rendered := m.renderFileChange(change, width); rendered != "" {
-			parts = append(parts, rendered)
-		}
+		rendered, shown := m.renderFileChange(change, width, indent, remaining)
+		lines = append(lines, rendered...)
+		used += shown
 	}
-	return strings.Join(parts, "\n")
+	return lines
 }
 
-// renderFileChange 渲染单个文件改动的紧凑预览。
+// renderFileHeader 渲染多文件改动里的单个文件行。
+func (m *model) renderFileHeader(
+	change domain.FileChange,
+	width int,
+	indent string,
+) string {
+	stats := m.theme.statAdd.Render(fmt.Sprintf("+%d", change.AddedLines)) + " " +
+		m.theme.statRemove.Render(fmt.Sprintf("−%d", change.RemovedLines))
+	pathWidth := max(8, width-ansi.StringWidth(indent)-ansi.StringWidth(stats)-8)
+	path := ansi.Truncate(change.Path, pathWidth, "…")
+	return alignRight(indent+m.theme.tool.Render(path), stats, width)
+}
+
+// renderFileChange 渲染单个文件改动的 diff 预览。
 func (m *model) renderFileChange(
 	change domain.FileChange,
 	width int,
-) string {
+	indent string,
+	limit int,
+) ([]string, int) {
 	rows := parseUnifiedDiff(change.UnifiedDiff)
 	if len(rows) == 0 {
-		return ""
+		return nil, 0
 	}
-	visible := selectDiffPreview(rows, diffPreviewLines)
-	lines := make([]string, 0, len(visible.rows)+2)
-	if visible.leadingContext > 0 {
-		lines = append(lines, m.theme.faint.Render(
-			fmt.Sprintf(
-				"      "+textDiffContextLinesFormat,
-				visible.leadingContext,
-			),
-		))
+	gutter := diffGutterWidth(rows)
+	preview := diffPreview{rows: rows}
+	if limit > 0 {
+		preview = selectDiffPreview(rows, limit)
 	}
-	for _, row := range visible.rows {
-		lines = append(lines, m.renderDiffRow(row, width))
+
+	lines := make([]string, 0, len(preview.rows)+2)
+	if preview.leadingContext > 0 {
+		lines = append(lines, indent+m.theme.faint.Render(fmt.Sprintf(
+			textContextLinesFormat, preview.leadingContext,
+		)))
 	}
-	if visible.hidden > 0 {
-		lines = append(lines, m.theme.faint.Render(
-			fmt.Sprintf(
-				"      "+textDiffMoreLinesFormat,
-				visible.hidden,
-			),
-		))
+	oldNext, newNext := 0, 0
+	started := false
+	for _, row := range preview.rows {
+		if started && diffRowGap(row, oldNext, newNext) {
+			lines = append(lines, indent+m.theme.faint.Render("⋮"))
+		}
+		started = true
+		oldNext, newNext = diffRowAdvance(row, oldNext, newNext)
+		lines = append(lines, m.renderDiffRow(row, gutter, width, indent)...)
 	}
-	return strings.Join(lines, "\n")
+	if preview.hidden > 0 {
+		lines = append(lines, indent+m.theme.faint.Render(fmt.Sprintf(
+			textMoreLinesFormat, preview.hidden,
+		))+m.theme.faint.Render(m.expandHint()))
+	}
+	return lines, len(preview.rows)
+}
+
+// renderDiffRow 渲染一行 diff：行号不着色，色块从标记开始。
+func (m *model) renderDiffRow(
+	row diffRow,
+	gutter int,
+	width int,
+	indent string,
+) []string {
+	number := row.newLine
+	if number == 0 {
+		number = row.oldLine
+	}
+	numberText := strings.Repeat(" ", gutter)
+	if number > 0 {
+		numberText = fmt.Sprintf("%*d", gutter, number)
+	}
+
+	marker := " "
+	markerStyle := m.theme.faint
+	textStyle := m.theme.diffContext
+	paint := false
+	switch row.kind {
+	case diffAddedKind:
+		marker = "+"
+		background := m.theme.diffAdd.GetBackground()
+		markerStyle = m.theme.success.Background(background).Bold(true)
+		textStyle = m.theme.diffAdd
+		paint = true
+	case diffRemovedKind:
+		marker = "−"
+		background := m.theme.diffRemove.GetBackground()
+		markerStyle = m.theme.error.Background(background).Bold(true)
+		textStyle = m.theme.diffRemove
+		paint = true
+	}
+
+	// 色块不铺到终端最右，留出右边距，和工具行的右对齐列形成同一条视觉边界。
+	paintWidth := max(20, min(width, textMetaColumn)-diffRightGap)
+	prefixWidth := ansi.StringWidth(indent) + gutter + 3
+	available := max(1, paintWidth-prefixWidth)
+	text := strings.ReplaceAll(ansi.Strip(row.text), "\t", "    ")
+	wrapped := strings.Split(wrapPlain(text, available), "\n")
+	lines := make([]string, 0, len(wrapped))
+	continuation := indent + strings.Repeat(" ", gutter+3)
+	for index, segment := range wrapped {
+		padding := ""
+		if paint {
+			padding = strings.Repeat(" ", max(0, paintWidth-prefixWidth-ansi.StringWidth(segment)))
+		}
+		number := ""
+		if index == 0 {
+			number = m.theme.diffLineNumber.Render(numberText) + " "
+		} else {
+			number = strings.Repeat(" ", gutter+1)
+		}
+		if index == 0 {
+			lines = append(lines, indent+number+markerStyle.Render(marker+" ")+
+				textStyle.Render(segment+padding))
+			continue
+		}
+		if paint {
+			lines = append(lines, continuation+textStyle.Render(segment+padding))
+			continue
+		}
+		lines = append(lines, continuation+textStyle.Render(segment))
+	}
+	return lines
 }
 
 // diffPreview 描述 diff 预览窗口以及被折叠的前后行数。
@@ -157,7 +252,7 @@ type diffPreview struct {
 // selectDiffPreview 从第一处变更开始选择预览窗口。
 //
 // 长 diff 开头的上下文行会被折叠成 "… N context lines"，避免预览只显示
-// 接近黑色的上下文行而看不到红绿变更行。
+// 接近空白的上下文行而看不到红绿变更行。
 func selectDiffPreview(rows []diffRow, limit int) diffPreview {
 	if limit <= 0 {
 		return diffPreview{}
@@ -189,60 +284,40 @@ func selectDiffPreview(rows []diffRow, limit int) diffPreview {
 	}
 }
 
-// renderDiffRow 渲染一行带整行底色的 diff。
-func (m *model) renderDiffRow(row diffRow, width int) string {
-	numberWidth := 4
-	oldNumber := strings.Repeat(" ", numberWidth)
-	newNumber := strings.Repeat(" ", numberWidth)
-	if row.oldLine > 0 {
-		oldNumber = fmt.Sprintf("%*d", numberWidth, row.oldLine)
+// diffGutterWidth 返回行号列宽，取最大行号位数且至少 3。
+func diffGutterWidth(rows []diffRow) int {
+	largest := 0
+	for _, row := range rows {
+		largest = max(largest, row.oldLine, row.newLine)
 	}
-	if row.newLine > 0 {
-		newNumber = fmt.Sprintf("%*d", numberWidth, row.newLine)
-	}
-	marker := string(row.kind)
-	rowStyle := m.theme.diffContext
-	markerStyle := m.theme.faint
-	switch row.kind {
-	case diffAddedKind:
-		rowStyle = m.theme.diffAdd
-		markerStyle = m.theme.success
-	case diffRemovedKind:
-		rowStyle = m.theme.diffRemove
-		markerStyle = m.theme.error
-	}
-	numberStyle := m.theme.diffLineNumber
-	markerStyle = markerStyle.Bold(true)
-	if row.kind != diffContextKind {
-		background := rowStyle.GetBackground()
-		numberStyle = numberStyle.Background(background)
-		markerStyle = markerStyle.Background(background)
-	}
+	return max(3, len(strconv.Itoa(largest)))
+}
 
-	numberPrefix := "    " + oldNumber + " " + newNumber + " "
-	prefixWidth := ansi.StringWidth(numberPrefix) + 2
-	available := max(1, width-prefixWidth)
-	text := wrapPlain(ansi.Strip(row.text), available)
-	wrapped := strings.Split(text, "\n")
-	lines := make([]string, 0, len(wrapped))
-	for index, segment := range wrapped {
-		padding := strings.Repeat(
-			" ",
-			max(0, width-prefixWidth-ansi.StringWidth(segment)),
-		)
-		if index == 0 {
-			lines = append(
-				lines,
-				numberStyle.Render(numberPrefix)+
-					markerStyle.Render(marker+" ")+
-					rowStyle.Render(segment+padding),
-			)
-			continue
-		}
-		lines = append(
-			lines,
-			rowStyle.Render(strings.Repeat(" ", prefixWidth)+segment+padding),
-		)
+// diffRowAdvance 依据一行 diff 推进下一次期望的旧、新行号。
+//
+// 零表示该侧行号尚未出现，调用方据此跳过跨 hunk 判断。
+func diffRowAdvance(row diffRow, oldNext, newNext int) (int, int) {
+	switch row.kind {
+	case diffContextKind:
+		return row.oldLine + 1, row.newLine + 1
+	case diffRemovedKind:
+		return row.oldLine + 1, newNext
+	default:
+		return oldNext, row.newLine + 1
 	}
-	return strings.Join(lines, "\n")
+}
+
+// diffRowGap 报告该行与上一行之间是否跳过了行。
+func diffRowGap(row diffRow, oldNext, newNext int) bool {
+	switch row.kind {
+	case diffContextKind:
+		if oldNext > 0 && row.oldLine != oldNext {
+			return true
+		}
+		return newNext > 0 && row.newLine != newNext
+	case diffRemovedKind:
+		return oldNext > 0 && row.oldLine != oldNext
+	default:
+		return newNext > 0 && row.newLine != newNext
+	}
 }

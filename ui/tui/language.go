@@ -1,53 +1,68 @@
 package tui
 
 import (
-	"fmt"
+	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 )
 
-// 欢迎页、输入区和系统通知文案，保持英文界面骨架。
+// 欢迎页、输入区和系统通知文案，全部使用英文，避免中英混排。
 const (
 	textStarting             = "Starting egent…"
 	textWelcomeSubtitle      = "A coding agent in your terminal"
 	textWelcomeHint          = "Describe a task, attach images with Ctrl+V, then press Enter."
-	textMCPStatusReady       = "MCP %d 个服务器 · %d 个工具"
-	textMCPStatusFailure     = "MCP 未连接：%s"
-	textMCPStatusLoading     = "MCP 加载中…"
-	textMCPLoadingNotice     = "MCP 服务器还在加载，完成后才能发送"
-	textCompactingNotice     = "正在压缩上下文，完成后才能发送"
-	textMCPLoadFailed        = "MCP 加载失败：%v"
-	textSkillInjected        = "已加载技能 %s"
-	textSkillInjectedUnknown = "已加载技能"
+	textMCPStatusReady       = "MCP %d servers · %d tools"
+	textMCPStatusFailure     = "MCP unavailable: %s"
+	textMCPStatusLoading     = "Loading MCP…"
+	textMCPLoadingNotice     = "MCP servers are still loading"
+	textCompactingNotice     = "Compacting context"
+	textMCPLoadFailed        = "MCP load failed: %v"
+	textSkillInjected        = "Loaded skill %s"
+	textSkillInjectedUnknown = "Loaded skill"
 	textComposerPlaceholder  = "Ask egent to do something…"
 	textNewSession           = "New session"
 	textContextCompacted     = "Context compacted"
 	textCompactionFailed     = "Context compaction failed: "
-	textModelRetryAttempt    = "重试 %d/%d"
-	textModelRetryDelay      = "（%s 后）"
+	textModelRetryAttempt    = "retry %d/%d"
+	textModelRetryDelay      = " (in %s)"
 	textTurnStarting         = "turn is still starting"
-	textInterrupted          = "Interrupted"
-	textImageProcessing      = "图片仍在处理，请稍候"
-	textClipboardEmpty       = "剪贴板中没有可读取的图片或文本"
+	textInterrupted          = "interrupted"
+	textImageProcessing      = "images are still processing"
+	textClipboardEmpty       = "clipboard holds no image or text"
 )
 
-// A4 运行状态文案。
+// 运行状态文案。
 const (
-	textStatusStarting   = "启动中"
-	textStatusWorking    = "运行中"
-	textStatusCompacting = "压缩中"
-	textStopHint         = "Esc 停止"
+	textStatusStarting   = "starting"
+	textStatusWorking    = "working"
+	textStatusCompacting = "compacting"
+	textStopHint         = "Esc to stop"
 )
 
-// 动态状态和折叠提示格式。
+// 动态状态、轮次总结与折叠提示格式。
 const (
-	textStatusElapsedFormat    = "%s · Esc 停止"
-	textStatusWorkedFormat     = "Worked for %s • %s"
-	textQueuedStatusFormat     = "%d 条排队 · 等待下一轮"
-	textToolMoreLinesFormat    = "… %d more lines"
-	textDiffMoreLinesFormat    = "… %d hidden diff lines"
-	textDiffContextLinesFormat = "… %d context lines"
+	textStatusElapsedFormat = "%s · Esc to stop"
+	// textQueuedStatusFormat 是排队等待下一轮的提示。
+	textQueuedStatusFormat = "%d queued · waiting for next turn"
+	// textTurnToolsFormat 是轮次总结里的工具数。
+	textTurnToolsFormat = "%d tools"
+	// textTurnFailureFormat 是轮次总结里的失败工具数。
+	textTurnFailureFormat = "%d failed"
+	// textTurnElapsedFormat 是轮次总结右侧的耗时与结束时刻。
+	textTurnElapsedFormat = "%s · %s"
+	// textMoreLinesFormat 是输出被截断时的提示。
+	textMoreLinesFormat = "… %d more lines"
+	// textMoreFilesFormat 是文件改动超出上限时的提示。
+	textMoreFilesFormat = "… %d more files"
+	// textContextLinesFormat 是 diff 上方被折叠的上下文行提示。
+	textContextLinesFormat = "… %d context lines"
+	// textExpandHint 是折叠提示里的展开操作。
+	textExpandHint = " (ctrl+o)"
+	// textExpandHintOpen 是展开后折叠提示里的收起操作。
+	textCollapseHint = " (ctrl+o)"
 )
 
 // 输入框上方待插入输入（steer）文案。
@@ -55,12 +70,12 @@ const (
 	// textPendingSteerLabel 是待插入输入的类型标识。
 	textPendingSteerLabel = "steer"
 	// textPendingSteerFailed 表示插话没有被注入。
-	textPendingSteerFailed = "未插入"
+	textPendingSteerFailed = "not sent"
 	// textPendingSteerMoreFormat 是待插入输入超出展示上限时的折叠提示。
-	textPendingSteerMoreFormat = "… 另有 %d 条待插入"
+	textPendingSteerMoreFormat = "… %d more queued"
 )
 
-// A3 快捷键帮助文案，保持英文界面骨架。
+// 快捷键帮助文案。
 const (
 	textHelpTitle    = "Keyboard"
 	textHelpSend     = "send message"
@@ -76,7 +91,7 @@ const (
 	textHelpQuit     = "clear the draft, then quit on the next press"
 )
 
-// A6 底部上下文占用提示。
+// 底部上下文占用提示。
 const (
 	// textContextUsageLabel 是底部上下文占用标签。
 	textContextUsageLabel = "CTX"
@@ -84,178 +99,168 @@ const (
 
 // 输入框斜杠命令和会话文案。
 const (
-	textSlashCommandClear      = "清空当前界面并开始新会话"
-	textSlashCommandCompact    = "把较早的历史压缩成检查点摘要"
-	textSlashSessionResuming   = "正在切换会话…"
-	textSlashCommandsHint      = "↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭"
-	textSlashClearBusy         = "当前轮次运行中，无法开始新会话"
-	textSlashCompactBusy       = "当前轮次运行中，无法压缩上下文"
-	textSlashCommandBusySuffix = "（运行中不可用）"
-	textSlashCommandsBusyHint  = "当前轮次运行中，系统命令暂不可用"
-	textSlashCommandSubagent   = "查看主/子代理会话"
-	textSlashCommandExit       = "退出 egent"
-	textSlashGroupSystem       = "系统"
-	textSlashGroupSkill        = "技能"
-	textSlashCompactRunning    = "正在压缩上下文…"
-	textSlashCompactDone       = "上下文已压缩：%d 条消息 → 1 段摘要（约 %d → %d tokens）"
-	textSlashCompactNoHistory  = "最近的对话还不够长，无需压缩"
-	textSlashCompactFailed     = "压缩失败：%s"
-	textSlashSubagentTitle     = "Agent 会话"
-	textSlashSubagentsLoading  = "正在加载代理会话…"
-	textSlashNoSubagents       = "还没有可显示的代理会话"
-	textSlashSubagentsHint     = "· 运行中 · ↑↓ 选择 · Enter 切换 · Esc 关闭"
+	textSlashCommandClear      = "clear the transcript and start a new session"
+	textSlashCommandCompact    = "summarize older history into a checkpoint"
+	textSlashSessionResuming   = "switching session…"
+	textSlashCommandsHint      = "↑↓ select · Tab complete · Enter confirm · Esc close"
+	textSlashClearBusy         = "a turn is running, cannot start a new session"
+	textSlashCompactBusy       = "a turn is running, cannot compact context"
+	textSlashCommandBusySuffix = " (unavailable while running)"
+	textSlashCommandsBusyHint  = "system commands are unavailable while a turn runs"
+	textSlashCommandSubagent   = "browse main and sub agent sessions"
+	textSlashCommandExit       = "quit egent"
+	textSlashGroupSystem       = "system"
+	textSlashGroupSkill        = "skills"
+	textSlashCompactRunning    = "compacting context…"
+	textSlashCompactDone       = "context compacted: %d messages → 1 summary (~%d → %d tokens)"
+	textSlashCompactNoHistory  = "recent history is too short to compact"
+	textSlashCompactFailed     = "compaction failed: %s"
+	textSlashSubagentTitle     = "Agent sessions"
+	textSlashSubagentsLoading  = "loading agent sessions…"
+	textSlashNoSubagents       = "no agent sessions to show"
+	textSlashSubagentsHint     = "· running · ↑↓ select · Enter switch · Esc close"
 	textSlashSubagentMain      = "main"
 	textSlashSubagentChild     = "sub"
-	textSlashSubagentRunning   = "运行中"
-	textSlashSubagentCurrent   = "当前"
+	textSlashSubagentRunning   = "running"
+	textSlashSubagentCurrent   = "current"
 
-	textSlashCommandModel          = "切换运行模型（下一轮生效）"
-	textSlashModelTitle            = "选择模型"
-	textSlashModelHint             = "↑↓ 选择 · Enter 切换 · Esc 关闭"
-	textSlashModelCurrentSuffix    = "（当前）"
-	textSlashModelSwitched         = "已切换模型：%s"
-	textSlashModelSwitchedNextTurn = "已切换模型：%s（当前轮次结束后生效）"
-	textSlashModelUnavailable      = "本次启动没有可切换的模型列表"
-	textSlashModelNoChoices        = "提供商没有返回可用模型，可用 EGENT_LLM_MODEL 指定"
+	textSlashCommandModel          = "switch the running model (takes effect next turn)"
+	textSlashModelTitle            = "Select model"
+	textSlashModelHint             = "↑↓ select · Enter switch · Esc close"
+	textSlashModelCurrentSuffix    = " (current)"
+	textSlashModelSwitched         = "model switched: %s"
+	textSlashModelSwitchedNextTurn = "model switched: %s (effective after this turn)"
+	textSlashModelUnavailable      = "no switchable model list for this run"
+	textSlashModelNoChoices        = "provider returned no models, set EGENT_LLM_MODEL instead"
 )
 
 // 会话切换器与跨进程占用文案。
 const (
-	textSwitcherTitle            = "切换会话"
-	textSwitcherNewSession       = "+ 新建会话"
-	textSwitcherNewSessionTitle  = "切换会话 · 新建"
-	textSwitcherDirectoryHint    = "Tab 补全 · Enter 新建 · Esc 返回"
-	textSwitcherDirectoryLabel   = "工作目录"
-	textSwitcherDirectoryEmpty   = "目录不能为空"
-	textSwitcherDirectoryMissing = "目录不存在：%s"
-	textSwitcherTitleFormat      = "切换会话 · %d 个项目"
-	textSwitcherLoading          = "正在加载会话…"
-	textSwitcherSwitching        = "正在切换会话…"
-	textSwitcherHint             = "↑↓ 选择 · Enter 切换 · Delete 关闭 · Esc 收起"
-	textSwitcherClosedFormat     = "已关闭会话「%s」"
-	textSwitcherCurrent          = "当前"
-	textSwitcherTurnCount        = "%d轮"
+	textSwitcherTitle            = "Sessions"
+	textSwitcherNewSession       = "+ New session"
+	textSwitcherNewSessionTitle  = "Sessions · new"
+	textSwitcherDirectoryHint    = "Tab complete · Enter create · Esc back"
+	textSwitcherDirectoryLabel   = "directory"
+	textSwitcherDirectoryEmpty   = "directory cannot be empty"
+	textSwitcherDirectoryMissing = "directory does not exist: %s"
+	textSwitcherTitleFormat      = "Sessions · %d projects"
+	textSwitcherLoading          = "loading sessions…"
+	textSwitcherSwitching        = "switching session…"
+	textSwitcherHint             = "↑↓ select · Enter switch · Delete close · Esc dismiss"
+	textSwitcherClosedFormat     = "closed session %s"
+	textSwitcherCurrent          = "current"
+	textSwitcherTurnCount        = "%d turns"
 	textSessionRunningMark       = "·"
 	textSessionStatusBlank       = " "
-	textSwitcherUnknownDirectory = "未记录目录"
-	textSessionOccupiedLine      = "会话正被另一个进程占用（pid %d），只能查看历史"
-	textSessionOccupiedRetry     = " · Ctrl+G 重新检查"
-	textSessionOccupiedNotice    = "这个会话正被另一个进程运行，无法发送消息"
+	textSwitcherUnknownDirectory = "unknown directory"
+	textSessionOccupiedLine      = "another process holds this session (pid %d)"
+	textSessionOccupiedRetry     = " · Ctrl+G to recheck"
+	textSessionOccupiedNotice    = "another process is running this session"
 )
 
-// B4 工具活动文案。
+// 工具活动与树形分组文案。
 const (
-	textToolRead            = "读取"
-	textToolReadFile        = "读取文件"
-	textToolCommand         = "执行命令"
-	textToolEdit            = "改动"
-	textToolEditFile        = "改动文件"
-	textToolWrite           = "写入"
-	textToolWriteFile       = "写入文件"
-	textToolSearch          = "搜索"
-	textToolSearchIn        = "在 %s 搜索 %s"
-	textToolSearchFile      = "搜索文件"
-	textToolFind            = "查找"
-	textToolFindFile        = "查找文件"
-	textToolList            = "列出"
-	textToolListDirectory   = "列出目录"
-	textToolSubagent        = "启动子代理"
-	textToolMessageSubagent = "通知子代理"
-	textToolMessageParent   = "通知主代理"
-	textToolCloseSubagent   = "关闭子代理"
-	textToolSkill           = "加载技能"
-	textToolMCP             = "调用 MCP"
-	textToolFallback        = "工具"
+	// textTurnDone 是工具批次的完成状态词。
+	textTurnDone = "Done"
+	// textTurnRunning 是工具批次的运行状态词。
+	textTurnRunning = "Running"
+	// textToolGroupFormat 是工具批次的计数文案。
+	textToolGroupFormat = "%d tool calls"
+	// textToolGroupSingleFormat 是只有一个工具时的计数文案。
+	textToolGroupSingleFormat = "1 tool call"
+	// textToolGroupFailureFormat 是批次里失败工具的计数。
+	textToolGroupFailureFormat = "%d failed"
 )
 
-// toolActivityTitle 把工具名和参数转换为中文活动标题及副标题。
-func toolActivityTitle(name string, arguments toolViewArguments) (string, string) {
-	path := strings.TrimSpace(arguments.Path)
-	switch name {
-	case "read":
-		if path == "" {
-			return textToolReadFile, ""
-		}
-		return textToolRead + " " + path, ""
-	case "bash":
-		command := oneLine(arguments.Command)
-		if command == "" {
-			return textToolCommand, ""
-		}
-		return textToolCommand, "$ " + command
-	case "edit":
-		if path == "" {
-			return textToolEditFile, ""
-		}
-		return textToolEdit + " " + path, ""
-	case "write":
-		if path == "" {
-			return textToolWriteFile, ""
-		}
-		return textToolWrite + " " + path, ""
-	case "grep":
-		pattern := quoteSummary(arguments.Pattern)
-		if pattern == "" {
-			if path != "" {
-				return textToolSearch + " " + path, ""
-			}
-			return textToolSearchFile, ""
-		}
-		if path != "" {
-			return fmt.Sprintf(textToolSearchIn, path, pattern), ""
-		}
-		return textToolSearch + " " + pattern, ""
-	case "find":
-		pattern := quoteSummary(arguments.Pattern)
-		if pattern == "" {
-			return textToolFindFile, ""
-		}
-		return textToolFind + " " + pattern, ""
-	case "ls":
-		if path == "" {
-			return textToolListDirectory, ""
-		}
-		return textToolList + " " + path, ""
-	case "subagent":
-		return textToolSubagent, ""
-	case "send_message":
-		target := strings.TrimSpace(arguments.Target)
-		if target == "" {
-			target = strings.TrimSpace(arguments.ChildTurnID)
-		}
-		if target == "parent" || target == "main" {
-			return textToolMessageParent, ""
-		}
-		return textToolMessageSubagent, target
-	case "close_subagent":
-		return textToolCloseSubagent, strings.TrimSpace(arguments.ChildTurnID)
-	case "skill":
-		name := strings.TrimSpace(arguments.Name)
-		if name == "" {
-			return textToolSkill, ""
-		}
-		return textToolSkill, name
-	default:
-		if strings.TrimSpace(name) == "" {
-			return textToolFallback, ""
-		}
-		if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
-			if server, tool, found := strings.Cut(rest, "__"); found {
-				return textToolMCP, server + "/" + tool
-			}
-			return textToolMCP, rest
-		}
-		return name, ""
-	}
+// toolArgPair 是一个展示用的工具参数键值对。
+type toolArgPair struct {
+	// key 是参数名。
+	key string
+	// value 是压缩成单行的参数值。
+	value string
 }
 
-// quoteSummary 把搜索模式压缩成适合单行展示的中文引号文本。
-func quoteSummary(value string) string {
-	value = oneLine(value)
-	if value == "" {
-		return ""
+// toolArgumentPairs 把工具参数压成最多三个键值对。
+func toolArgumentPairs(name string, arguments toolViewArguments) []toolArgPair {
+	pair := func(key, value string) toolArgPair {
+		return toolArgPair{key: key, value: oneLine(value)}
 	}
-	return "“" + value + "”"
+	single := func(pair toolArgPair) []toolArgPair {
+		if pair.value == "" {
+			return nil
+		}
+		return []toolArgPair{pair}
+	}
+	path := strings.TrimSpace(arguments.Path)
+	switch name {
+	case "read", "write", "edit", "ls":
+		return single(pair("path", path))
+	case "bash":
+		return single(pair("command", arguments.Command))
+	case "grep":
+		parts := make([]toolArgPair, 0, 2)
+		if pattern := oneLine(arguments.Pattern); pattern != "" {
+			parts = append(parts, pair("pattern", pattern))
+		}
+		if path != "" {
+			parts = append(parts, pair("path", path))
+		}
+		return parts
+	case "find":
+		return single(pair("pattern", arguments.Pattern))
+	case "send_message":
+		return single(pair("target", arguments.Target))
+	case "skill":
+		return single(pair("name", arguments.Name))
+	case "close_subagent":
+		return single(pair("turn", arguments.ChildTurnID))
+	}
+	return toolFallbackPairs(arguments)
+}
+
+// toolFallbackPairs 把未知工具的 JSON 参数按字典序取前三项。
+func toolFallbackPairs(arguments toolViewArguments) []toolArgPair {
+	if len(arguments.raw) == 0 {
+		return nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(arguments.raw, &parsed); err != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(parsed))
+	for key := range parsed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	pairs := make([]toolArgPair, 0, 3)
+	for _, key := range keys {
+		if len(pairs) == 3 {
+			break
+		}
+		pairs = append(pairs, toolArgPair{
+			key:   key,
+			value: oneLine(toolArgumentText(parsed[key])),
+		})
+	}
+	return pairs
+}
+
+// toolArgumentText 把任意 JSON 参数值压成单行文本。
+func toolArgumentText(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case float64:
+		return strconv.FormatFloat(typed, 'g', -1, 64)
+	case bool:
+		return strconv.FormatBool(typed)
+	default:
+		encoded, err := json.Marshal(typed)
+		if err != nil {
+			return ""
+		}
+		return string(encoded)
+	}
 }
 
 // oneLine 把文本压缩成不包含换行的单行摘要。

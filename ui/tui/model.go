@@ -126,6 +126,10 @@ type model struct {
 	activeTurnID string
 	// lastTurnID 是界面最近看到的轮次标识，轮次结束后继续保留用于调试。
 	lastTurnID string
+	// toolsExpanded 表示工具输出与 diff 是否解除折叠。
+	toolsExpanded bool
+	// runStep 是运行中状态点的呼吸相位。
+	runStep int
 	// startedAt 是当前轮次开始时间。
 	startedAt time.Time
 	// completedElapsed 是最近一次成功轮次的耗时，0 表示不展示完成状态。
@@ -439,6 +443,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 	case spinner.TickMsg:
 		var command tea.Cmd
+		m.runStep++
 		m.spinner, command = m.spinner.Update(message)
 		m.relayout()
 		if m.running {
@@ -612,6 +617,11 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		// Tab 只负责补全和会话切换，不会发送或排队当前草稿；
 		// 斜杠命令补全在更上面的菜单分支里已经优先处理。
 		return m.toggleSwitcher(), true
+
+	case "ctrl+o":
+		m.toolsExpanded = !m.toolsExpanded
+		m.invalidateBlocks()
+		return nil, true
 
 	case "ctrl+v":
 		m.imageTasks++

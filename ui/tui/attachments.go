@@ -10,11 +10,13 @@ import (
 )
 
 // imageReferencePattern 匹配正文中的图片引用标签。
-var imageReferencePattern = regexp.MustCompile(`\[图片([1-9][0-9]*)\]`)
+//
+// 同时接受旧的中文标签，保证升级前持久化的草稿仍能解析回图片。
+var imageReferencePattern = regexp.MustCompile(`\[(?:image |图片)([1-9][0-9]*)\]`)
 
 // imageReference 返回指定序号的图片引用标签。
 func imageReference(number int) string {
-	return fmt.Sprintf("[图片%d]", number)
+	return fmt.Sprintf("[image %d]", number)
 }
 
 // imageAttachmentLine 返回稳定的图片占位标签。
@@ -36,7 +38,7 @@ func documentAttachmentLine(count int) string {
 	}
 	labels := make([]string, 0, count)
 	for index := 0; index < count; index++ {
-		labels = append(labels, fmt.Sprintf("[文档%d]", index+1))
+		labels = append(labels, fmt.Sprintf("[document %d]", index+1))
 	}
 	return strings.Join(labels, "")
 }
@@ -99,7 +101,7 @@ func (m *model) composerAttachmentLines() []string {
 		return nil
 	}
 	return []string{m.theme.faint.Render(
-		fmt.Sprintf("正在处理 %d 张图片…", m.imageTasks),
+		fmt.Sprintf("processing %d images…", m.imageTasks),
 	)}
 }
 
