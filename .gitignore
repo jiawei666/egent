@@ -12,3 +12,6 @@ egent.db-wal
 # npm 平台二进制由 scripts/build-npm.sh 生成
 /npm/packages/*/bin/
 /npm/*.tgz
+
+# 本地评测运行产物（含模型凭据副本与数据库）
+/eval/.runs/
