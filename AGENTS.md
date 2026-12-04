@@ -49,8 +49,10 @@
 | `.agents/skills/` | 项目级 Agent Skills；egent 专用流程随仓库维护，不放入全局 skills 目录。 |
 | `log/` | 本地联调日志目录；默认日志写入 `~/.egent/log/egent.log`，该目录不纳入版本控制。 |
 | `app/` | 启动装配：日志、数据库、模型、提示词、技能、上下文、MCP、观测和 Runtime 注册；供 TUI 与无头入口共用，不含业务逻辑。 |
-| `main.go` | TUI 入口：解析一次性命令、用 `app` 装配依赖并启动 TUI；`-ldflags -X main.version` 在这里注入版本号。 |
-| `ui/headless/` | 无头单轮运行入口：复用 `app` 装配，正文写标准输出、过程写标准错误；没有 `main` 函数，由同目录测试用例启动，不随 TUI 二进制发布。 |
+| `main.go` | 入口：进程生命周期（信号、取消）、用 `app` 装配依赖、启动 TUI；`-ldflags -X main.version` 在这里注入版本号。 |
+| `command.go` | 命令行：子命令分发、`-p/--print` 的选项解析与一次性执行、`config init`、帮助与版本输出，以及退出码约定（0 完成、1 失败、2 用法错误、130 被中断）。选项解析统一用标准库 `flag`，`-p` 是布尔开关、提示词走位置参数，不手写取值扫描。 |
+| `ui/headless/` | 无头单轮运行入口：复用 `app` 装配，正文写标准输出、过程写标准错误，结束时在标准错误输出 `session <id> turn <n> <status>`；没有 `main` 函数，由 `main.go` 的 `-p/--print` 与同目录测试用例启动。 |
+| `eval/` | 本地评测：`run.sh` 为每题准备隔离工作区（干净进程环境、独立 HOME、独立 `EGENT_WORKDIR` 与 SQLite）跑一次无头轮次，再用题目自带的 `check.sh` 判定；任务是自包含的小回归集，不依赖网络和本机状态。 |
 | `npm/` | npm 主包 `@jiawei666/egent`、启动器 `bin/egent.js` 和 `packages/` 下的平台子包；子包只存放构建产物，不提交二进制。 |
 | `scripts/` | `build-npm.sh` 交叉编译 macOS/Linux/Windows 的 x64 与 arm64 二进制并同步版本，`publish-npm.sh` 按“先平台子包、后主包”的顺序发布，真实发布成功后删除本轮构建产物；`resource-probe.sh` 采样 egent 进程的 RSS 与 CPU 增量，用于评估多进程长任务的资源占用。 |
 
@@ -202,8 +204,10 @@
   出现在列表里，只能查看历史；结果只以面板内约 2 秒的临时提示表达，不写
   transcript；`Esc` 在斜杠菜单和会话列表里直接收起整层，不
   退回上一层菜单。
-- 退出终端有两条路径：`ctrl+c` 在输入框有草稿（含已附加图片）时只清空草稿，
-  草稿为空时才结束进程；`/exit` 命令直接退出。两者在轮次运行中同样可用。
+- 退出终端有两条路径：`ctrl+c` 在输入框有草稿（含已附加图片）时只清空草稿；
+  草稿为空时第一次按下只进入待确认状态并在输入卡片上方显示提示，`3` 秒内再按
+  一次才结束进程，期间按其他键即取消待确认；`/exit` 命令直接退出。两者在轮次
+  运行中同样可用。
 
 ## 上下文、模型和工具
 
@@ -260,8 +264,11 @@
 - 提供商请求及响应转换集中在 `llm/`，保持 `domain.LLM` 的 `Generate` 与
   `Stream` 语义一致，保留工具调用、停止原因、用量和推理数据的正确映射。
 - 主模型请求由 `agent/` 在模型中间件外层统一重试，最多 3 次总尝试；`llm/`
-  只负责把临时传输错误、`408`、`409`、`429` 和 `5xx` 标记为可重试，Agent
-  不直接依赖提供商 SDK。流式响应一旦发布过增量就不再重试，避免重复输出；
+  只负责把临时传输错误、`408`、`409`、`429`、`5xx`，以及「正常结束却没有任何正文、
+  工具调用或搜索结果」的空响应标记为可重试，Agent 不直接依赖提供商 SDK。空响应
+  由两个适配器共用 `hasAnswerParts` 与 `emptyAnswerError` 判定，达到 `max_tokens`
+  的截断不归入此类，仍走 Agent 的截断处理。流式响应一旦发布过增量就不再重试，
+  避免重复输出；
   两个官方 SDK 在客户端创建时关闭自动重试，防止重试次数叠加。每次实际重试
   前发布 `EventModelRetry`，携带下一次尝试序号、总次数、退避时间和上次错误；
   TUI 只在运行状态栏动态显示重试进度，不写入 transcript。
@@ -370,6 +377,7 @@
 | 更新内置模型窗口 | `config/model_catalog.go`、`config/model_catalog_generated.go`、`config/llm_test.go`；生成数据时从 models.dev 快照运行 `go run config/internal/cataloggen/main.go`，并复核主流模型校准覆盖。 |
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 新增或修改前端入口 | `main.go`、`app/`、`ui/tui/client.go`、`ui/headless/headless.go`、`runtime/session.go`、`runtime/event_hub.go`、`docs/resource-usage.md`；前端自己组合 `CreateSession`/`SubscribeSession`/`StartTurn` 并消费事件，装配统一走 `app.New`，无头入口启动前等待 MCP 加载完成。 |
+| 新增评测题目或改评测脚本 | `eval/run.sh`、`eval/tasks/<name>/`（`task.md`、`work/`、`check.sh`、`tests/`、`env`）、`eval/README.md`；题目必须自包含，判定脚本要先用初始状态确认失败、再手工修好确认通过。 |
 | 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/slash.go`。 |
 | 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`app/`、`ui/tui/slash.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`agent/compact.go`、`runtime/compact.go`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`、`ui/tui/slash.go` 的 `/compact`。 |
