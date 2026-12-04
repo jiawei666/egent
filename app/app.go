@@ -51,8 +51,6 @@ type Application struct {
 	cfg config.Config
 	// version 是构建版本，传给 MCP 客户端握手。
 	version string
-	// startedAt 是本次进程启动时间。
-	startedAt time.Time
 	// logPath 是进程日志的绝对路径。
 	logPath string
 	// workingDirectory 是工具使用的绝对工作目录。
@@ -67,7 +65,7 @@ type Application struct {
 	systemPrompt string
 	// runtimeContext 是宿主环境和 AGENTS.md 上下文。
 	runtimeContext string
-	// runtimeContexts 按工作目录缓存运行时上下文，供跨目录会话复用。
+	// runtimeContexts 按工作目录缓存运行时上下文，供多目录会话复用。
 	runtimeContexts map[string]string
 	// runtimeContextMu 保护 runtimeContexts 的并发读写。
 	runtimeContextMu sync.Mutex
@@ -103,7 +101,7 @@ func New(
 	cfg config.Config,
 	options Options,
 ) (_ *Application, runErr error) {
-	app := &Application{cfg: cfg, version: options.Version, startedAt: time.Now()}
+	app := &Application{cfg: cfg, version: options.Version}
 
 	var err error
 	app.logPath, err = filepath.Abs(cfg.Logging.Path)
@@ -167,7 +165,6 @@ func New(
 	app.runtimeContext, err = prompts.BuildRuntimeContext(prompts.RuntimeOptions{
 		WorkingDirectory: app.workingDirectory,
 		Shell:            "bash",
-		StartedAt:        app.startedAt,
 		SkillsCatalog:    app.skills.PromptSection(),
 	})
 	if err != nil {
@@ -283,7 +280,6 @@ func (a *Application) runtimeContextFor(workingDirectory string) string {
 	built, err := prompts.BuildRuntimeContext(prompts.RuntimeOptions{
 		WorkingDirectory: workingDirectory,
 		Shell:            "bash",
-		StartedAt:        a.startedAt,
 		SkillsCatalog:    a.skills.PromptSection(),
 	})
 	if err != nil {

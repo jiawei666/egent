@@ -6,7 +6,6 @@ import (
 	goruntime "runtime"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 )
 
@@ -68,20 +67,9 @@ func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
 		t.Fatalf("write package AGENTS.md: %v", err)
 	}
 
-	startedAt := time.Date(
-		2026,
-		time.November,
-		30,
-		12,
-		34,
-		56,
-		0,
-		time.FixedZone("CST", 8*60*60),
-	)
 	context, err := BuildRuntimeContext(RuntimeOptions{
 		WorkingDirectory: workingDirectory,
 		Shell:            "bash",
-		StartedAt:        startedAt,
 	})
 	if err != nil {
 		t.Fatalf("BuildRuntimeContext() error = %v", err)
@@ -93,9 +81,7 @@ func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
 		"Operating system: `" + goruntime.GOOS + "`",
 		"CPU architecture: `" + goruntime.GOARCH + "`",
 		"Shell: `bash`",
-		"2026-11-30 12:34:56",
-		"CST",
-		"UTC+08:00",
+		"Time zone: `",
 		"Git repository root: `" + root + "`",
 		"## AGENTS.md instructions",
 	}
@@ -103,6 +89,10 @@ func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
 		if !strings.Contains(context, value) {
 			t.Fatalf("runtime context does not contain %q:\n%s", value, context)
 		}
+	}
+	// 时间戳一旦拼进静态上下文就会过时并误导模型，需要时间应当调用 bash。
+	if strings.Contains(context, "Session started at") {
+		t.Fatalf("runtime context must not embed a session timestamp:\n%s", context)
 	}
 
 	rootIndex := strings.Index(context, "root rule")
@@ -137,7 +127,6 @@ func TestBuildRuntimeContextIncludesSkillsCatalog(t *testing.T) {
 	context, err := BuildRuntimeContext(RuntimeOptions{
 		WorkingDirectory: root,
 		Shell:            "bash",
-		StartedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		SkillsCatalog:    catalog,
 	})
 	if err != nil {
@@ -158,7 +147,6 @@ func TestBuildRuntimeContextOmitsEmptySkillsCatalog(t *testing.T) {
 	root := t.TempDir()
 	context, err := BuildRuntimeContext(RuntimeOptions{
 		WorkingDirectory: root,
-		StartedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	})
 	if err != nil {
 		t.Fatalf("BuildRuntimeContext() error = %v", err)
@@ -186,7 +174,6 @@ func TestBuildRuntimeContextTruncatesLargeAgentInstructions(t *testing.T) {
 
 	context, err := BuildRuntimeContext(RuntimeOptions{
 		WorkingDirectory: root,
-		StartedAt:        time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
 	})
 	if err != nil {
 		t.Fatalf("BuildRuntimeContext() error = %v", err)

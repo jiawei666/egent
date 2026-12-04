@@ -305,3 +305,33 @@ func TestStartMCPLoadDoesNotBlock(t *testing.T) {
 		t.Fatalf("mcp load did not publish a result")
 	}
 }
+
+// TestRuntimeContextForCachesPerDirectory 验证运行时上下文按工作目录缓存，
+// 并且不注入会话时间戳。
+//
+// 模型请求的缓存命中依赖前缀逐字节一致：运行时上下文里只保留宿主环境、
+// 技能清单和 AGENTS.md，避免时间戳这类每进程必变的字段破坏前缀。
+func TestRuntimeContextForCachesPerDirectory(t *testing.T) {
+	t.Parallel()
+
+	workingDirectory := t.TempDir()
+	application := &Application{
+		workingDirectory: workingDirectory,
+		runtimeContexts:  make(map[string]string),
+	}
+
+	first := application.runtimeContextFor(workingDirectory)
+	if first == "" {
+		t.Fatal("runtime context is empty")
+	}
+	if strings.Contains(first, "Session started at") {
+		t.Fatalf("runtime context must not embed a session timestamp: %q", first)
+	}
+	if cached := application.runtimeContextFor(workingDirectory); cached != first {
+		t.Fatalf("cached runtime context = %q, want %q", cached, first)
+	}
+	if len(application.runtimeContexts) != 1 {
+		t.Fatalf("runtime context cache size = %d, want 1",
+			len(application.runtimeContexts))
+	}
+}

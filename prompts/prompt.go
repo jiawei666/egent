@@ -30,8 +30,6 @@ type RuntimeOptions struct {
 	WorkingDirectory string
 	// Shell 是 bash 工具用于执行命令的 shell。
 	Shell string
-	// StartedAt 是当前应用实例的启动时间。
-	StartedAt time.Time
 	// SkillsCatalog 是已渲染的技能清单小节；为空时不注入技能说明。
 	SkillsCatalog string
 }
@@ -76,10 +74,6 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 	if shell == "" {
 		shell = "bash"
 	}
-	startedAt := options.StartedAt
-	if startedAt.IsZero() {
-		startedAt = time.Now()
-	}
 
 	root, err := workspace.RepositoryRoot(absoluteDirectory)
 	if err != nil {
@@ -90,7 +84,7 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 		return "", err
 	}
 
-	zone, offset := startedAt.Zone()
+	zone, offset := time.Now().Zone()
 	if zone == "" {
 		zone = "Local"
 	}
@@ -104,11 +98,6 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 		&builder,
 		"- Shell: `%s` (the bash tool executes commands with `bash -lc`)\n",
 		shell,
-	)
-	fmt.Fprintf(
-		&builder,
-		"- Session started at: `%s`\n",
-		startedAt.Format("2006-01-02 15:04:05"),
 	)
 	fmt.Fprintf(
 		&builder,
