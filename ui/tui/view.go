@@ -57,16 +57,41 @@ func (m *model) viewBase() string {
 	// 固定栏每帧重新渲染：它只有几行，重新生成比维护「谁改了要重排」的
 	// 依赖更省心，也保证状态行、提示行的显示始终跟当前状态一致。
 	parts := []string{m.viewportView()}
-	if m.chrome = m.chromeView(); m.chrome != "" {
+	if m.chrome = m.fitChrome(); m.chrome != "" {
 		parts = append(parts, m.chrome)
 	}
 	view := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	// 一帧超过终端高度会让终端滚屏，渲染器再按自己的行号挪光标就会对不上，
+	// 上一帧的残影留在屏幕上。固定栏已经按剩余高度裁过，这里只兜住「视口
+	// 高度还没跟上」的那一帧：宁可少画一行历史，也不让整帧溢出。
+	if excess := lipgloss.Height(view) - m.height; m.height > 0 && excess > 0 {
+		lines := strings.Split(view, "\n")
+		view = strings.Join(lines[min(excess, len(lines)-1):], "\n")
+	}
 	// 内容不足一屏时把空行补在最底部：固定栏紧贴最后一行历史，和拆分前的
 	// 观感一致；多出来的空白留给屏幕下方，而不是插在历史和输入框之间。
-	if shortage := m.height - lipgloss.Height(view); shortage > 0 {
+	if shortage := m.height - lipgloss.Height(view); m.height > 0 && shortage > 0 {
 		return view + strings.Repeat("\n", shortage)
 	}
 	return view
+}
+
+// fitChrome 返回不超过终端剩余高度的固定栏，至少给视口留一行。
+//
+// 帮助面板、会话切换器和斜杠菜单都可能比终端还高（小窗口里尤其明显）。
+// 超出部分从上方裁掉：输入卡片和它下面的信息贴着底部，是唯一必须留下的
+// 内容；面板本身有滚动和筛选，裁掉顶部比把输入框挤出屏幕更有用。
+func (m *model) fitChrome() string {
+	chrome := m.chromeView()
+	if m.height <= 0 {
+		return chrome
+	}
+	lines := strings.Split(chrome, "\n")
+	keep := max(1, m.height-1)
+	if len(lines) <= keep {
+		return chrome
+	}
+	return strings.Join(lines[len(lines)-keep:], "\n")
 }
 
 // viewportView 渲染视口内容，去掉视口为短内容补出的空行。
@@ -479,15 +504,21 @@ func (m *model) statusText(width int) string {
 		}
 		return ansi.Truncate(line, lineWidth, "…")
 	case m.queuedCount > 0:
-		return m.theme.faint.Render(
+		// 排队提示同样要卡在宽度内：状态行是这个固定栏里唯一会自己变宽的
+		// 文字，一行超宽会让终端自动换行，把下面整块内容顶下去。
+		return ansi.Truncate(m.theme.faint.Render(
 			fmt.Sprintf(textQueuedStatusFormat, m.queuedCount),
-		)
+		), lineWidth, "…")
 	case m.completedElapsed > 0:
 		completedAt := m.completedAt
 		if completedAt.IsZero() {
 			completedAt = time.Now()
 		}
-		return m.turnSummaryLine(width, completedAt)
+		return ansi.Truncate(
+			m.turnSummaryLine(width, completedAt),
+			lineWidth,
+			"…",
+		)
 	default:
 		return ""
 	}

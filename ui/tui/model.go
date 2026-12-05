@@ -1914,7 +1914,7 @@ func (m *model) relayout() {
 	// 跟随底部」要用改动前的几何判断：用新高度判断会把跟随误判成「用户
 	// 正在翻历史」，界面会一下跳到历史顶部。
 	m.scrollToBottom = m.scrollToBottom || m.viewport.AtBottom()
-	m.chrome = m.chromeView()
+	m.chrome = m.fitChrome()
 	m.viewport.Width = m.width
 	m.viewport.Height = max(1, m.height-lipgloss.Height(m.chrome))
 	m.refreshViewport()
