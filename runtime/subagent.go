@@ -39,13 +39,11 @@ func NewSubagentTool(manager *Manager, config SubagentToolConfig) (*SubagentTool
 	if strings.TrimSpace(string(config.AgentType)) == "" {
 		return nil, fmt.Errorf("runtime: subagent agent type is required")
 	}
+	if strings.TrimSpace(config.Description) == "" {
+		return nil, fmt.Errorf("runtime: subagent description is required")
+	}
 	if config.ToolName == "" {
 		config.ToolName = "subagent"
-	}
-	if config.Description == "" {
-		config.Description = "Start a child agent in its own turn. " +
-			"Returns the child turn ID immediately; the child reports progress and " +
-			"final results with send_message."
 	}
 	return &SubagentTool{manager: manager, config: config}, nil
 }
@@ -607,42 +605,260 @@ func (m *Manager) dispatchToSession(
 	return nil
 }
 
-// CloseSubagent 关闭子 Agent 会话，并取消该会话仍在运行的轮次。
+// SubagentCloseResult 描述一次关闭子 Agent 的尝试结果。
+type SubagentCloseResult struct {
+	// SessionID 是子 Agent 会话标识。
+	SessionID string `json:"session_id"`
+	// TurnID 是该会话最近一个轮次的标识；本进程没有它的轮次时为空。
+	TurnID string `json:"turn_id,omitempty"`
+	// Title 是子会话标题。
+	Title string `json:"title,omitempty"`
+	// Status 是关闭前的轮次状态；本进程没有它的轮次时为空。
+	Status TurnStatus `json:"status,omitempty"`
+	// Closed 表示会话已经关闭。
+	Closed bool `json:"closed"`
+	// Error 是该子 Agent 没有关闭的原因；关闭成功时为空。
+	Error string `json:"error,omitempty"`
+}
+
+// CloseSubagent 关闭调用方所属的子 Agent 会话。
+//
+// target 可以是子轮次标识、子会话标识，或 all（关闭调用方会话下全部尚未
+// 关闭的子会话）。子会话仍有运行中的轮次时默认拒绝，避免把还没发出最终
+// 报告的活干掉；force 为 true 时才取消该轮次再关闭。
 func (m *Manager) CloseSubagent(
 	ctx context.Context,
 	sender domain.ToolExecutionContext,
-	childTurnID string,
-) error {
+	target string,
+	force bool,
+) ([]SubagentCloseResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	child := m.lookupTurnHandle(childTurnID)
-	if child == nil {
-		return fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, childTurnID)
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return nil, fmt.Errorf("runtime: subagent target is required")
 	}
-	childSessionID := child.Info().SessionID
-	if !m.callerOwnsSession(ctx, sender, childSessionID) {
-		return fmt.Errorf(
+	if m.sessionRepo == nil {
+		return nil, fmt.Errorf("runtime: session repository is not configured")
+	}
+	if strings.EqualFold(target, "all") {
+		return m.closeAllSubagents(ctx, sender, force)
+	}
+	sessionID, err := m.resolveSubagentSession(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	result, err := m.closeSubagentSession(ctx, sender, sessionID, force)
+	if err != nil {
+		return nil, err
+	}
+	return []SubagentCloseResult{result}, nil
+}
+
+// resolveSubagentSession 把子轮次标识或子会话标识解析为子会话。
+//
+// 进程重启后子轮次的句柄已经不在内存，按子会话标识也能找回目标，
+// 否则模型永远无法回收重启前创建的子 Agent。
+func (m *Manager) resolveSubagentSession(
+	ctx context.Context,
+	target string,
+) (string, error) {
+	if child := m.lookupTurnHandle(target); child != nil {
+		return child.Info().SessionID, nil
+	}
+	if m.sessionRepo != nil {
+		if session, err := m.sessionRepo.Get(ctx, target); err == nil {
+			return session.ID, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, target)
+}
+
+// closeAllSubagents 关闭调用方会话下全部尚未关闭的子会话。
+//
+// 单个子会话的失败写进结果而不中断其余会话。
+func (m *Manager) closeAllSubagents(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	force bool,
+) ([]SubagentCloseResult, error) {
+	callerSessionID := m.callerSessionID(sender)
+	if callerSessionID == "" {
+		return nil, fmt.Errorf("%w: %s", apperrors.ErrRuntimeTurnNotFound, sender.TurnID)
+	}
+	children, err := m.sessionRepo.ListChildren(ctx, callerSessionID)
+	if err != nil {
+		return nil, fmt.Errorf("runtime: list child sessions: %w", err)
+	}
+	results := make([]SubagentCloseResult, 0, len(children))
+	for _, child := range children {
+		result, closeErr := m.closeSubagentSession(ctx, sender, child.ID, force)
+		if closeErr != nil {
+			result = SubagentCloseResult{
+				SessionID: child.ID,
+				Title:     child.Title,
+				Error:     closeErr.Error(),
+			}
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// closeSubagentSession 校验归属并关闭一个子会话。
+func (m *Manager) closeSubagentSession(
+	ctx context.Context,
+	sender domain.ToolExecutionContext,
+	sessionID string,
+	force bool,
+) (SubagentCloseResult, error) {
+	if m.callerSessionID(sender) == sessionID ||
+		!m.callerOwnsSession(ctx, sender, sessionID) {
+		return SubagentCloseResult{}, fmt.Errorf(
 			"%w: child session %s caller turn %s",
 			apperrors.ErrRuntimeSubagentUnauthorized,
-			childSessionID,
+			sessionID,
 			sender.TurnID,
 		)
 	}
-	// 当前只有 main/sub 两层，子会话不会再有子会话。
-	m.cancelSessionTurns(childSessionID)
-	if m.sessionRepo != nil {
-		if err := m.sessionRepo.Close(ctx, childSessionID, time.Now()); err != nil {
-			return fmt.Errorf("runtime: close subagent session: %w", err)
-		}
+	session, err := m.sessionRepo.Get(ctx, sessionID)
+	if err != nil {
+		return SubagentCloseResult{}, fmt.Errorf(
+			"runtime: load subagent session %s: %w",
+			sessionID,
+			err,
+		)
 	}
-	return nil
+	result := SubagentCloseResult{SessionID: sessionID, Title: session.Title}
+	if child := m.latestTurnHandle(sessionID); child != nil {
+		result.TurnID = child.Info().TurnID
+	}
+	result.Status = m.sessionTurnStatus(sessionID)
+	if result.Status == TurnRunning {
+		if !force {
+			result.Error = "subagent is still running: wait for its report, or pass force=true to cancel it"
+			return result, nil
+		}
+		// 当前只有 main/sub 两层，子会话不会再有子会话。
+		m.cancelSessionTurns(sessionID)
+	}
+	if err := m.sessionRepo.Close(ctx, sessionID, time.Now()); err != nil {
+		return SubagentCloseResult{}, fmt.Errorf("runtime: close subagent session: %w", err)
+	}
+	result.Closed = true
+	return result, nil
 }
 
-// CloseSubagentTool 允许父 Agent 关闭并移除一个子 Agent 会话。
+// SubagentEntry 描述一个仍未关闭的子 Agent 会话。
+type SubagentEntry struct {
+	// SessionID 是子会话标识，也是 close_subagent 的可用目标。
+	SessionID string `json:"session_id"`
+	// TurnID 是该会话最近一个轮次的标识；本进程没有它的轮次时为空。
+	TurnID string `json:"turn_id,omitempty"`
+	// Title 是子会话标题。
+	Title string `json:"title"`
+	// Status 是该会话最近一个轮次的状态；本进程没有它的轮次时为空。
+	Status TurnStatus `json:"status,omitempty"`
+}
+
+// ListSubagents 返回调用方会话下全部仍未关闭的子 Agent 会话。
+//
+// 会话清单来自会话仓储，进程重启后依然可见；轮次状态来自本进程内存中的
+// 轮次句柄，句柄不存在时留空。
+func (m *Manager) ListSubagents(
+	ctx context.Context,
+	callerSessionID string,
+) ([]SubagentEntry, error) {
+	callerSessionID = strings.TrimSpace(callerSessionID)
+	if callerSessionID == "" {
+		return nil, fmt.Errorf("runtime: caller session id is required")
+	}
+	entries, err := m.SessionTree(ctx, callerSessionID)
+	if err != nil {
+		return nil, err
+	}
+	subagents := make([]SubagentEntry, 0, len(entries))
+	for _, entry := range entries {
+		// SessionTree 首项是根会话，不是子 Agent。
+		if entry.Session.ID == callerSessionID {
+			continue
+		}
+		subagent := SubagentEntry{
+			SessionID: entry.Session.ID,
+			Title:     entry.Session.Title,
+			Status:    entry.Status,
+		}
+		if child := m.latestTurnHandle(entry.Session.ID); child != nil {
+			subagent.TurnID = child.Info().TurnID
+		}
+		subagents = append(subagents, subagent)
+	}
+	return subagents, nil
+}
+
+// ListSubagentsTool 列出调用方会话下仍未关闭的子 Agent 会话。
+type ListSubagentsTool struct {
+	// manager 是读取会话树并组合轮次状态的 Runtime。
+	manager *Manager
+}
+
+// NewListSubagentsTool 创建列出子 Agent 的工具。
+func NewListSubagentsTool(manager *Manager) *ListSubagentsTool {
+	return &ListSubagentsTool{manager: manager}
+}
+
+// Definition 返回列出子 Agent 工具的描述和参数 schema。
+func (t *ListSubagentsTool) Definition() domain.ToolDefinition {
+	return domain.ToolDefinition{
+		Name: "list_subagents",
+		Description: "List the child agents started by the subagent tool that are still open. " +
+			"Each entry has the child session id, its last turn id, title and status.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{},
+			"additionalProperties":false
+		}`),
+	}
+}
+
+// IsConcurrencySafe 报告列出子 Agent 可以与其他工具并发调用。
+func (t *ListSubagentsTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return true
+}
+
+// Execute 列出调用方会话下仍未关闭的子 Agent 会话。
+func (t *ListSubagentsTool) Execute(
+	ctx context.Context,
+	execution domain.ToolExecutionContext,
+	_ json.RawMessage,
+) domain.ToolResult {
+	if t == nil || t.manager == nil {
+		return domain.ToolResult{Content: "runtime: list subagents manager is nil", IsError: true}
+	}
+	subagents, err := t.manager.ListSubagents(ctx, t.manager.callerSessionID(execution))
+	if err != nil {
+		return domain.ToolResult{Content: err.Error(), IsError: true}
+	}
+	data, err := json.Marshal(struct {
+		// Subagents 是仍未关闭的子 Agent 会话。
+		Subagents []SubagentEntry `json:"subagents"`
+		// Count 是子 Agent 会话数量。
+		Count int `json:"count"`
+	}{
+		Subagents: subagents,
+		Count:     len(subagents),
+	})
+	if err != nil {
+		return domain.ToolResult{Content: err.Error(), IsError: true}
+	}
+	return domain.ToolResult{Content: string(data)}
+}
+
+// CloseSubagentTool 允许父 Agent 关闭并移除子 Agent 会话。
 type CloseSubagentTool struct {
 	// manager 是取消子轮次并标记会话关闭的 Runtime。
 	manager *Manager
@@ -657,12 +873,14 @@ func NewCloseSubagentTool(manager *Manager) *CloseSubagentTool {
 func (t *CloseSubagentTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "close_subagent",
-		Description: "Close a child agent started by the subagent tool. Cancels its running " +
-			"turns, removes it from the subagent list, and rejects further messages.",
+		Description: "Close a child agent started by the subagent tool. Target is the child " +
+			"turn id, the child session id, or \"all\". A running child is refused unless " +
+			"force is true.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
-				"child_turn_id":{"type":"string","description":"ID returned by a subagent tool."}
+				"child_turn_id":{"type":"string","description":"Child turn id, child session id, or \"all\"."},
+				"force":{"type":"boolean","description":"Cancel a still-running child instead of refusing. Defaults to false."}
 			},
 			"required":["child_turn_id"],
 			"additionalProperties":false
@@ -685,8 +903,10 @@ func (t *CloseSubagentTool) Execute(
 		return domain.ToolResult{Content: "runtime: close subagent manager is nil", IsError: true}
 	}
 	var input struct {
-		// ChildTurnID 是要关闭的子轮次标识。
+		// ChildTurnID 是要关闭的子轮次标识、子会话标识或 all。
 		ChildTurnID string `json:"child_turn_id"`
+		// Force 表示取消仍在运行的子轮次后关闭。
+		Force bool `json:"force"`
 	}
 	if len(arguments) == 0 {
 		arguments = json.RawMessage(`{}`)
@@ -697,10 +917,18 @@ func (t *CloseSubagentTool) Execute(
 	if strings.TrimSpace(input.ChildTurnID) == "" {
 		return domain.ToolResult{Content: "child_turn_id is required", IsError: true}
 	}
-	if err := t.manager.CloseSubagent(ctx, execution, input.ChildTurnID); err != nil {
+	results, err := t.manager.CloseSubagent(ctx, execution, input.ChildTurnID, input.Force)
+	if err != nil {
 		return domain.ToolResult{Content: err.Error(), IsError: true}
 	}
-	return domain.ToolResult{Content: "subagent closed"}
+	data, err := json.Marshal(struct {
+		// Results 是每个目标子 Agent 的关闭结果。
+		Results []SubagentCloseResult `json:"results"`
+	}{Results: results})
+	if err != nil {
+		return domain.ToolResult{Content: err.Error(), IsError: true}
+	}
+	return domain.ToolResult{Content: string(data)}
 }
 
 // lookupTurnHandle 按标识返回轮次句柄。

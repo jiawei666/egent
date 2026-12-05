@@ -444,7 +444,9 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 		AgentType: domain.AgentTypeSub,
 		Description: "Delegate an independent, self-contained task to a child agent " +
 			"running in its own session. Returns a child turn id immediately; the " +
-			"child reports progress and final results with the shared send_message tool.",
+			"child reports progress and final results with the shared send_message tool. " +
+			"The child session stays open after it finishes: close it with " +
+			"close_subagent once you no longer need it.",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create subagent tool: %w", err)
@@ -463,6 +465,9 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 	}
 	if err := mainToolRegistry.Register(runtime.NewCloseSubagentTool(manager)); err != nil {
 		return nil, fmt.Errorf("register close_subagent tool: %w", err)
+	}
+	if err := mainToolRegistry.Register(runtime.NewListSubagentsTool(manager)); err != nil {
+		return nil, fmt.Errorf("register list_subagents tool: %w", err)
 	}
 
 	// 后台加载必须放在所有同步注册之后：ToolRegistry 没有锁，协程只能在

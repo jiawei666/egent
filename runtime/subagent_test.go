@@ -96,6 +96,25 @@ func TestSubagentStartsChildWithoutAutomaticResultDelivery(t *testing.T) {
 	}
 }
 
+// TestNewSubagentToolRequiresDescription 验证子 Agent 工具必须带描述：
+// 生命周期约定就在描述里，不能依赖写在 Runtime 里的默认文案。
+func TestNewSubagentToolRequiresDescription(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	if _, err := NewSubagentTool(manager, SubagentToolConfig{
+		AgentType: domain.AgentTypeSub,
+	}); err == nil {
+		t.Fatal("NewSubagentTool() without description error = nil, want an error")
+	}
+	if _, err := NewSubagentTool(manager, SubagentToolConfig{
+		AgentType:   domain.AgentTypeSub,
+		Description: "   ",
+	}); err == nil {
+		t.Fatal("NewSubagentTool() with blank description error = nil, want an error")
+	}
+}
+
 // TestSubagentToolReturnsChildIDFromCallerContext 验证子 Agent 工具立即返回子轮次标识。
 func TestSubagentToolReturnsChildIDFromCallerContext(t *testing.T) {
 	t.Parallel()
@@ -130,7 +149,8 @@ func TestSubagentToolReturnsChildIDFromCallerContext(t *testing.T) {
 	}
 
 	tool, err := NewSubagentTool(manager, SubagentToolConfig{
-		AgentType: domain.AgentTypeSub,
+		AgentType:   domain.AgentTypeSub,
+		Description: "delegate a task to a child agent",
 	})
 	if err != nil {
 		t.Fatalf("NewSubagentTool() error = %v", err)
@@ -914,7 +934,7 @@ func TestSendMessageToParentQueuesMessageToRunningParent(t *testing.T) {
 	}
 }
 
-// TestCloseSubagentCancelsChildAndHidesFromTree 验证关闭子代理会取消运行中的
+// TestCloseSubagentCancelsChildAndHidesFromTree 验证 force 关闭子代理会取消运行中的
 // 轮次、从列表移除并拒绝后续消息。
 func TestCloseSubagentCancelsChildAndHidesFromTree(t *testing.T) {
 	t.Parallel()
@@ -973,13 +993,17 @@ func TestCloseSubagentCancelsChildAndHidesFromTree(t *testing.T) {
 		t.Fatal("child model did not start")
 	}
 
-	err = manager.CloseSubagent(
+	results, err := manager.CloseSubagent(
 		context.Background(),
 		domain.ToolExecutionContext{TurnID: parentHandle.Info().TurnID, SessionID: "parent"},
 		childHandle.Info().TurnID,
+		true,
 	)
 	if err != nil {
 		t.Fatalf("CloseSubagent() error = %v", err)
+	}
+	if len(results) != 1 || !results[0].Closed {
+		t.Fatalf("CloseSubagent() results = %#v, want one closed child", results)
 	}
 	outcome, err := childHandle.Wait(context.Background())
 	if !errors.Is(err, context.Canceled) {

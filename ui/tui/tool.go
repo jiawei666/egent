@@ -23,7 +23,7 @@ type toolViewArguments struct {
 	Glob string `json:"glob"`
 	// Target 是发送消息的目标 Agent。
 	Target string `json:"target"`
-	// ChildTurnID 是发消息目标子轮次。
+	// ChildTurnID 是关闭子 Agent 的目标：子轮次标识、子会话标识或 all。
 	ChildTurnID string `json:"child_turn_id"`
 	// Name 是技能等按名称操作的请求参数。
 	Name string `json:"name"`

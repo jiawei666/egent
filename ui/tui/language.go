@@ -235,7 +235,7 @@ func toolArgumentPairs(name string, arguments toolViewArguments) []toolArgPair {
 	case "skill":
 		return single(pair("name", arguments.Name))
 	case "close_subagent":
-		return single(pair("turn", arguments.ChildTurnID))
+		return single(pair("target", arguments.ChildTurnID))
 	}
 	return toolFallbackPairs(arguments)
 }
