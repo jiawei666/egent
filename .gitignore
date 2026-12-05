@@ -15,3 +15,10 @@ egent.db-wal
 
 # 本地评测运行产物（含模型凭据副本与数据库）
 /eval/.runs/
+
+# 评测用交叉编译产物
+/bench/bin/
+
+# 评测运行产物
+/bench/jobs/
+/bench/stage*.log
