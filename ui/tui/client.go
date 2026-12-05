@@ -2,8 +2,10 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jiawei666/egent/domain"
@@ -30,10 +32,9 @@ type Client interface {
 	) ([]runtime.SessionEntry, error)
 	// CloseSession 关闭一个会话，关闭后它不再出现在会话列表里。
 	CloseSession(ctx context.Context, sessionID string) error
-	// HoldSession 让本进程持有会话占用，表示正在展示这个会话。
+	// HoldSession 让本进程持有会话占用；打开或切换过去就算持有，
+	// 直到进程退出才释放。
 	HoldSession(ctx context.Context, sessionID string) error
-	// ReleaseSession 释放本进程对会话的长期持有。
-	ReleaseSession(ctx context.Context, sessionID string) error
 	// SessionOccupancy 返回会话是否正被另一个进程的轮次占用。
 	SessionOccupancy(
 		ctx context.Context,
@@ -57,6 +58,8 @@ type Client interface {
 		ctx context.Context,
 		sessionID string,
 	) (*domain.ContextCompaction, error)
+	// Shutdown 结束本进程的运行：取消运行中的轮次并释放会话占用。
+	Shutdown(ctx context.Context) error
 }
 
 // Options 描述启动 TUI 所需的展示和会话参数。
@@ -143,11 +146,18 @@ func Run(ctx context.Context, client Client, options Options) error {
 		options.GitBranch = detectGitBranch(runContext, options.WorkingDirectory)
 	}
 	model := newModel(runContext, client, domain.Session{}, nil, options)
-	defer model.close()
+	// 渲染器和程序状态上报共用同一个 writer，保证 OSC 序列不会插进一帧画面。
+	// file 必须一并传入：Bubble Tea 用它判断输出是终端，否则不会发窗口尺寸。
+	output := &serializedWriter{out: os.Stdout, file: os.Stdout}
+	model.programStatus = newProgramStatusReporter(output)
 	programOptions := []tea.ProgramOption{
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
+		// 焦点事件用于在切走标签页时停掉光标闪烁：闪烁每秒两次重绘，
+		// 后台标签一直有输出，终端会把它当成仍在运行。
+		tea.WithReportFocus(),
 		tea.WithContext(runContext),
+		tea.WithOutput(output),
 	}
 	if input := newTerminalInput(); input != nil {
 		programOptions = append(programOptions, tea.WithInput(input))
@@ -156,10 +166,22 @@ func Run(ctx context.Context, client Client, options Options) error {
 		model,
 		programOptions...,
 	)
-	if _, err := program.Run(); err != nil {
-		slog.Error("tui program failed", "session_id", model.sessionID, "error", err)
-		return fmt.Errorf("tui: run program: %w", err)
+	_, runErr := program.Run()
+	// 先收尾再打印告别页：释放在 Runtime.Shutdown 里同步完成，告别页说的
+	// “下次接着用”才是真的。
+	model.close()
+	// 外部取消（例如终端把 ctrl+c 当作信号送来）同样是正常退出：走到这里
+	// 说明界面已经恢复主屏幕，可以打印告别页。
+	canceled := runErr == nil || errors.Is(runErr, tea.ErrProgramKilled)
+	if canceled {
+		model.writeFarewell(os.Stdout)
 	}
-	slog.Info("tui ended", "session_id", model.sessionID)
-	return nil
+	if runErr == nil {
+		slog.Info("tui ended", "session_id", model.sessionID)
+		return nil
+	}
+	if !errors.Is(runErr, tea.ErrProgramKilled) {
+		slog.Error("tui program failed", "session_id", model.sessionID, "error", runErr)
+	}
+	return fmt.Errorf("tui: run program: %w", runErr)
 }

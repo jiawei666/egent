@@ -95,6 +95,12 @@ type TurnHandle struct {
 
 	// done 在轮次结算后关闭。
 	done chan struct{}
+	// drained 在 Runtime 消费完事件流后关闭。
+	//
+	// 结算比事件流结束更早：取消轮次时句柄立即结算，而 Agent 协程还在把
+	// 已经产生的消息写完。退出时先取消再等这个信号，才能保证关闭数据库时
+	// 没有正在写库的协程。
+	drained chan struct{}
 	// outcome 是成功或失败终态。
 	outcome TurnOutcome
 	// waitErr 是等待接口需要返回的失败原因。
@@ -118,6 +124,7 @@ func newTurnHandle(
 		onEnqueue: onEnqueue,
 		status:    TurnRunning,
 		done:      make(chan struct{}),
+		drained:   make(chan struct{}),
 	}
 	return handle
 }

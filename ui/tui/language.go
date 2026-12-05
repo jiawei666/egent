@@ -36,6 +36,20 @@ const (
 	textClipboardEmpty       = "clipboard holds no image or text"
 )
 
+// 退出告别页文案。
+const (
+	// textFarewellThanks 是退出时打印的感谢语。
+	textFarewellThanks = "Thanks for using egent. See you next time."
+	// textFarewellSessionLabel 是会话标题一行的标签。
+	textFarewellSessionLabel = "Session"
+	// textFarewellSessionIDLabel 是会话标识一行的标签。
+	textFarewellSessionIDLabel = "Session ID"
+	// textFarewellResumeLabel 是继续会话一行的标签。
+	textFarewellResumeLabel = "Resume"
+	// textFarewellResume 说明下次如何回到这个会话。
+	textFarewellResume = "run egent and press Tab to pick it again"
+)
+
 // 欢迎页快捷键提示框文案。
 const (
 	// textWelcomeShortcutsTitle 是提示框标题。
@@ -55,14 +69,12 @@ const (
 // 运行状态文案。
 const (
 	textStatusStarting   = "starting"
-	textStatusWorking    = "working"
 	textStatusCompacting = "compacting"
-	textStopHint         = "Esc to stop"
 )
 
 // 动态状态、轮次总结与折叠提示格式。
 const (
-	textStatusElapsedFormat = "%s · Esc to stop"
+	textStatusElapsedFormat = "%s"
 	// textQueuedStatusFormat 是排队等待下一轮的提示。
 	textQueuedStatusFormat = "%d queued · waiting for next turn"
 	// textTurnToolsFormat 是轮次总结里的工具数。

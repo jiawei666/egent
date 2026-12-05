@@ -33,10 +33,11 @@ type SessionOccupancy struct {
 	PID int
 }
 
-// HoldSession 让本进程长期持有某个会话，表示「正在展示这个会话」。
+// HoldSession 让本进程长期持有某个会话：打开或切换过去就算持有。
 //
-// 其他进程打开同一会话时会看到占用提示；本进程切走后要调用 ReleaseSession。
-// 持有期间同样有心跳，进程崩溃后依靠心跳过期被其他进程接管。
+// 持有是进程级的：界面切走、会话不再展示都不释放，一直持有到进程退出
+// （Manager.Shutdown）或心跳过期。这样可以避免「刚在别的窗口干过活，
+// 切个会话就被另一个进程抢走」这类反直觉的接管。
 func (m *Manager) HoldSession(ctx context.Context, sessionID string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -54,36 +55,7 @@ func (m *Manager) HoldSession(ctx context.Context, sessionID string) error {
 	if err := m.acquireSessionLease(ctx, sessionID); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.holds[sessionID]++
-	m.mu.Unlock()
 	m.startLeaseKeeper(sessionID)
-	return nil
-}
-
-// ReleaseSession 释放本进程对会话的长期持有；仍有轮次在跑时保留占用。
-func (m *Manager) ReleaseSession(ctx context.Context, sessionID string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return fmt.Errorf("runtime: session id is required")
-	}
-	if m.leaseRepo == nil {
-		return nil
-	}
-	m.mu.Lock()
-	if m.holds[sessionID] > 1 {
-		m.holds[sessionID]--
-	} else {
-		delete(m.holds, sessionID)
-	}
-	m.mu.Unlock()
-	m.stopLeaseKeeperIfIdle(sessionID)
 	return nil
 }
 
@@ -103,43 +75,32 @@ func (m *Manager) startLeaseKeeper(sessionID string) {
 	go m.keepSessionLease(sessionID, m.ownerID, stop)
 }
 
-// stopLeaseKeeperIfIdle 在会话既没有被展示、也没有运行中轮次时停止心跳。
+// releaseSessionLease 停止会话心跳并同步删除占用行，只用于进程退出。
 //
-// 心跳协程退出前会再确认一次，避免和重新开始的轮次抢同一行占用。
-func (m *Manager) stopLeaseKeeperIfIdle(sessionID string) {
-	if m.sessionInUse(sessionID) {
-		return
+// 删除放在同步路径上，不留给心跳协程退出时补做：进程退出时数据库随时可能
+// 关闭，异步释放会失败并把占用留在表里，其他进程只能等心跳过期才能接管。
+func (m *Manager) releaseSessionLease(
+	ctx context.Context,
+	sessionID string,
+) error {
+	repository := m.leaseRepo
+	if repository == nil || sessionID == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	m.mu.Lock()
-	stop, exists := m.leaseKeepers[sessionID]
+	stop := m.leaseKeepers[sessionID]
 	delete(m.leaseKeepers, sessionID)
 	m.mu.Unlock()
-	if exists {
+	if stop != nil {
 		close(stop)
 	}
-}
-
-// sessionInUse 报告本进程是否仍需持有该会话：正在展示或有轮次在跑。
-func (m *Manager) sessionInUse(sessionID string) bool {
-	m.mu.RLock()
-	held := m.holds[sessionID] > 0
-	handles := make([]*TurnHandle, 0, len(m.turnHandles))
-	for _, handle := range m.turnHandles {
-		if handle.info.SessionID == sessionID {
-			handles = append(handles, handle)
-		}
+	if err := repository.Release(ctx, sessionID, m.ownerID); err != nil {
+		return fmt.Errorf("runtime: release session lease: %w", err)
 	}
-	m.mu.RUnlock()
-	if held {
-		return true
-	}
-	// 句柄状态在 Runtime 锁之外读取，避免和入队回调形成反向加锁。
-	for _, handle := range handles {
-		if !isTerminalTurnStatus(handle.Status()) {
-			return true
-		}
-	}
-	return false
+	return nil
 }
 
 // acquireSessionLease 在启动轮次前取得会话占用。
@@ -175,10 +136,11 @@ func (m *Manager) acquireSessionLease(
 	return nil
 }
 
-// keepSessionLease 周期刷新占用心跳，并在轮次结束后释放占用。
+// keepSessionLease 周期刷新占用心跳，直到进程退出时被停止。
 //
-// 占用按会话加锁；同一会话在进程内已保证只有这一个轮次，因此释放时不需要
-// 再区分是谁的锁。
+// 同一个会话在进程内只会有一个心跳协程，由 leaseKeepers 去重；协程退出时
+// 不再碰数据库，删除占用由 releaseSessionLease 同步完成，避免和进程退出时的
+// 连接关闭抢同一张表。
 func (m *Manager) keepSessionLease(
 	sessionID string,
 	owner string,
@@ -193,10 +155,6 @@ func (m *Manager) keepSessionLease(
 	for {
 		select {
 		case <-done:
-			// 会话可能已经被重新开始的轮次或新的持有抢先占用，收尾前再确认。
-			if !m.sessionInUse(sessionID) {
-				m.releaseSessionLease(sessionID, owner)
-			}
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(
@@ -217,26 +175,6 @@ func (m *Manager) keepSessionLease(
 				)
 			}
 		}
-	}
-}
-
-// releaseSessionLease 释放本进程持有的会话占用。
-func (m *Manager) releaseSessionLease(sessionID string, owner string) {
-	repository := m.leaseRepo
-	if repository == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		leaseOperationTimeout,
-	)
-	defer cancel()
-	if err := repository.Release(ctx, sessionID, owner); err != nil {
-		slog.Warn(
-			"session lease release failed",
-			"session_id", sessionID,
-			"error", err,
-		)
 	}
 }
 

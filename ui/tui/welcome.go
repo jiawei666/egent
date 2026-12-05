@@ -69,8 +69,10 @@ var welcomeShortcuts = []welcomeShortcut{
 }
 
 // welcomeShortcutBox 渲染欢迎页的快捷键方框；放不下时退回单行提示。
+//
+// 方框宽度跟输入卡片一致，左右边框正好和输入框对齐。
 func (m *model) welcomeShortcutBox(width int) string {
-	box := m.renderWelcomeShortcutBox()
+	box := m.renderWelcomeShortcutBox(width)
 	if lipgloss.Width(box) <= width {
 		return box
 	}
@@ -78,11 +80,13 @@ func (m *model) welcomeShortcutBox(width int) string {
 }
 
 // renderWelcomeShortcutBox 复用帮助面板的边框，渲染按键说明方框。
-func (m *model) renderWelcomeShortcutBox() string {
+func (m *model) renderWelcomeShortcutBox(width int) string {
 	keysWidth := 0
 	for _, shortcut := range welcomeShortcuts {
 		keysWidth = max(keysWidth, lipgloss.Width(shortcut.keys))
 	}
+	// 边框占两列、左右内边距各占一列，内容按剩余宽度补齐。
+	inner := max(1, width-4)
 	lines := make([]string, 0, len(welcomeShortcuts)+1)
 	lines = append(lines, m.theme.muted.Bold(true).Render(textWelcomeShortcutsTitle))
 	for _, shortcut := range welcomeShortcuts {
@@ -91,6 +95,11 @@ func (m *model) renderWelcomeShortcutBox() string {
 		)
 		description := m.theme.muted.Render(shortcut.description)
 		lines = append(lines, keys+"  "+description)
+	}
+	for index, line := range lines {
+		if padding := inner - lipgloss.Width(line); padding > 0 {
+			lines[index] = line + strings.Repeat(" ", padding)
+		}
 	}
 	return m.theme.help.Render(strings.Join(lines, "\n"))
 }

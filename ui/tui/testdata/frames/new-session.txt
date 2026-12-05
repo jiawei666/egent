@@ -1,3 +1,4 @@
+             call := a.model.Generate(ctx)
              a.steps = append(a.steps, call)
          }
    • edit(path=agent/react.go)                                                    +4 −1 · 0.8s
@@ -26,4 +27,4 @@
  │ /tmp/egent-test                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
    deepseek-v4.1-flash                                                        /tmp/egent-test
-   CTX ███░░░░░░░ 31%                                                                    main
+   CTX ████░░░░░░░░ 31%                                                                  main

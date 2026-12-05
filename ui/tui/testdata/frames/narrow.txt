@@ -1,3 +1,4 @@
+     117 −         call := a.model
            .Generate(ctx)
      117 +         call, err := a.
            model.Generate(ctx)

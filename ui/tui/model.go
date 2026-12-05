@@ -70,6 +70,12 @@ type model struct {
 	viewport viewport.Model
 	// transcript 是当前带 ANSI 样式的完整 transcript，用于视口渲染。
 	transcript string
+	// transcriptVersion 是 transcript 对应的内容指纹，用来跳过多余的重建。
+	transcriptVersion int64
+	// chrome 是视口下方固定渲染的状态行、输入卡片和帮助面板。
+	//
+	// 它们不再放进滚动内容里，心跳只需要重画这几行，transcript 不必跟着重建。
+	chrome string
 	// scrollToBottom 表示下一次视口刷新必须强制回到底部。
 	scrollToBottom bool
 	// selection 是当前鼠标文本选择。
@@ -140,10 +146,28 @@ type model struct {
 	completedAt time.Time
 	// reasoningSummary 是当前步骤可供展示的推理摘要。
 	reasoningSummary string
-	// reasoningRaw 是当前步骤的原始思考，用于没有摘要时兜底展示。
+	// reasoningRaw 是当前步骤的原始思考，用于判断是否正在思考。
 	reasoningRaw string
+	// thinking 表示当前步骤正在产生思考内容。
+	thinking bool
+	// thinkingWidth 是乱码区当前宽度，随思考起落逐列推进。
+	thinkingWidth int
+	// thinkingCollapse 表示乱码区正在回落，回落期间不因新的思考重新扩张。
+	//
+	// 每个步骤开始时先切换到这个状态：宽度要先逐列收回到初始宽度，再按新
+	// 步骤的思考状态重新铺开，否则回落会被紧接而来的思考打断。
+	thinkingCollapse bool
+	// stepStartStep 是当前步骤开始时的动画相位，用于计算入场进度。
+	stepStartStep int
 	// modelRetry 是当前状态栏展示的模型请求重试信息。
 	modelRetry *domain.ModelRetry
+	// turnOutcome 是最近一轮的结果状态，空表示还没跑完或已被清掉。
+	//
+	// 它只在终端状态上报里使用：轮次结束后标签页保留 done 或 error，
+	// 直到用户回到窗口或发起新动作。
+	turnOutcome programState
+	// programStatus 向终端上报运行状态，为空时不支持。
+	programStatus *programStatusReporter
 
 	// helpVisible 表示是否显示快捷键帮助。
 	helpVisible bool
@@ -259,11 +283,14 @@ func newModel(
 		viewport:           viewport.New(80, 20),
 		composer:           input,
 		historyIndex:       -1,
-		spinner:            spinner.New(spinner.WithSpinner(spinner.Dot)),
+		spinner:            spinner.New(spinner.WithSpinner(scrambleClock)),
 		theme:              uiTheme,
 		blockIndex:         make(map[string]*block),
 		eventGeneration:    1,
 		imageGeneration:    1,
+		// 状态行一启动就有几列乱码在跳，不在思考时也保持这个宽度。
+		thinkingWidth: scrambleIdleColumns,
+
 		slashCommands:      defaultSlashCommands(),
 		skills:             options.Skills,
 		skillChoices:       options.Skills.List(),
@@ -285,7 +312,7 @@ func newModel(
 
 // Init 启动输入框、spinner 和会话事件监听。
 func (m *model) Init() tea.Cmd {
-	commands := []tea.Cmd{m.composer.Focus()}
+	commands := []tea.Cmd{m.composer.Focus(), tea.SetWindowTitle(m.windowTitle())}
 	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
 		commands = append(commands, wait)
 	}
@@ -317,6 +344,22 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		return m, m.handleMouse(message)
+
+	case tea.BlurMsg:
+		// 标签页切到后台时停掉光标闪烁：闪烁每秒两次重绘，后台标签持续
+		// 有输出，终端会一直显示它在运行。焦点回来时再恢复。
+		m.composer.Blur()
+		m.relayout()
+		return m, nil
+
+	case tea.FocusMsg:
+		// 用户回到窗口就算看过结果了，清掉 done/error。
+		m.turnOutcome = ""
+		m.relayout()
+		if m.inputLocked() {
+			return m, nil
+		}
+		return m, m.composer.Focus()
 
 	case sessionEventMessage:
 		if message.generation != m.eventGeneration {
@@ -454,9 +497,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case spinner.TickMsg:
 		var command tea.Cmd
 		m.runStep++
+		m.advanceThinking()
 		m.spinner, command = m.spinner.Update(message)
 		m.relayout()
-		if m.running {
+		if m.running || m.compacting {
 			return m, command
 		}
 		return m, nil
@@ -760,6 +804,7 @@ func (m *model) submit() tea.Cmd {
 	m.running = true
 	m.starting = true
 	m.startedAt = time.Now()
+	m.turnOutcome = ""
 	m.resetReasoning()
 	m.addUserBlock(display, "")
 	m.scrollTranscriptToBottom()
@@ -982,6 +1027,10 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 			m.starting = false
 		}
 		m.resetReasoning()
+		// 每个步骤重新入场：乱码区先逐列收到初始宽度，再按新步骤的
+		// 思考状态铺开。直接砍到初始宽度会看起来像突跳一下。
+		m.stepStartStep = m.runStep
+		m.thinkingCollapse = m.thinkingWidth > scrambleIdleColumnsFor(m.width)
 
 	case domain.EventModelDelta:
 		if event.Delta == nil {
@@ -993,6 +1042,9 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 		}
 		if event.Delta.Reasoning != "" {
 			m.reasoningRaw += event.Delta.Reasoning
+		}
+		if event.Delta.Reasoning != "" || event.Delta.ReasoningSummary != "" {
+			m.thinking = true
 		}
 		if event.Delta.Text != "" {
 			m.appendTextBlock(
@@ -1081,9 +1133,11 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 		if event.Result != nil {
 			m.completeAssistantMessage(turnID, event.Result.Message, true)
 		}
+		m.turnOutcome = programStateDone
 
 	case domain.EventTurnFailed:
 		m.finishTurn(turnID, event.OccurredAt, false)
+		m.turnOutcome = programStateError
 		m.abandonQueuedBlocks("not sent")
 		// 轮次失败时收件箱里的插话会被丢弃，用它们重新开一轮。
 		resubmit := m.resubmitPendingSteers()
@@ -1110,9 +1164,12 @@ func contextUsageTokens(usage domain.LLMUsage) int {
 }
 
 // resetReasoning 清空当前步骤的推理摘要、原始思考和重试提示。
+//
+// thinking 一并复位：思考结束后乱码区逐列收回，不必等下一个心跳才发现。
 func (m *model) resetReasoning() {
 	m.reasoningSummary = ""
 	m.reasoningRaw = ""
+	m.thinking = false
 	m.modelRetry = nil
 }
 
@@ -1169,6 +1226,93 @@ func (m *model) finishStepBlocks(turnID string, stepIndex int) {
 func (m *model) clearCompletedElapsed() {
 	m.completedElapsed = 0
 	m.completedAt = time.Time{}
+}
+
+// windowTitle 返回终端窗口标题，形如 "egent (repo)"。
+//
+// 带上工作目录的最后一段，多个窗口并排时能分清是哪个项目。
+func (m *model) windowTitle() string {
+	directory := strings.TrimRight(m.workingDirectory, "/")
+	if index := strings.LastIndex(directory, "/"); index >= 0 {
+		directory = directory[index+1:]
+	}
+	if directory == "" {
+		return programStatusApp
+	}
+	return programStatusApp + " (" + directory + ")"
+}
+
+// advanceThinking 按当前思考状态逐列推进乱码区宽度。
+//
+// 每次心跳只动一列，且回落优先：步骤开始时先把乱码区收回到初始宽度，
+// 再按新步骤的思考状态逐列展开。这样扩张和回落都是逐列进行的，不会在
+// 步骤边界上忽然变窄。回落只是宽度收窄，不退回占位下划线。
+func (m *model) advanceThinking() {
+	idle := scrambleIdleColumnsFor(m.width)
+	if m.thinkingCollapse {
+		m.thinkingWidth = max(idle, m.thinkingWidth-1)
+		if m.thinkingWidth <= idle {
+			m.thinkingCollapse = false
+		}
+		return
+	}
+	switch target := m.thinkingGoal(); {
+	case m.thinkingWidth < target:
+		m.thinkingWidth++
+	case m.thinkingWidth > target:
+		m.thinkingWidth--
+	}
+}
+
+// scrambleLit 返回乱码区当前已经亮起的列数。
+//
+// 入场按步骤开始后的帧数逐列点亮，落位顺序随机；收窄宽度时直接少掉右侧
+// 的列，不再先把字形退回占位下划线。
+func (m *model) scrambleLit() int {
+	return clamp(m.thinkingFrames()/scrambleBirthInterval, 0, max(0, m.thinkingWidth))
+}
+
+// clamp 把 value 限制在 [low, high] 区间内。
+func clamp(value int, low int, high int) int {
+	return min(max(value, low), high)
+}
+
+// thinkingGoal 返回乱码区当前应有的宽度。
+func (m *model) thinkingGoal() int {
+	if m.thinking {
+		return scrambleTargetColumns(m.width)
+	}
+	return scrambleIdleColumnsFor(m.width)
+}
+
+// thinkingFrames 返回当前步骤开始后经过的心跳帧数。
+//
+// 它决定各列的入场时机：每过 scrambleBirthInterval 帧多亮一列，按随机顺序
+// 落位，没落位的格子显示同色占位下划线。
+func (m *model) thinkingFrames() int {
+	return m.runStep - m.stepStartStep
+}
+
+// syncProgramStatus 把当前运行状态上报给终端。
+//
+// 状态走 OSC 7501（标签页状态文字），进度条走 OSC 9;4（标签页进度条），
+// 两者都由终端渲染，这里只负责把状态说清楚。压缩也是独立的后台调用，
+// 同样算在跑。
+//
+// 轮次结束保留 done 或 error 而不是直接回到 idle：协议里这两个状态的
+// 含义是「结果就绪，用户还没看」，正好对应切到别的标签页之后回来的场景。
+// 用户回到窗口（FocusMsg）或发起新动作时才清成 idle。
+func (m *model) syncProgramStatus() {
+	busy := m.running || m.starting || m.compacting
+	switch {
+	case busy:
+		m.programStatus.report(programStateWorking)
+	case m.turnOutcome != "":
+		m.programStatus.report(m.turnOutcome)
+	default:
+		m.programStatus.report(programStateIdle)
+	}
+	m.programStatus.reportProgressBar(busy)
 }
 
 // finishTurn 清理轮次级的运行状态，并在成功完成时保留总耗时。
@@ -1291,26 +1435,33 @@ func (m *model) handleSessionClosed() {
 	m.abandonQueuedBlocks("not sent")
 }
 
-// close 结束当前会话订阅并释放会话持有，供程序退出时清理资源。
+// close 结束会话订阅并收尾本进程的 Runtime 状态，供程序退出时清理资源。
+//
+// 取消运行中的轮次、等 Agent 协程停下并释放会话占用都由 Runtime.Shutdown
+// 完成：退出后立刻重启时，同一会话不能被上一次进程的占用挡住。Ctrl+C 与
+// /exit 都是正常退出，走的都是这一条路径。
 func (m *model) close() {
 	if m.subscription != nil {
 		m.subscription.Close()
 	}
-	if m.client != nil && m.sessionID != "" {
-		// 退出路径上不再有命令队列，直接用短超时同步释放一次。
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if err := m.client.ReleaseSession(ctx, m.sessionID); err != nil {
-			slog.Warn(
-				"tui release session hold failed",
-				"session_id", m.sessionID,
-				"error", err,
-			)
+	if m.client != nil {
+		// 退出时不再有命令队列，直接同步调用；超时只限制等待轮次停下的时长。
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			shutdownTimeout,
+		)
+		if err := m.client.Shutdown(ctx); err != nil {
+			slog.Warn("tui shutdown failed", "session_id", m.sessionID, "error", err)
 		}
 		cancel()
 	}
 	m.subscription = nil
 	m.events = nil
 	m.sessionReady = false
+	// 退出前把记录收掉，避免终端标签页残留「working」或一直转的进度条。
+	// 进度条要单独清：状态上报不隐含进度条状态，终端会各自记住。
+	m.programStatus.report(programStateIdle)
+	m.programStatus.reportProgressBar(false)
 }
 
 // handleTurnStarted 处理异步启动轮次的结果。
@@ -1366,6 +1517,7 @@ func (m *model) handleActionDone(message actionDoneMessage) tea.Cmd {
 		m.running = false
 		m.starting = false
 		m.activeTurnID = ""
+		m.turnOutcome = ""
 		m.resetReasoning()
 		m.abandonQueuedBlocks("not sent")
 		m.addNotice(textInterrupted, "notice:cancel:"+message.turnID)
@@ -1458,6 +1610,7 @@ func (m *model) resubmitPendingSteers() tea.Cmd {
 	m.running = true
 	m.starting = true
 	m.startedAt = time.Now()
+	m.turnOutcome = ""
 	m.resetReasoning()
 	if !m.sessionReady {
 		return m.startSessionTurnCommand(text, messages)
@@ -1735,8 +1888,10 @@ func (m *model) invalidateBlocks() {
 	}
 }
 
-// relayout 根据终端尺寸更新视口和 composer。
+// relayout 根据终端尺寸更新视口、固定栏和 composer。
 func (m *model) relayout() {
+	// 每次重排都顺带同步一次终端状态，状态未变化时不会重复写序列。
+	m.syncProgramStatus()
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
@@ -1749,24 +1904,50 @@ func (m *model) relayout() {
 		m.markdown = newMarkdownRenderer(markdownWidth, m.theme)
 		m.markdownWidth = markdownWidth
 		m.invalidateBlocks()
+		m.transcriptVersion = 0
 	}
 
-	chromeHeight := lipgloss.Height(m.helpView())
+	// 固定栏每帧都要重画（状态行动画、耗时在变），但只有几行；视口高度
+	// 按它的实际行数扣掉，保证整屏不超高度。
+	//
+	// 高度会随固定栏行数变化（状态行出现/消失、提示行进出），所以「是否
+	// 跟随底部」要用改动前的几何判断：用新高度判断会把跟随误判成「用户
+	// 正在翻历史」，界面会一下跳到历史顶部。
+	m.scrollToBottom = m.scrollToBottom || m.viewport.AtBottom()
+	m.chrome = m.chromeView()
 	m.viewport.Width = m.width
-	m.viewport.Height = max(1, m.height-chromeHeight)
+	m.viewport.Height = max(1, m.height-lipgloss.Height(m.chrome))
 	m.refreshViewport()
 }
 
 // refreshViewport 更新可滚动内容，并在原本位于底部时继续跟随。
+//
+// transcript 没有变化时直接跳过重建和 SetContent：心跳、状态行动画和滚动
+// 都不该让整段历史重新拼接、量宽和切行。
 func (m *model) refreshViewport() {
 	forceBottom := m.scrollToBottom
 	atBottom := m.viewport.AtBottom()
-	m.transcript = m.scrollContentView()
-	m.viewport.SetContent(m.transcript)
+	if signature := m.contentSignature(); signature != m.transcriptVersion {
+		m.transcript = m.scrollContentView()
+		m.viewport.SetContent(m.transcript)
+		m.transcriptVersion = signature
+	}
 	if atBottom || forceBottom || m.viewport.TotalLineCount() == 0 {
 		m.viewport.GotoBottom()
 	}
 	m.scrollToBottom = false
+}
+
+// contentSignature 返回滚动内容的指纹：宽度、块数量和每块的内容版本。
+//
+// 只看这几项就足以判断要不要重建：块内改动都会让 revision 递增，宽度变化
+// 会改变排版，块增删会改变数量。
+func (m *model) contentSignature() int64 {
+	signature := int64(m.width)*1_000_003 + int64(len(m.blocks))
+	for _, current := range m.blocks {
+		signature += int64(current.revision)
+	}
+	return signature
 }
 
 // messageText 拼接一条消息中的文本分段。

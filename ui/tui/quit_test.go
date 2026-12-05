@@ -108,7 +108,7 @@ func TestCtrlCNeedsSecondPress(t *testing.T) {
 	if !current.quitPending {
 		t.Fatal("第一次 ctrl+c 应进入待确认状态")
 	}
-	if !strings.Contains(ansi.Strip(current.scrollContentView()), textQuitConfirmHint) {
+	if !strings.Contains(ansi.Strip(current.View()), textQuitConfirmHint) {
 		t.Fatal("待确认状态应在界面显示退出提示")
 	}
 
@@ -130,7 +130,7 @@ func TestCtrlCConfirmResetByOtherKey(t *testing.T) {
 	if current.quitPending {
 		t.Fatal("其他按键后不应继续等待退出确认")
 	}
-	if strings.Contains(ansi.Strip(current.scrollContentView()), textQuitConfirmHint) {
+	if strings.Contains(ansi.Strip(current.View()), textQuitConfirmHint) {
 		t.Fatal("取消待确认后不应再显示退出提示")
 	}
 	// 重新计数：之后一次 ctrl+c 不能直接退出。
@@ -151,7 +151,7 @@ func TestCtrlCConfirmExpires(t *testing.T) {
 	if current.quitPending {
 		t.Fatal("到期后不应继续等待退出确认")
 	}
-	if strings.Contains(ansi.Strip(current.scrollContentView()), textQuitConfirmHint) {
+	if strings.Contains(ansi.Strip(current.View()), textQuitConfirmHint) {
 		t.Fatal("到期后不应再显示退出提示")
 	}
 	// 过期的消息不能影响新的确认。

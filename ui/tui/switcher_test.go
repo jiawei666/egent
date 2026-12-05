@@ -736,8 +736,10 @@ func runBatch(t *testing.T, current *model, command tea.Cmd) *model {
 	return current
 }
 
-// TestSwitcherHoldsAndReleasesSessions 验证切换会话时持有新的、释放旧的。
-func TestSwitcherHoldsAndReleasesSessions(t *testing.T) {
+// TestSwitcherHoldsSwitchedSession 验证切换会话时持有新的、不释放旧的。
+//
+// 占用跟着进程走：切走的会话仍由本进程持有，直到进程退出。
+func TestSwitcherHoldsSwitchedSession(t *testing.T) {
 	manager := runtime.NewManager()
 	// 先关掉订阅，让切换后的事件等待立即结束，测试里才能同步执行批次。
 	subscription, err := manager.SubscribeSession(context.Background(), "session-a")
@@ -766,9 +768,6 @@ func TestSwitcherHoldsAndReleasesSessions(t *testing.T) {
 	if len(client.heldSessions) != 1 || client.heldSessions[0] != "session-a" {
 		t.Fatalf("held = %#v, want session-a", client.heldSessions)
 	}
-	if len(client.releasedSessions) != 1 || client.releasedSessions[0] != "session-old" {
-		t.Fatalf("released = %#v, want session-old", client.releasedSessions)
-	}
 }
 
 // TestHoldFailureLocksComposer 验证持有的会话被别的进程占着时立刻锁输入框。
@@ -780,7 +779,6 @@ func TestHoldFailureLocksComposer(t *testing.T) {
 
 	command := current.handleSessionHold(sessionHoldMessage{
 		sessionID: "session-busy",
-		hold:      true,
 		err:       apperrors.ErrRuntimeSessionOccupied,
 	})
 	if command == nil {
@@ -809,7 +807,7 @@ func TestOccupancyReleaseReacquiresHold(t *testing.T) {
 		t.Fatal("占用已释放时应尝试重新持有")
 	}
 	message, ok := command().(sessionHoldMessage)
-	if !ok || !message.hold || message.sessionID != "session-free" {
+	if !ok || message.sessionID != "session-free" {
 		t.Fatalf("command message = %#v, want hold request", message)
 	}
 }
@@ -901,5 +899,30 @@ func TestSwitcherMoveFollowsDisplayOrder(t *testing.T) {
 	current.moveSwitcherSelection(-1)
 	if current.switcherSelectionID != switcherNewSessionID {
 		t.Fatalf("上移到 %q, want new session entry", current.switcherSelectionID)
+	}
+}
+
+// TestNewSessionRetitlesWindow 验证按新目录新建会话后更新窗口标题。
+//
+// 会话列表按工作目录分组，换目录等于换项目，标题要跟着走。
+func TestNewSessionRetitlesWindow(t *testing.T) {
+	root := t.TempDir()
+	current := testModel(t)
+	current.client = &slashTestClient{}
+	t.Cleanup(current.close)
+
+	current.switcherOpen = true
+	current.beginNewSession()
+	current.composer.SetValue(root)
+	current.composer.CursorEnd()
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+
+	if got, want := current.windowTitle(), "egent ("+filepath.Base(root)+")"; got != want {
+		t.Fatalf("window title = %q, want %q", got, want)
+	}
+	if !hasWindowTitleCommand(t, command) {
+		t.Fatal("new session must retitle the terminal window")
 	}
 }

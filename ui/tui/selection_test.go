@@ -14,6 +14,8 @@ func setSelectableTranscript(current *model, value string) {
 	current.transcript = value
 	current.viewport.SetContent(value)
 	current.viewport.GotoTop()
+	// 让指纹和内容一致，后续重排不会用空块列表覆盖这份测试内容。
+	current.transcriptVersion = current.contentSignature()
 }
 
 // screenLineContaining 返回完整界面中包含指定文本的屏幕行号。
@@ -120,27 +122,29 @@ func TestMouseSelectionUsesViewportOffset(t *testing.T) {
 func TestSelectionFollowsScroll(t *testing.T) {
 	current := testModel(t)
 	current.width = 60
-	current.height = 10
+	current.height = 24
 	current.relayout()
-	lines := make([]string, 30)
+	lines := make([]string, 60)
 	for index := range lines {
 		lines[index] = fmt.Sprintf("history-%02d", index)
 	}
 	setSelectableTranscript(current, strings.Join(lines, "\n"))
-	current.viewport.SetYOffset(20)
+	current.viewport.SetYOffset(current.viewport.YOffset + 20)
+	// 期望值跟着实际偏移走：视口高度随固定栏行数变化，测试不该写死行号。
+	offset := current.viewport.YOffset
+	wantFirst := fmt.Sprintf("history-%02d", offset)
+	wantSecond := fmt.Sprintf("history-%02d", offset+1)
 
 	dragSelect(current, 0, 0, current.width, 1)
 	if got := reverseTexts(current.View()); len(got) != 2 ||
-		got[0] != "history-20" ||
-		got[1] != "history-21" {
-		t.Fatalf("highlighted text = %#v, want history-20 and history-21", got)
+		got[0] != wantFirst || got[1] != wantSecond {
+		t.Fatalf("highlighted text = %#v, want %s and %s", got, wantFirst, wantSecond)
 	}
 
-	// 向上滚动三行：内容第 20、21 行换到屏幕第 3、4 行，高亮应跟过去。
+	// 向上滚动三行：内容行换到屏幕更靠下的位置，高亮应跟过去。
 	current.viewport.ScrollUp(3)
 	if got := reverseTexts(current.View()); len(got) != 2 ||
-		got[0] != "history-20" ||
-		got[1] != "history-21" {
+		got[0] != wantFirst || got[1] != wantSecond {
 		t.Fatalf("highlighted text after scroll = %#v, want the same lines", got)
 	}
 

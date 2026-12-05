@@ -102,14 +102,19 @@ func TestStartTurnRejectsSessionOccupiedByAnotherProcess(t *testing.T) {
 	if _, err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("owner Wait() error = %v", err)
 	}
-	waitForLeaseRelease(t, leases, "session-lease")
-
-	occupancy, err = other.SessionOccupancy(context.Background(), "session-lease")
-	if err != nil {
-		t.Fatalf("SessionOccupancy() after release error = %v", err)
+	// 占用是进程级的：轮次结束不等于放手，跑过这个会话的进程继续持有它。
+	if occupancy, err := other.SessionOccupancy(
+		context.Background(),
+		"session-lease",
+	); err != nil {
+		t.Fatalf("SessionOccupancy() after turn error = %v", err)
+	} else if !occupancy.Held {
+		t.Fatalf("occupancy = %#v, want the lease to outlive the turn", occupancy)
 	}
-	if occupancy.Held {
-		t.Fatalf("occupancy = %#v, want released", occupancy)
+
+	// 持有进程退出后占用才释放，其他进程这时才能接管。
+	if err := owner.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
 	}
 
 	// 占用释放后其他进程可以继续驱动同一个会话。
@@ -150,26 +155,18 @@ func TestSessionOccupancyIgnoresStaleLease(t *testing.T) {
 	}
 }
 
-// waitForLeaseRelease 等待轮次收尾后占用被释放。
-func waitForLeaseRelease(
+// requireLeaseReleased 断言占用行已经删除，不等待心跳过期。
+func requireLeaseReleased(
 	t *testing.T,
 	leases domain.SessionLeaseRepository,
 	sessionID string,
 ) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_, err := leases.Get(context.Background(), sessionID)
-		if errors.Is(err, apperrors.ErrStorageNotFound) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("Get() error = %v", err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("session lease %s was not released", sessionID)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if _, err := leases.Get(
+		context.Background(),
+		sessionID,
+	); !errors.Is(err, apperrors.ErrStorageNotFound) {
+		t.Fatalf("Get(%s) error = %v, want released", sessionID, err)
 	}
 }
 
@@ -313,11 +310,11 @@ func TestHoldSessionBlocksOtherProcess(t *testing.T) {
 		t.Fatalf("occupancy = %#v, want the hold to outlive the turn", occupancy)
 	}
 
-	// 切走（释放持有）之后其他进程才能接管。
-	if err := viewer.ReleaseSession(context.Background(), "session-held"); err != nil {
-		t.Fatalf("ReleaseSession() error = %v", err)
+	// 持有进程退出后占用才释放，其他进程这时才能接管。
+	if err := viewer.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
 	}
-	waitForLeaseRelease(t, leases, "session-held")
+	requireLeaseReleased(t, leases, "session-held")
 	if occupancy, err := other.SessionOccupancy(
 		context.Background(),
 		"session-held",
@@ -330,6 +327,106 @@ func TestHoldSessionBlocksOtherProcess(t *testing.T) {
 		SessionID: "session-held",
 		Input: domain.TurnInput{
 			Messages: []domain.Message{userMessage("now mine")},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn(other) error = %v", err)
+	}
+}
+
+// TestSessionLeaseHeldUntilShutdown 验证占用跟着进程走：只是打开过会话就持有，
+// 切走、轮次结束都不释放，进程退出时才同步删除，不必等心跳过期。
+func TestSessionLeaseHeldUntilShutdown(t *testing.T) {
+	db := openRuntimePersistenceDB(t)
+	location := time.UTC
+	sessions := repository.NewSessionStore(db, location)
+	leases := repository.NewSessionLeaseStore(db, location)
+
+	viewer := newLeaseTestManager(t, sessions, leases, fakeLLM{})
+	if _, err := viewer.CreateSession(context.Background(), CreateSessionRequest{
+		ID:        "session-exit",
+		AgentType: domain.AgentTypeMain,
+	}); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if err := viewer.HoldSession(context.Background(), "session-exit"); err != nil {
+		t.Fatalf("HoldSession() error = %v", err)
+	}
+
+	other := newLeaseTestManager(t, sessions, leases, fakeLLM{})
+	if occupancy, err := other.SessionOccupancy(
+		context.Background(),
+		"session-exit",
+	); err != nil {
+		t.Fatalf("SessionOccupancy() error = %v", err)
+	} else if !occupancy.Held {
+		t.Fatalf("occupancy = %#v, want held", occupancy)
+	}
+
+	if err := viewer.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	requireLeaseReleased(t, leases, "session-exit")
+	if occupancy, err := other.SessionOccupancy(
+		context.Background(),
+		"session-exit",
+	); err != nil {
+		t.Fatalf("SessionOccupancy() after shutdown error = %v", err)
+	} else if occupancy.Held {
+		t.Fatalf("occupancy = %#v, want released", occupancy)
+	}
+}
+
+// TestShutdownCancelsRunningTurnAndReleasesLease 验证退出收尾：取消运行中的
+// 轮次，并在返回前删除占用行，让下一个进程立刻可以接管。
+func TestShutdownCancelsRunningTurnAndReleasesLease(t *testing.T) {
+	db := openRuntimePersistenceDB(t)
+	location := time.UTC
+	sessions := repository.NewSessionStore(db, location)
+	leases := repository.NewSessionLeaseStore(db, location)
+	model := &blockingLLM{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		answer:  "unfinished",
+	}
+
+	owner := newLeaseTestManager(t, sessions, leases, model)
+	if _, err := owner.CreateSession(context.Background(), CreateSessionRequest{
+		ID:        "session-shutdown",
+		AgentType: domain.AgentTypeMain,
+	}); err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	handle, err := owner.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "session-shutdown",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("long task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn() error = %v", err)
+	}
+	select {
+	case <-model.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("model did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := owner.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if status := handle.Status(); status != TurnCanceled {
+		t.Fatalf("turn status = %v, want canceled", status)
+	}
+	requireLeaseReleased(t, leases, "session-shutdown")
+
+	// 占用已释放，另一个进程可以马上接手同一个会话。
+	other := newLeaseTestManager(t, sessions, leases, fakeLLM{})
+	if _, err := other.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "session-shutdown",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("restart")},
 		},
 	}); err != nil {
 		t.Fatalf("StartTurn(other) error = %v", err)

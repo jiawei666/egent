@@ -37,8 +37,6 @@ type slashTestClient struct {
 	holdErr error
 	// heldSessions 记录被持有的会话标识。
 	heldSessions []string
-	// releasedSessions 记录被释放的会话标识。
-	releasedSessions []string
 	// snapshot 是 LoadSession 返回的历史快照。
 	snapshot runtime.SessionSnapshot
 	// manager 为恢复流程提供真实会话订阅。
@@ -49,6 +47,10 @@ type slashTestClient struct {
 	startedTurns []runtime.StartTurnRequest
 	// tree 是 SessionTree 直接返回的会话树；为空时从 sessions 推导。
 	tree []runtime.SessionEntry
+	// shutdowns 是退出收尾的调用次数。
+	shutdowns int
+	// shutdownErr 是 Shutdown 返回的错误。
+	shutdownErr error
 }
 
 // CreateSession 使用真实 Runtime 创建内存会话并记录请求。
@@ -123,12 +125,6 @@ func (c *slashTestClient) HoldSession(_ context.Context, sessionID string) error
 		return c.holdErr
 	}
 	c.heldSessions = append(c.heldSessions, sessionID)
-	return nil
-}
-
-// ReleaseSession 记录释放请求。
-func (c *slashTestClient) ReleaseSession(_ context.Context, sessionID string) error {
-	c.releasedSessions = append(c.releasedSessions, sessionID)
 	return nil
 }
 
@@ -231,6 +227,12 @@ func (c *slashTestClient) CompactSession(
 	string,
 ) (*domain.ContextCompaction, error) {
 	return nil, fmt.Errorf("not used")
+}
+
+// Shutdown 记录退出时的收尾调用。
+func (c *slashTestClient) Shutdown(context.Context) error {
+	c.shutdowns++
+	return c.shutdownErr
 }
 
 // TestTabOpensSwitcherAndSwitchesSession 验证 Tab 打开会话切换器：列表排除
@@ -768,13 +770,10 @@ func TestSlashClearStartsFreshLazySession(t *testing.T) {
 	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	current = updated.(*model)
 
-	// `/clear` 会释放旧会话的持有，因此带一条异步命令。
-	if command == nil {
-		t.Fatal("/clear 应释放旧会话的持有")
-	}
-	message, ok := command().(sessionHoldMessage)
-	if !ok || message.hold || message.sessionID != session.ID {
-		t.Fatalf("command message = %#v, want release of %s", message, session.ID)
+	// `/clear` 只是换回懒创建状态，不再对 Runtime 发起持有变更：旧会话的
+	// 占用跟着本进程走，切走就释放的行为已经取消。
+	if command != nil {
+		t.Fatalf("command = %#v, want none", command())
 	}
 	if current.sessionID != "" || current.sessionReady {
 		t.Fatalf(
@@ -1532,10 +1531,7 @@ func TestSlashCompactRunsCompactionInsteadOfSubmitting(t *testing.T) {
 		t.Fatal("expected a compaction notice")
 	}
 
-	message, ok := command().(compactionDoneMessage)
-	if !ok {
-		t.Fatalf("command message = %T, want compactionDoneMessage", command())
-	}
+	message := compactionResult(t, command)
 	if message.err == nil {
 		t.Fatal("expected the test client error to surface")
 	}

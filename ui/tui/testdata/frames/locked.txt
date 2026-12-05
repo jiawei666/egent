@@ -1,3 +1,4 @@
+   • read(path=agent/react.go)                                                            0.1s
      func (a *ReActAgent) run(ctx context.Context) error {
          for {
              call := a.model.Generate(ctx)
@@ -26,4 +27,4 @@
  │ another process holds this session (pid 4242) · Ctrl+G to recheck                          │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
    deepseek-v4.1-flash                                                        /tmp/egent-test
-   CTX ███░░░░░░░ 31%                                                                    main
+   CTX ████░░░░░░░░ 31%                                                                  main

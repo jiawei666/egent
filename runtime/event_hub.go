@@ -217,7 +217,11 @@ func (m *Manager) publishSessionEvent(
 }
 
 // drainTurn 消费 Agent 的单消费者事件流，向会话订阅者广播并结算轮次。
+//
+// 事件流结束意味着 Agent 协程已经停下（含它自己的持久化），因此这里关闭
+// drained，作为退出时可以安全关闭仓储的信号。
 func (m *Manager) drainTurn(handle *TurnHandle) {
+	defer close(handle.drained)
 	for {
 		event, err := handle.stream.Recv(context.Background())
 		if err != nil {

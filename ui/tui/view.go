@@ -17,12 +17,24 @@ const (
 	transcriptGutter = 2
 	// composerIndent 是宽终端下输入卡片的左右缩进。
 	composerIndent = 1
-	// contextBarCells 是上下文进度条的固定格数。
+	// contextBarCells 是上下文进度条的最小格数。
 	contextBarCells = 10
+	// contextBarCellsMax 是宽终端下进度条的格数上限。
+	//
+	// 每格只能上一个颜色，格子太少相邻格色差明显；但整条也不能太占宽度，
+	// 所以宽终端只比窄屏多两格。
+	contextBarCellsMax = 12
 	// contextBarFilled 是进度条已占用格子的字符。
 	contextBarFilled = "█"
 	// contextBarEmpty 是进度条未占用格子的字符。
 	contextBarEmpty = "░"
+	// contextBarLightTint 是渐变起点向白色混合的比例，让左端更浅。
+	//
+	// 跨度收窄一些：整条只有十格，跨度过大会让相邻两格看起来是两块色条
+	// 而不是一段渐变。
+	contextBarLightTint = 0.38
+	// contextBarDarkTint 是渐变终点向黑色混合的比例，让右端更深。
+	contextBarDarkTint = 0.20
 	// userArrow 是历史用户输入左侧的提示箭头。
 	userArrow = "❯"
 	// userIndent 是用户输入块相对终端左侧的缩进。
@@ -38,19 +50,47 @@ func (m *model) View() string {
 }
 
 // viewBase 渲染不包含鼠标选择高亮的完整终端界面。
+//
+// 视口只负责 transcript；状态行、输入卡片和帮助面板固定在下方，不随历史
+// 滚走，也不参与滚动内容的重建。
 func (m *model) viewBase() string {
-	parts := []string{m.viewport.View()}
-	if help := m.helpView(); help != "" {
-		parts = append(parts, help)
+	// 固定栏每帧重新渲染：它只有几行，重新生成比维护「谁改了要重排」的
+	// 依赖更省心，也保证状态行、提示行的显示始终跟当前状态一致。
+	parts := []string{m.viewportView()}
+	if m.chrome = m.chromeView(); m.chrome != "" {
+		parts = append(parts, m.chrome)
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+	view := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	// 内容不足一屏时把空行补在最底部：固定栏紧贴最后一行历史，和拆分前的
+	// 观感一致；多出来的空白留给屏幕下方，而不是插在历史和输入框之间。
+	if shortage := m.height - lipgloss.Height(view); shortage > 0 {
+		return view + strings.Repeat("\n", shortage)
+	}
+	return view
+}
+
+// viewportView 渲染视口内容，去掉视口为短内容补出的空行。
+//
+// 视口会把不足一屏的内容补齐到满高；这些空行留在中间会让固定栏和历史之间
+// 出现一段空白，所以这里裁掉，交给 viewBase 统一补在整屏最下方。
+func (m *model) viewportView() string {
+	view := m.viewport.View()
+	missing := m.viewport.Height - m.viewport.VisibleLineCount()
+	if missing <= 0 {
+		return view
+	}
+	lines := strings.Split(view, "\n")
+	if len(lines) <= missing {
+		return ""
+	}
+	return strings.Join(lines[:len(lines)-missing], "\n")
 }
 
 // transcriptView 渲染当前 transcript 的全部块。
 func (m *model) transcriptView() string {
 	width := m.contentWidth()
 	lines := make([]string, 0, len(m.blocks)+2)
-	lines = append(lines, m.welcomeView(width), "")
+	lines = append(lines, m.welcomeView(m.width), "")
 	var previous blockKind
 	for index := 0; index < len(m.blocks); {
 		current := m.blocks[index]
@@ -85,10 +125,20 @@ func (m *model) transcriptView() string {
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }
 
-// scrollContentView 在对话末尾留出间隔后追加状态行和输入组件，
-// 使它们随历史一起滚动。
+// scrollContentView 返回滚动视口里的内容，只有 transcript。
+//
+// 状态行和输入卡片已经移到固定栏（chromeView），这里不拼接它们：滚动区
+// 只跟随历史，内容不变时整段字符串不用重建。
 func (m *model) scrollContentView() string {
-	parts := []string{m.transcriptView(), ""}
+	return m.transcriptView()
+}
+
+// chromeView 渲染视口下方固定不滚动的部分。
+//
+// 顺序自下而上与原来一致：待插入输入、运行状态行、输入卡片，最后是帮助
+// 面板；开头留一行空白，保持和 transcript 之间的间隔。
+func (m *model) chromeView() string {
+	parts := []string{""}
 	if pending := m.pendingSteerView(); pending != "" {
 		// 待插入输入和运行状态行之间留一行空白，避免两段元信息粘在一起。
 		parts = append(parts, pending, "")
@@ -171,19 +221,19 @@ func (m *model) pendingSteerLine(pending pendingSteer, width int) string {
 
 // welcomeView 渲染 transcript 顶部常驻的品牌和操作提示。
 func (m *model) welcomeView(width int) string {
-	logoWidth := max(1, width-2)
-	logo := prefixLines(m.welcomeLogo(logoWidth), "  ")
+	// 和输入卡片共用一套几何：同样的缩进、同样的宽度。快捷键方框铺满卡片
+	// 那么宽，左右边框和输入框对齐；字标和副标题仍是居中排版。
+	indent, cardWidth, _ := composerLayout(width)
+	indentSpaces := strings.Repeat(" ", indent)
+	logo := prefixLines(m.welcomeLogo(cardWidth), indentSpaces)
 	subtitle := prefixLines(centerWelcomeLines(
 		m.theme.muted.Render(truncateWelcomeText(
 			textWelcomeSubtitle,
-			width-2,
+			cardWidth,
 		)),
-		logoWidth,
-	), "  ")
-	hint := prefixLines(centerWelcomeLines(
-		m.welcomeShortcutBox(logoWidth),
-		logoWidth,
-	), "  ")
+		cardWidth,
+	), indentSpaces)
+	hint := prefixLines(m.welcomeShortcutBox(cardWidth), indentSpaces)
 	return strings.Join([]string{
 		"",
 		logo,
@@ -366,19 +416,39 @@ func (m *model) statusText(width int) string {
 
 	switch {
 	case m.compacting:
-		line := m.spinner.View() + " " +
-			m.theme.faint.Bold(true).Render(textStatusCompacting)
+		line := m.theme.scrambleStatus(
+			textStatusCompacting,
+			m.runStep,
+			m.thinkingWidth,
+			m.scrambleLit(),
+			m.stepStartStep,
+		)
 		return ansi.Truncate(line, lineWidth, "…")
 	case m.starting:
-		line := m.spinner.View() + " " +
-			m.theme.faint.Bold(true).Render(textStatusStarting) +
-			" " + m.theme.faint.Render("· "+textStopHint)
+		line := m.theme.scrambleStatus(
+			textStatusStarting,
+			m.runStep,
+			m.thinkingWidth,
+			m.scrambleLit(),
+			m.stepStartStep,
+		) + " " + m.theme.faint.Render(
+			fmt.Sprintf(textStatusElapsedFormat, formatElapsedShort(
+				time.Since(m.startedAt),
+			)),
+		)
 		return ansi.Truncate(line, lineWidth, "…")
 	case m.running:
 		elapsed := formatElapsedShort(time.Since(m.startedAt))
-		line := m.spinner.View() + " " +
-			m.theme.faint.Bold(true).Render(textStatusWorking) +
-			" " + m.theme.faint.Render(fmt.Sprintf(textStatusElapsedFormat, elapsed))
+		// 运行中不再印状态词：乱码本身就是「在动」的信号，右边跟耗时。
+		line := m.theme.scrambleStatus(
+			"",
+			m.runStep,
+			m.thinkingWidth,
+			m.scrambleLit(),
+			m.stepStartStep,
+		) + " " + m.theme.faint.Render(
+			fmt.Sprintf(textStatusElapsedFormat, elapsed),
+		)
 		if m.modelRetry != nil {
 			separator := "  ·  "
 			available := lineWidth - ansi.StringWidth(line) -
@@ -406,20 +476,6 @@ func (m *model) statusText(width int) string {
 				}
 			}
 			return ansi.Truncate(line, lineWidth, "…")
-		}
-		preview := latestReasoningLine(m.reasoningSummary)
-		if preview == "" {
-			preview = latestReasoningLine(m.reasoningRaw)
-		}
-		if preview != "" {
-			separator := "  ·  "
-			available := lineWidth - ansi.StringWidth(line) -
-				ansi.StringWidth(separator)
-			if available > 0 {
-				line += separator + m.theme.faint.Render(
-					tailTruncate(preview, available),
-				)
-			}
 		}
 		return ansi.Truncate(line, lineWidth, "…")
 	case m.queuedCount > 0:
@@ -551,17 +607,6 @@ func (m *model) mcpStatusView(width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// latestReasoningLine 提取推理摘要最后一个非空行，并压缩为单行文本。
-func latestReasoningLine(value string) string {
-	lines := strings.Split(value, "\n")
-	for index := len(lines) - 1; index >= 0; index-- {
-		if current := oneLine(lines[index]); current != "" {
-			return current
-		}
-	}
-	return ""
-}
-
 // tailTruncate 保留文本末尾并加省略号，让最新推理内容始终可见。
 func tailTruncate(value string, width int) string {
 	if width <= 0 {
@@ -608,6 +653,10 @@ func (m *model) composerDock() string {
 	}
 	if menu := m.slashMenuView(width); menu != "" {
 		parts = append(parts, menu)
+	}
+	// 帮助面板贴在输入卡片上方，和切换器、斜杠菜单同一层。
+	if help := m.helpView(); help != "" {
+		parts = append(parts, help)
 	}
 	frame := m.composerFrame()
 	if cardWidth < 6 {
@@ -1038,31 +1087,65 @@ func (m *model) contextUsageLabels() []string {
 	return []string{usage, compact}
 }
 
+// contextBarCellsFor 返回当前终端宽度下进度条的格数。
+//
+// 宽终端也只多给两格：再宽就更占地方了，相邻色差靠收窄明暗跨度来压。
+func contextBarCellsFor(width int) int {
+	return clamp(width/8, contextBarCells, contextBarCellsMax)
+}
+
 // contextProgressBar 返回按占用比例填充的上下文进度条。
+//
+// 已占用的格子从左到右由浅到深上色，色相仍按占用比例切换（过半转黄、
+// 过八转红），保留原来的告警语义。
+//
+// 填充按整格推进：半格填充会和后面的空白格拼出「黑柱」，看起来像多画了一列。
 func (m *model) contextProgressBar(percent int) string {
 	percent = max(0, min(100, percent))
-	filled := (percent*contextBarCells + 50) / 100
+	cells := contextBarCellsFor(m.width)
+	filled := min(cells, (percent*cells+50)/100)
 	if percent > 0 && filled == 0 {
 		filled = 1
 	}
-	filled = min(contextBarCells, filled)
-	return m.contextUsageStyle(percent).Render(
-		strings.Repeat(contextBarFilled, filled),
-	) + m.theme.faint.Render(
-		strings.Repeat(contextBarEmpty, contextBarCells-filled),
+
+	base := m.contextUsageColor(percent)
+	// 渐变铺在整条进度上，用量多少都能从浅走到深。
+	ramp := gradientRamp(
+		blendHex(base, "#ffffff", contextBarLightTint),
+		blendHex(base, "#000000", contextBarDarkTint),
+		cells,
 	)
+	var builder strings.Builder
+	for index := 0; index < filled; index++ {
+		builder.WriteString(
+			lipgloss.NewStyle().
+				Foreground(lipgloss.Color(ramp[index])).
+				Render(contextBarFilled),
+		)
+	}
+	if filled < cells {
+		builder.WriteString(
+			m.theme.faint.Render(strings.Repeat(contextBarEmpty, cells-filled)),
+		)
+	}
+	return builder.String()
 }
 
-// contextUsageStyle 根据占用比例返回进度条和百分比的强调样式。
-func (m *model) contextUsageStyle(percent int) lipgloss.Style {
+// contextUsageColor 根据占用比例返回进度条和百分比的强调色。
+func (m *model) contextUsageColor(percent int) string {
 	switch {
 	case percent >= 80:
-		return m.theme.error
+		return m.theme.colors.error
 	case percent >= 50:
-		return m.theme.warning
+		return m.theme.colors.warning
 	default:
-		return m.theme.success
+		return m.theme.colors.success
 	}
+}
+
+// contextUsageStyle 根据占用比例返回百分比的强调样式。
+func (m *model) contextUsageStyle(percent int) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.contextUsageColor(percent)))
 }
 
 // runDotStyle 返回运行中状态点的呼吸样式。

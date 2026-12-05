@@ -105,8 +105,7 @@ func TestContextUsageProgressBarAndColor(t *testing.T) {
 				t.Fatal("context usage labels are empty")
 			}
 			plain := ansi.Strip(labels[0])
-			bar := strings.Repeat(contextBarFilled, test.filled) +
-				strings.Repeat(contextBarEmpty, contextBarCells-test.filled)
+			bar := wantProgressBar(contextBarCellsFor(current.width), test.percent)
 			want := fmt.Sprintf("CTX %s %d%%", bar, test.percent)
 			if !strings.HasPrefix(plain, want) {
 				t.Fatalf("context usage = %q, want prefix %q", plain, want)
@@ -137,7 +136,7 @@ func TestContextUsagePendingUsesEmptyBar(t *testing.T) {
 	if len(labels) != 2 {
 		t.Fatalf("context usage labels = %#v, want full and compact labels", labels)
 	}
-	emptyBar := strings.Repeat(contextBarEmpty, contextBarCells)
+	emptyBar := strings.Repeat(contextBarEmpty, contextBarCellsFor(current.width))
 	if plain := ansi.Strip(labels[0]); plain != "CTX "+emptyBar+" --" {
 		t.Fatalf("pending context usage = %q, want empty bar", plain)
 	}

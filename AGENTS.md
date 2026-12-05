@@ -36,7 +36,7 @@
 | `skills/` | Agent Skills 发现、`SKILL.md` frontmatter 解析、技能清单渲染和 `skill` 工具；只依赖标准库和 `domain`。 |
 | `mcp/` | MCP 客户端：stdio 与 streamable HTTP 连接、工具命名、结果投影和连接关闭。 |
 | `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩和 `Tab` 会话切换器；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩、`Tab` 会话切换器和退出告别页；状态行与输入卡片固定在视口下方，不随历史滚动；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
@@ -96,17 +96,21 @@
   按退避整体重试，避免一次瞬时锁冲突让整条轮次失败。
 - 所有表都不使用外键，不通过 `FOREIGN KEY`、`REFERENCES` 或
   `ON DELETE CASCADE` 维护依赖关系。对象依赖由应用层显式处理。
-- 跨进程协调使用 `session_leases` 表：进程启动轮次前取得会话占用，TUI 切换
-  到某个会话时也通过 `HoldSession` 持有它（表示正在展示），两者共用同一条租约；
-  每 5 秒刷新心跳，20 秒没有心跳视为持有者已退出，可被其他进程接管。占用不限制
-  其他进程读取历史：TUI 打开被占用的会话时封住输入框并显示占用进程号，只保留
-  滚动、切会话、退出和 `Ctrl+G`（兼容 `F5`）主动重新检查，不做后台轮询。跨进程识别统一走
-  `SessionLeaseRepository`，不引入文件锁或额外的 daemon。
+- 跨进程协调使用 `session_leases` 表：进程启动轮次前取得会话占用，TUI 打开或
+  切换到某个会话时也通过 `HoldSession` 持有它，两者共用同一条租约；每 5 秒刷新
+  心跳，20 秒没有心跳视为持有者已退出，可被其他进程接管。占用不限制其他进程
+  读取历史：TUI 打开被占用的会话时封住输入框并显示占用进程号，只保留滚动、
+  切会话、退出和 `Ctrl+G`（兼容 `F5`）主动重新检查，不做后台轮询。跨进程识别
+  统一走 `SessionLeaseRepository`，不引入文件锁或额外的 daemon。
+- 占用是**进程级**的：碰过就持有，轮到进程退出才放手。展示过的会话即使切走、
+  不再显示、轮次已经结束，本进程仍持有它，不提供「切走即释放」的入口（没有
+  `ReleaseSession`），因为切个会话就被别的终端抢走不符合直觉。代价是另一个
+  进程在这些会话上会看到占用提示，直到持有进程退出；多进程并行请分用不同会话。
 - 占用表只按会话记账，不记录轮次：同一会话在进程内只允许一个轮次，由
-  `Manager` 的内存名额保证，重复启动返回 `ErrRuntimeSessionBusy`。释放统一由
-  每个会话的心跳协程负责：轮次结束或 `ReleaseSession` 时，只有本进程既不再展示
-  该会话、也没有运行中轮次才会删除这一行，因此“切换走”和“轮次结束”不会互相
-  拆掉对方的占用。
+  `Manager` 的内存名额保证，重复启动返回 `ErrRuntimeSessionBusy`。删除只在
+  `Manager.Shutdown` 里**同步**完成，不交给心跳协程在退出时补做：进程退出时
+  数据库可能已经关闭，异步释放会失败并把占用留在表里，其他进程只能等心跳过期
+  才能接管。
 - 按实体使用 `SessionRepository`、`MessageRepository`、
   `CompactionRepository`、`SessionLeaseRepository`。沿用这些接口，不重新增加泛化的 `History` 聚合层，
   也不为当前单一 SQLite 实现扩展通用存储框架。
@@ -204,10 +208,24 @@
   出现在列表里，只能查看历史；结果只以面板内约 2 秒的临时提示表达，不写
   transcript；`Esc` 在斜杠菜单和会话列表里直接收起整层，不
   退回上一层菜单。
+- 布局固定分层：视口只放 transcript（欢迎页 + 显示块），状态行、`[steer]` 提示、输入卡片和帮助面板
+  固定在视口下方，不随历史滚动；帮助面板贴在输入卡片上方，和会话切换器、斜杠菜单同一层。高度按固定栏实际行数扣减，视口高度会随状态行出现/消失变化，
+  因此「是否跟随底部」必须用改动前的几何判断。`refreshViewport` 用
+  `contentSignature`（宽度 + 块数 + 各块 `revision` 之和）指纹决定要不要重建 transcript：
+  心跳、状态行动画和滚动都不重建，只有块内容或宽度变化才重建。鼠标文本选择按
+  「transcript 后接固定栏」的统一行号记录，拖动可以跨到输入卡片，滚动时 transcript 部分仍跟着文字走。
 - 退出终端有两条路径：`ctrl+c` 在输入框有草稿（含已附加图片）时只清空草稿；
   草稿为空时第一次按下只进入待确认状态并在输入卡片上方显示提示，`3` 秒内再按
   一次才结束进程，期间按其他键即取消待确认；`/exit` 命令直接退出。两者在轮次
-  运行中同样可用。
+  运行中同样可用，收尾路径也完全一致。
+- 两条退出路径都走 `model.close()`，由 `Manager.Shutdown` 统一收尾：取消运行中的
+  轮次，等 Agent 协程停下（`TurnHandle.drained`）再释放本进程持有的全部会话占用，
+  然后才关闭数据库。不要跳回「界面自己 `ReleaseSession` 一下就返回」的写法：
+  那样退出时轮次会被半途掐断，占用也可能留在表里。`ui/headless` 走同一套收尾，
+  由 `-p` 的 defer 调用 `Manager.Shutdown`。
+- 退出后打印告别页（`ui/tui/farewell.go`）：复用欢迎页字标，加一行感谢语，会话已经
+  创建时再列出标题、会话标识和「下次用 `Tab` 挑回这个会话」的提示。告别页在备用
+  屏幕恢复后写到标准输出；被外部信号取消的退出同样打印，程序出错退出不打印。
 
 ## 上下文、模型和工具
 
@@ -383,7 +401,7 @@
 | 修改压缩或历史恢复 | `contextmgr/`、`agent/compact.go`、`runtime/compact.go`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`、`ui/tui/slash.go` 的 `/compact`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、工具长输出、文件 diff 和窄屏布局。 |
 | 修改会话切换器 | `ui/tui/switcher.go`、`ui/tui/slash.go`、`ui/tui/model.go` 的 `handleKey`/`Update`、`ui/tui/client.go`、`runtime/session_tree.go`（`SessionEntry`）、`runtime/session.go`（`ListSessionEntries`）；验证 Tab 优先级、按目录分组、当前会话不可选、脉冲圆点、切换后沿用运行中轮次状态，并跑 `go test ./ui/tui -update-frames` 复查整帧排版。 |
-| 修改跨进程会话占用 | `domain/repository.go`、`storage/sqlite/repository/session_lease.go`、SQL 迁移、`runtime/lease.go`、`runtime/runtime.go` 的 `startTurn`、`app/app.go`；验证占用冲突、心跳刷新、轮次结束释放、过期接管和界面只读提示。 |
+| 修改跨进程会话占用 | `domain/repository.go`、`storage/sqlite/repository/session_lease.go`、SQL 迁移、`runtime/lease.go`、`runtime/runtime.go` 的 `startTurn`、`app/app.go`；验证占用冲突、心跳刷新、进程退出释放、过期接管和界面只读提示。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`.agents/skills/egent-npm-release/SKILL.md`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`；每轮发布结束后清理 `npm/packages/*/bin/` 与 `npm/*.tgz`。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`app/`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |
 

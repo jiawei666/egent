@@ -56,8 +56,8 @@ func TestCompactCommandMarksCompacting(t *testing.T) {
 	if status := current.statusText(80); !strings.Contains(status, textStatusCompacting) {
 		t.Fatalf("status = %q, want compacting status", status)
 	}
-	if _, ok := command().(compactionDoneMessage); !ok {
-		t.Fatal("compact command must report through compactionDoneMessage")
+	if result := compactionResult(t, command); result.compaction != nil {
+		t.Fatalf("compaction = %#v, want the test client failure", result.compaction)
 	}
 }
 

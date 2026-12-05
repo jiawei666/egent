@@ -175,13 +175,21 @@ func Run(ctx context.Context, options Options) error {
 	if err != nil {
 		return err
 	}
+	var manager *runtime.Manager
 	defer func() {
+		// 先让 Runtime 收尾再关连库：取消残留的轮次并释放会话占用，
+		// 否则无头进程退出后占用会留到心跳过期。
+		if manager != nil {
+			if err := manager.Shutdown(context.WithoutCancel(ctx)); err != nil {
+				slog.Warn("headless runtime shutdown failed", "error", err)
+			}
+		}
 		if closeErr := application.Close(); closeErr != nil {
 			slog.Error("headless shutdown failed", "error", closeErr)
 		}
 	}()
 
-	manager, err := application.Manager(ctx)
+	manager, err = application.Manager(ctx)
 	if err != nil {
 		return err
 	}

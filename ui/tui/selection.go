@@ -15,9 +15,12 @@ const (
 	selectionReverseOff = "\x1b[27m"
 )
 
-// selectionPoint 是滚动内容中的一个文本位置。
+// selectionPoint 是界面内容中的一个文本位置。
 type selectionPoint struct {
-	// line 是滚动内容（对话、状态行和输入框）中的显示行号，与视口偏移无关。
+	// line 是显示内容（transcript 后接固定栏）中的行号，与视口偏移无关。
+	//
+	// transcript 的行号是滚动内容坐标；固定栏的行号紧接着 transcript 之后，
+	// 不随滚动变化。
 	line int
 	// column 是终端显示列，从零开始。
 	column int
@@ -121,7 +124,7 @@ func (m *model) handleMouse(message tea.MouseMsg) tea.Cmd {
 			m.selection = textSelection{}
 			return nil
 		}
-		text := m.selectedText(m.transcript, start, end)
+		text := m.selectedText(m.displayContent(), start, end)
 		if strings.TrimSpace(text) == "" || m.writeClipboard == nil {
 			return nil
 		}
@@ -165,20 +168,60 @@ func (m *model) mouseSelectionPoint(
 	}
 	x = min(max(0, x), width)
 	y = min(max(0, y), height-1)
-	// 视口下方是固定不滚动的帮助面板，不属于可选择的滚动内容。
-	if y >= m.viewport.Height {
-		return selectionPoint{}, false
-	}
-	line := m.viewport.YOffset + y
-	if line < 0 || line >= m.scrollContentLines() {
-		return selectionPoint{}, false
+	line := 0
+	switch {
+	case y < m.viewportRows():
+		// 视口内的行跟着滚动偏移走。
+		line = m.viewport.YOffset + y
+		if line < 0 || line >= m.transcriptLines() {
+			return selectionPoint{}, false
+		}
+	default:
+		// 视口下方是固定栏：行号接在 transcript 之后，不随滚动变化。
+		line = m.transcriptLines() + (y - m.viewportRows())
+		if line >= m.displayContentLines() {
+			return selectionPoint{}, false
+		}
 	}
 	return selectionPoint{line: line, column: x}, true
 }
 
-// scrollContentLines 返回滚动内容的显示行数。
-func (m *model) scrollContentLines() int {
+// viewportRows 返回视口真正占用的屏幕行数。
+//
+// 历史不足一屏时视口会补空行，但渲染时被裁掉了，固定栏随之整体上移；
+// 选择坐标必须按实际行数换算，否则拖动会错位。
+func (m *model) viewportRows() int {
+	rows := m.viewport.Height
+	if missing := rows - m.viewport.VisibleLineCount(); missing > 0 {
+		rows -= missing
+	}
+	return max(0, rows)
+}
+
+// transcriptLines 返回 transcript 的显示行数。
+func (m *model) transcriptLines() int {
 	return strings.Count(m.transcript, "\n") + 1
+}
+
+// chromeLines 返回固定栏的显示行数。
+func (m *model) chromeLines() int {
+	if m.chrome == "" {
+		return 0
+	}
+	return strings.Count(m.chrome, "\n") + 1
+}
+
+// displayContentLines 返回可选择内容的总行数（transcript 后接固定栏）。
+func (m *model) displayContentLines() int {
+	return m.transcriptLines() + m.chromeLines()
+}
+
+// displayContent 返回可选择内容的完整文本：transcript 后接固定栏。
+func (m *model) displayContent() string {
+	if m.chrome == "" {
+		return m.transcript
+	}
+	return m.transcript + "\n" + m.chrome
 }
 
 // selectedText 提取选择范围内的纯文本，不包含终端样式。
@@ -246,42 +289,65 @@ func (m *model) applySelection(source string) string {
 	return strings.Join(lines, "\n")
 }
 
+// displayLineToScreen 把显示内容行号换成当前屏幕行号。
+//
+// transcript 行要加上视口偏移，落在视口外时返回 -1；固定栏行从视口下沿开始，
+// 不随滚动变化。
+func (m *model) displayLineToScreen(line int, transcriptLines int) int {
+	if line < transcriptLines {
+		screen := line - m.viewport.YOffset
+		if screen < 0 || screen >= m.viewport.Height {
+			return -1
+		}
+		return screen
+	}
+	if m.chrome == "" {
+		return -1
+	}
+	return m.viewportRows() + (line - transcriptLines)
+}
+
 // selectionScreenBounds 把内容坐标的选择范围映射成当前屏幕行。
 //
-// 选择记录在滚动内容的行号上，视口偏移只决定它当时画在第几行，因此滚动的
-// 内容与高亮始终对齐。选到视口外的部分被裁掉，既不会溢出到固定不滚动的
-// 帮助面板，也不会在高亮里出现空白行。
+// 选择记录在显示内容（transcript + 固定栏）的行号上，视口偏移只决定 transcript
+// 画在第几行，因此滚动时高亮始终跟着文字。选到视口外的 transcript 行被裁掉；
+// 固定栏不滚动，永远按它自己的屏幕行计算。
 func (m *model) selectionScreenBounds() (selectionPoint, selectionPoint, bool) {
 	start, end, ok := m.selection.bounds()
 	if !ok {
 		return selectionPoint{}, selectionPoint{}, false
 	}
-	height := m.viewport.Height
-	if height <= 0 {
+	if m.viewport.Height <= 0 {
 		return selectionPoint{}, selectionPoint{}, false
 	}
-	offset := m.viewport.YOffset
-	first := start.line - offset
-	last := end.line - offset
-	if last < 0 || first > height-1 {
+	transcriptLines := m.transcriptLines()
+
+	firstScreen := -1
+	lastScreen := -1
+	for line := start.line; line <= end.line; line++ {
+		screen := m.displayLineToScreen(line, transcriptLines)
+		if screen < 0 {
+			continue
+		}
+		if firstScreen < 0 {
+			firstScreen = screen
+		}
+		lastScreen = screen
+	}
+	if firstScreen < 0 {
 		return selectionPoint{}, selectionPoint{}, false
 	}
-	firstColumn := start.column
-	if first < 0 {
-		first = 0
-		firstColumn = 0
+
+	first := selectionPoint{line: firstScreen, column: 0}
+	last := selectionPoint{line: lastScreen, column: max(0, m.width)}
+	// 起止行仍在屏幕上时保留原始列，其余方向按整行处理。
+	if screen := m.displayLineToScreen(start.line, transcriptLines); screen == firstScreen {
+		first.column = start.column
 	}
-	lastColumn := end.column
-	if last > height-1 {
-		last = height - 1
-		lastColumn = max(0, m.width)
+	if screen := m.displayLineToScreen(end.line, transcriptLines); screen == lastScreen {
+		last.column = end.column
 	}
-	if first > last {
-		return selectionPoint{}, selectionPoint{}, false
-	}
-	return selectionPoint{line: first, column: firstColumn},
-		selectionPoint{line: last, column: lastColumn},
-		true
+	return first, last, true
 }
 
 // highlightSelection 用反色标记指定显示列范围，同时保留原有 ANSI 样式。

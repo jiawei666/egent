@@ -185,10 +185,14 @@ func (m *model) confirmNewSession() tea.Cmd {
 		return nil
 	}
 	m.startNewSession()
+	titleChanged := m.workingDirectory != expanded
 	m.workingDirectory = expanded
 	m.gitBranch = detectGitBranch(m.ctx, expanded)
 	m.closeSwitcher()
-	return nil
+	if !titleChanged {
+		return nil
+	}
+	return tea.SetWindowTitle(m.windowTitle())
 }
 
 // loadSwitcherCommand 异步加载会话列表。
@@ -678,23 +682,10 @@ func switcherDirectoryLabel(directory string) string {
 }
 
 // holdSessionCommand 异步取得会话持有。
+//
+// 持有是进程级的：切走的会话不释放，这样界面在会话之间来回切也不会把
+// 占用让给别的进程。
 func (m *model) holdSessionCommand(sessionID string) tea.Cmd {
-	client := m.client
-	ctx := m.ctx
-	return func() tea.Msg {
-		if client == nil || sessionID == "" {
-			return sessionHoldMessage{sessionID: sessionID, hold: true}
-		}
-		return sessionHoldMessage{
-			sessionID: sessionID,
-			hold:      true,
-			err:       client.HoldSession(ctx, sessionID),
-		}
-	}
-}
-
-// releaseSessionCommand 异步释放会话持有。
-func (m *model) releaseSessionCommand(sessionID string) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
 	return func() tea.Msg {
@@ -703,23 +694,13 @@ func (m *model) releaseSessionCommand(sessionID string) tea.Cmd {
 		}
 		return sessionHoldMessage{
 			sessionID: sessionID,
-			err:       client.ReleaseSession(ctx, sessionID),
+			err:       client.HoldSession(ctx, sessionID),
 		}
 	}
 }
 
 // handleSessionHold 处理取得持有的结果：被别的进程占着时立刻锁住输入框。
 func (m *model) handleSessionHold(message sessionHoldMessage) tea.Cmd {
-	if !message.hold {
-		if message.err != nil {
-			slog.Warn(
-				"tui release session hold failed",
-				"session_id", message.sessionID,
-				"error", message.err,
-			)
-		}
-		return nil
-	}
 	if message.err == nil {
 		return nil
 	}

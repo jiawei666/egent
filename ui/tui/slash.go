@@ -442,9 +442,9 @@ func (m *model) insertSkillCommand(name string) {
 // startNewSession 关闭当前会话，回到等待懒创建的新会话状态。
 //
 // 新会话不在此时调用 Runtime，仍在下次提交时创建；关闭旧订阅并递增
-// 订阅代次，让切换前排队的旧事件被丢弃。
+// 订阅代次，让切换前排队的旧事件被丢弃。旧会话的占用继续由本进程持有，
+// 到进程退出才释放。
 func (m *model) startNewSession() tea.Cmd {
-	previousSessionID := m.sessionID
 	if m.subscription != nil {
 		m.subscription.Close()
 	}
@@ -477,10 +477,7 @@ func (m *model) startNewSession() tea.Cmd {
 	m.restoreHistory(nil)
 	m.closeSlashMenu(true)
 	m.scrollTranscriptToBottom()
-	if previousSessionID == "" {
-		return nil
-	}
-	return m.releaseSessionCommand(previousSessionID)
+	return nil
 }
 
 // compactCommand 异步压缩当前会话的上下文。
@@ -512,10 +509,11 @@ func (m *model) compactCommand() tea.Cmd {
 	m.compacting = true
 	m.addNotice(textSlashCompactRunning, "notice:compact")
 	m.scrollTranscriptToBottom()
-	return func() tea.Msg {
-		compaction, err := client.CompactSession(ctx, sessionID)
-		return compactionDoneMessage{compaction: compaction, err: err}
+	compaction := func() tea.Msg {
+		result, err := client.CompactSession(ctx, sessionID)
+		return compactionDoneMessage{compaction: result, err: err}
 	}
+	return tea.Batch(compaction, m.spinner.Tick)
 }
 
 // handleCompactionDone 把主动压缩结果渲染成系统提示。
@@ -653,7 +651,6 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 		return nil
 	}
 
-	previousSessionID := m.sessionID
 	oldSubscription := m.subscription
 	m.subscription = message.subscription
 	m.events = message.subscription.Events()
@@ -663,7 +660,10 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.eventGeneration++
 	m.sessionID = message.snapshot.Session.ID
 	m.sessionTitle = message.snapshot.Session.Title
+	// 目录变化要重设窗口标题：多个窗口并排时靠标题区分项目。
+	titleChanged := false
 	if workingDir := message.snapshot.Session.WorkingDir; workingDir != "" {
+		titleChanged = m.workingDirectory != workingDir
 		m.workingDirectory = workingDir
 		m.gitBranch = detectGitBranch(m.ctx, workingDir)
 	}
@@ -703,10 +703,11 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	if m.running {
 		commands = append(commands, m.spinner.Tick)
 	}
-	if previousSessionID != "" && previousSessionID != m.sessionID {
-		commands = append(commands, m.releaseSessionCommand(previousSessionID))
+	if titleChanged {
+		commands = append(commands, tea.SetWindowTitle(m.windowTitle()))
 	}
-	// 切过去就持有这个会话：其他进程此时打开会看到占用提示。
+	// 切过去就持有这个会话：其他进程此时打开会看到占用提示。切走的会话
+	// 不释放，持有一直持续到本进程退出。
 	commands = append(commands, m.holdSessionCommand(m.sessionID))
 	return tea.Batch(commands...)
 }

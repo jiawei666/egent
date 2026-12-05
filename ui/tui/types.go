@@ -13,6 +13,11 @@ const (
 	compactToolOutputLines = 8
 	// quitConfirmWindow 是第二次 ctrl+c 确认退出的等待时间。
 	quitConfirmWindow = 3 * time.Second
+	// shutdownTimeout 是退出时等待 Runtime 收尾的最长时间。
+	//
+	// 取消轮次后 Agent 还需要收尾工具子进程和流式响应；这里给足时间又不
+	// 至于让退出看起来卡住。
+	shutdownTimeout = 6 * time.Second
 	// errorToolOutputLines 是工具失败输出保留的展示行数，报错信息更值得看。
 	errorToolOutputLines = 12
 	// diffPreviewLines 是单个文件 diff 保留的行数。
@@ -154,12 +159,10 @@ type switcherLoadedMessage struct {
 // switcherRefreshMessage 触发切换器重新读取会话状态。
 type switcherRefreshMessage struct{}
 
-// sessionHoldMessage 是取得或释放会话持有的异步结果。
+// sessionHoldMessage 是取得会话持有的异步结果。
 type sessionHoldMessage struct {
 	// sessionID 是目标会话标识。
 	sessionID string
-	// hold 为 true 表示这是取得持有的结果，false 表示释放。
-	hold bool
 	// err 是操作失败原因。
 	err error
 }

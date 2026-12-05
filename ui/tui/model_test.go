@@ -56,9 +56,64 @@ func sessionEvent(
 	}
 }
 
+// wantProgressBar 按「整格填充 + 空格」的规则拼出期望的进度条文本。
+//
+// 格数随宽度变化，测试用同一套规则算期望值，具体格数仍由
+// contextBarCellsFor 决定。
+func wantProgressBar(cells int, percent int) string {
+	filled := min(cells, (percent*cells+50)/100)
+	if percent > 0 && filled == 0 {
+		filled = 1
+	}
+	return strings.Repeat(contextBarFilled, filled) +
+		strings.Repeat(contextBarEmpty, max(0, cells-filled))
+}
+
+// runningStatusMark 把轮次开始时间固定在若干秒之前，并返回状态行里的耗时文本。
+//
+// 运行中的状态行已经不再印「working」，耗时是唯一稳定可断言的文案，这里把它
+// 固定成整秒，避免断言随测试执行时间漂移。
+func runningStatusMark(current *model, elapsed time.Duration) string {
+	current.startedAt = time.Now().Add(-elapsed)
+	current.relayout()
+	return formatElapsedShort(elapsed)
+}
+
 // plainTranscript 返回去除 ANSI 样式后的 transcript。
 func plainTranscript(current *model) string {
 	return ansi.Strip(current.transcriptView())
+}
+
+// compactionResult 从命令里取出压缩结果消息。
+//
+// /compact 返回的命令可能是一个批量命令（压缩调用加上状态动画心跳），
+// 这里展开批量命令，返回其中唯一的结果消息。
+func compactionResult(t *testing.T, command tea.Cmd) compactionDoneMessage {
+	t.Helper()
+	if command == nil {
+		t.Fatal("compact command returned nil")
+	}
+	return firstCompactionMessage(t, command())
+}
+
+// firstCompactionMessage 在批量命令结果里递归查找压缩结果消息。
+func firstCompactionMessage(t *testing.T, message tea.Msg) compactionDoneMessage {
+	t.Helper()
+	switch typed := message.(type) {
+	case compactionDoneMessage:
+		return typed
+	case tea.BatchMsg:
+		for _, next := range typed {
+			if next == nil {
+				continue
+			}
+			if found, ok := next().(compactionDoneMessage); ok {
+				return found
+			}
+		}
+	}
+	t.Fatalf("command message = %T, want compactionDoneMessage", message)
+	return compactionDoneMessage{}
 }
 
 // TestReasoningSummaryStaysOnRunningStatusLine 验证推理摘要不进入 transcript，
@@ -104,12 +159,14 @@ func TestReasoningSummaryStaysOnRunningStatusLine(t *testing.T) {
 			t.Fatalf("transcript contains hidden reasoning text %q", hidden)
 		}
 	}
+	mark := runningStatusMark(current, 3*time.Second)
 	status := ansi.Strip(current.statusView())
-	if !strings.Contains(status, textStatusWorking) {
-		t.Fatalf("status view = %q, want running status", status)
+	if !strings.Contains(status, mark) {
+		t.Fatalf("status view = %q, want running status with elapsed %q", status, mark)
 	}
-	if !strings.Contains(status, "Verifying the build") {
-		t.Fatalf("status view = %q, want latest reasoning summary", status)
+	// 思考内容不进状态行：乱码动画加耗时就够了。
+	if strings.Contains(status, "Verifying the build") {
+		t.Fatalf("status view = %q, want reasoning summary hidden", status)
 	}
 	if strings.Contains(status, "private raw reasoning") {
 		t.Fatalf("status view contains raw reasoning: %q", status)
@@ -149,11 +206,16 @@ func TestReasoningFallsBackToStatusLineWithoutSummary(t *testing.T) {
 		t.Fatalf("transcript = %q, want raw reasoning outside transcript", transcript)
 	}
 	status := ansi.Strip(current.statusView())
-	if !strings.Contains(status, "Updating the renderer") {
-		t.Fatalf("status view = %q, want latest raw reasoning line", status)
+	if strings.Contains(status, "Updating the renderer") ||
+		strings.Contains(status, "Inspecting the layout") {
+		t.Fatalf("status view = %q, want raw reasoning hidden", status)
 	}
-	if strings.Contains(status, "Inspecting the layout") {
-		t.Fatalf("status view = %q, want only the latest reasoning line", status)
+	// 有思考内容时乱码区展开到最大宽度。
+	if !current.thinking {
+		t.Fatal("thinking must be set once reasoning arrives")
+	}
+	if goal := current.thinkingGoal(); goal != scrambleTargetColumns(current.width) {
+		t.Fatalf("thinking goal = %d, want expanded", goal)
 	}
 }
 
@@ -181,8 +243,8 @@ func TestReasoningSummaryTakesPriorityOverRawReasoning(t *testing.T) {
 		},
 	))
 	status := ansi.Strip(current.statusView())
-	if !strings.Contains(status, "private raw reasoning") {
-		t.Fatalf("status view = %q, want initial raw reasoning", status)
+	if strings.Contains(status, "private raw reasoning") {
+		t.Fatalf("status view = %q, want raw reasoning hidden", status)
 	}
 
 	current.handleSessionEvent(sessionEvent(
@@ -202,11 +264,9 @@ func TestReasoningSummaryTakesPriorityOverRawReasoning(t *testing.T) {
 		t.Fatalf("transcript = %q, want reasoning outside transcript", transcript)
 	}
 	status = ansi.Strip(current.statusView())
-	if !strings.Contains(status, "Concise summary") {
-		t.Fatalf("status view = %q, want reasoning summary", status)
-	}
-	if strings.Contains(status, "private raw reasoning") {
-		t.Fatalf("status view = %q, want summary instead of raw reasoning", status)
+	if strings.Contains(status, "Concise summary") ||
+		strings.Contains(status, "private raw reasoning") {
+		t.Fatalf("status view = %q, want all reasoning hidden", status)
 	}
 }
 
@@ -365,9 +425,11 @@ func TestTypingRevealsComposerWhenScrolledUp(t *testing.T) {
 	}
 }
 
-// TestStatusAndComposerScrollAwayWithHistory 验证状态行和输入组件属于
-// 可滚动内容，向上查看历史时会一起离开视口。
-func TestStatusAndComposerScrollAwayWithHistory(t *testing.T) {
+// TestStatusAndComposerStayFixedWhileScrollingHistory 验证状态行和输入组件
+// 固定在视口下方，向上翻历史时仍然停在底部。
+//
+// 它们不再属于滚动内容：心跳只重画这几行，transcript 不必跟着重建。
+func TestStatusAndComposerStayFixedWhileScrollingHistory(t *testing.T) {
 	current := testModel(t)
 	current.addBlock(&block{
 		key:  "scroll-layout-history",
@@ -379,17 +441,22 @@ func TestStatusAndComposerScrollAwayWithHistory(t *testing.T) {
 	current.relayout()
 	current.viewport.GotoBottom()
 
+	mark := runningStatusMark(current, 3*time.Second)
 	bottom := ansi.Strip(current.View())
-	if !strings.Contains(bottom, textStatusWorking) ||
+	if !strings.Contains(bottom, mark) ||
 		!strings.Contains(bottom, textComposerPlaceholder) {
 		t.Fatalf("bottom view is missing status or composer:\n%s", bottom)
 	}
 
 	current.viewport.GotoTop()
 	top := ansi.Strip(current.View())
-	if strings.Contains(top, textStatusWorking) ||
-		strings.Contains(top, textComposerPlaceholder) {
-		t.Fatalf("history view still contains fixed chrome:\n%s", top)
+	if !strings.Contains(top, mark) ||
+		!strings.Contains(top, textComposerPlaceholder) {
+		t.Fatalf("fixed chrome should stay visible after scrolling up:\n%s", top)
+	}
+	// 滚到顶部应该看到欢迎页，证明视口确实翻到头了。
+	if !strings.Contains(top, welcomeWideLogo[0]) {
+		t.Fatalf("top of history should show the welcome logo:\n%s", top)
 	}
 }
 
@@ -551,13 +618,12 @@ func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 		text: "short layout line",
 	})
 	current.running = true
-	current.startedAt = time.Now()
-	current.relayout()
+	mark := runningStatusMark(current, 3*time.Second)
 
 	lines := strings.Split(ansi.Strip(current.View()), "\n")
 	statusIndex := -1
 	for index, line := range lines {
-		if strings.Contains(line, textStatusWorking) {
+		if strings.Contains(line, mark) {
 			statusIndex = index
 			break
 		}
@@ -1001,8 +1067,8 @@ func TestModelRetryEventUsesDynamicStatus(t *testing.T) {
 	if strings.Contains(status, "重试") {
 		t.Fatalf("status = %q, want retry state cleared after output", status)
 	}
-	if !strings.Contains(status, "checking the result") {
-		t.Fatalf("status = %q, want reasoning preview restored", status)
+	if strings.Contains(status, "checking the result") {
+		t.Fatalf("status = %q, want reasoning hidden behind the animation", status)
 	}
 }
 
@@ -1113,11 +1179,12 @@ func TestRunningStatusUsesFaintTone(t *testing.T) {
 	current := testModel(t)
 	current.running = true
 	current.startedAt = time.Now()
+	mark := runningStatusMark(current, 3*time.Second)
 	status := current.statusView()
-	statusStyle := lastSGRBefore(status, textStatusWorking)
+	statusStyle := lastSGRBefore(status, mark)
 	expected := lastSGRBefore(
-		current.theme.faint.Bold(true).Render(textStatusWorking),
-		textStatusWorking,
+		current.theme.faint.Render(mark),
+		mark,
 	)
 	if statusStyle != expected {
 		t.Fatalf("running status style = %q, want faint style %q", statusStyle, expected)
@@ -1205,7 +1272,7 @@ func TestSessionClosedClearsRunningState(t *testing.T) {
 	if next.activeTurnID != "" {
 		t.Fatalf("active turn = %q after session close, want empty", next.activeTurnID)
 	}
-	if status := ansi.Strip(next.statusView()); strings.Contains(status, textStatusWorking) {
+	if status := ansi.Strip(next.statusView()); status != "" {
 		t.Fatalf("status view = %q after session close, want no running state", status)
 	}
 	for _, currentBlock := range next.blocks {
@@ -1345,8 +1412,7 @@ func TestFooterShowsContextUsageAfterModelResponse(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("footer = %q, want model and context rows", footer)
 	}
-	bar := strings.Repeat(contextBarFilled, 1) +
-		strings.Repeat(contextBarEmpty, contextBarCells-1)
+	bar := wantProgressBar(contextBarCellsFor(current.width), 10)
 	if !strings.HasPrefix(lines[1], "CTX "+bar+" 10%") {
 		t.Fatalf("footer context line = %q, want usage and percent", lines[1])
 	}
@@ -1367,9 +1433,8 @@ func TestFooterContextUsageDegradesOnNarrowTerminal(t *testing.T) {
 	current.contextUsedTokens = 12_800
 	current.gitBranch = "main"
 
-	bar := strings.Repeat(contextBarFilled, 1) +
-		strings.Repeat(contextBarEmpty, contextBarCells-1)
 	current.width = 30
+	bar := wantProgressBar(contextBarCellsFor(current.width), 10)
 	line := ansi.Strip(current.footerContextLine(30))
 	if !strings.HasPrefix(line, "CTX "+bar+" 10%") {
 		t.Fatalf("footer = %q, want progress bar and percent", line)
@@ -1397,9 +1462,10 @@ func TestStatusLineShowsRunningStateWithoutContext(t *testing.T) {
 	current.startedAt = time.Now()
 	current.relayout()
 
+	mark := runningStatusMark(current, 3*time.Second)
 	status := ansi.Strip(current.statusLineView())
-	if !strings.Contains(status, textStatusWorking) {
-		t.Fatalf("status line = %q, want running state", status)
+	if !strings.Contains(status, mark) {
+		t.Fatalf("status line = %q, want running state with elapsed %q", status, mark)
 	}
 	if strings.Contains(status, "CTX ") {
 		t.Fatalf("status line = %q, want context usage kept in the footer", status)
@@ -1888,31 +1954,33 @@ func TestWelcomeAndComposerStayEnglish(t *testing.T) {
 	}
 }
 
-// TestRunningStatusShowsSpinner 验证运行状态行左侧显示转圈动画。
-func TestRunningStatusShowsSpinner(t *testing.T) {
+// TestRunningStatusShowsScramble 验证运行状态行左侧显示乱码动画。
+func TestRunningStatusShowsScramble(t *testing.T) {
 	current := testModel(t)
 	current.running = true
 	current.startedAt = time.Now()
 	current.relayout()
 
+	mark := runningStatusMark(current, 3*time.Second)
 	status := ansi.Strip(current.statusLineView())
-	if !strings.Contains(status, textStatusWorking) {
-		t.Fatalf("status line = %q, want running state", status)
+	if !strings.Contains(status, mark) {
+		t.Fatalf("status line = %q, want running state with elapsed %q", status, mark)
 	}
-	found := false
-	for _, frame := range []string{"⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"} {
-		if strings.Contains(status, frame) {
-			found = true
-			break
+	// 跨过入场阶段：新列先显示占位点，跳过之后才轮到乱码字形。
+	current.runStep = current.stepStartStep +
+		scrambleMaxColumns*scrambleBirthInterval + 1
+	status = strings.TrimLeft(ansi.Strip(current.statusLineView()), " ")
+	runes := []rune(status)
+	prefix := runes[:min(len(runes), scrambleIdleColumnsFor(current.width))]
+	for _, glyph := range prefix {
+		if strings.ContainsRune(". ", glyph) {
+			continue
+		}
+		if !strings.ContainsRune(string(scrambleGlyphs), glyph) {
+			t.Fatalf("status line = %q, want scramble glyphs", status)
 		}
 	}
-	if !found {
-		t.Fatalf("status line = %q, want a spinner frame", status)
-	}
-	if frame := ansi.Strip(current.composerFrame()); strings.Contains(
-		frame,
-		textStatusWorking,
-	) {
+	if frame := ansi.Strip(current.composerFrame()); strings.Contains(frame, mark) {
 		t.Fatalf("composer frame = %q, want status outside the border", frame)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -38,6 +39,62 @@ func TestWelcomeLogoAdaptsToWidth(t *testing.T) {
 		t.Fatalf("narrow welcome = %q, want plain wordmark", narrow)
 	}
 	assertWelcomeWidth(t, narrow, 18)
+}
+
+// TestWelcomeShortcutBoxAlignsWithComposer 验证快捷键方框和输入卡片左右对齐。
+//
+// 两者共用 composerLayout 的缩进和宽度，边框要落在同一列，否则欢迎页看起来
+// 是「飘在中间的一块」。
+func TestWelcomeShortcutBoxAlignsWithComposer(t *testing.T) {
+	for _, width := range []int{120, 96, 60, 44, 30} {
+		current := testModel(t)
+		current.width = width
+		current.height = 30
+		current.relayout()
+
+		welcome := ansi.Strip(current.welcomeView(width))
+		if !strings.Contains(welcome, "╭") {
+			// 太窄时方框退回单行提示，没有边框可比。
+			continue
+		}
+		welcomeTop := welcomeEdgeLine(t, welcome, "╭")
+		cardTop := welcomeEdgeLine(t, ansi.Strip(current.composerFrame()), "╭")
+		if welcomeTop.indent != cardTop.indent || welcomeTop.width != cardTop.width {
+			t.Fatalf(
+				"width %d: shortcut box indent=%d width=%d, composer indent=%d width=%d",
+				width,
+				welcomeTop.indent,
+				welcomeTop.width,
+				cardTop.indent,
+				cardTop.width,
+			)
+		}
+	}
+}
+
+// edgeLine 是界面里一条边框行的缩进和可见宽度。
+type edgeLine struct {
+	// indent 是左侧空格数。
+	indent int
+	// width 是去掉右侧空白后的可见宽度。
+	width int
+}
+
+// welcomeEdgeLine 找出以指定字符开头的边框行并量出缩进和宽度。
+func welcomeEdgeLine(t *testing.T, view string, prefix string) edgeLine {
+	t.Helper()
+	for _, line := range strings.Split(view, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		if !strings.HasPrefix(trimmed, prefix) {
+			continue
+		}
+		return edgeLine{
+			indent: len(line) - len(trimmed),
+			width:  lipgloss.Width(strings.TrimRight(trimmed, " ")),
+		}
+	}
+	t.Fatalf("no border line starting with %q in %q", prefix, view)
+	return edgeLine{}
 }
 
 // TestWelcomeShowsShortcutBox 验证欢迎页用方框列出按键操作。
