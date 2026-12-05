@@ -90,6 +90,11 @@
 ## 持久化与数据库
 
 - 使用 SQLite、GORM 和现有纯 Go SQLite 驱动，保持存储实现不依赖 CGO。
+- GORM 跑自己的 `database.slogLogger`，把 SQL 日志写进进程 slog（也就是
+  `egent.log`），不使用 GORM 默认 logger：它包初始化时就把 `os.Stdout` 抓在手里，
+  `app` 里的 `log.SetOutput` 改不动它，TUI 占着备用屏幕时一条慢查询日志会直接
+  写进终端，把输入卡片冲成乱码。只记失败的 SQL 和超过 200ms 的慢查询，
+  `gorm.ErrRecordNotFound` 不进日志。
 - SQLite 连接带 `_txlock=immediate` 打开，事务在 `BEGIN` 时取写锁。多个 egent
   进程可能共用同一个数据库，而先读后写的事务在 WAL 下会直接得到
   `SQLITE_BUSY`，`busy_timeout` 不会等待；`MessageStore.Append` 另外对忙错误

@@ -38,6 +38,7 @@ func Open(ctx context.Context) (*Database, error) {
 	location := config.Default.TimeZone.Location
 
 	db, err := gorm.Open(sqlitegorm.Open(sqliteDSN(path)), &gorm.Config{
+		Logger:         slogLogger{},
 		TranslateError: true,
 		NowFunc: func() time.Time {
 			return time.Now().In(location)
