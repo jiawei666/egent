@@ -36,7 +36,7 @@
 | `skills/` | Agent Skills 发现、`SKILL.md` frontmatter 解析、技能清单渲染和 `skill` 工具；只依赖标准库和 `domain`。 |
 | `mcp/` | MCP 客户端：stdio 与 streamable HTTP 连接、工具命名、结果投影和连接关闭。 |
 | `tools/` | 文件、搜索和命令等通用编码工具；注册入口为 `registry.go`，各工具按名称分文件。 |
-| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩、`Tab` 会话切换器和退出告别页；状态行与输入卡片固定在视口下方，不随历史滚动；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
+| `ui/tui/` | Bubble Tea 终端界面：transcript、Markdown、工具折叠、文件 diff、composer、运行状态、斜杠命令、`/` 技能选择、主动压缩、`Tab` 会话切换器（含子代理会话）和退出告别页；状态行与输入卡片固定在视口下方，不随历史滚动；只依赖 Runtime/领域接口消费事件，另可读取 `skills` 的只读清单。界面只保留 `maxTranscriptBlocks` 个显示块，超出部分不渲染。 |
 | `config/` | 配置加载、默认值和校验；`item.go` 定义配置结构，`config.go` 负责合并环境变量、`.env` 与用户配置，`home.go` 负责 `~/.egent/config.json` 的定位、模板和解析，`model_catalog*.go` 维护内置模型窗口。 |
 | `observability/` | Langfuse/OTLP trace 导出、Langfuse observation 属性映射和 Agent 观测中间件；依赖 `agent` 和 `domain`，不得被核心执行层反向依赖。 |
 | `storage/sqlite/database/` | SQLite 连接、PRAGMA、迁移调用和仓储装配。 |
@@ -207,12 +207,16 @@
   被 Agent 消费并写入消息日志的输入，与轮次开始时的输入分工按时间位置划分。
 - `close_subagent` 只由主 Agent 使用，用于取消并关闭子会话。关闭只写入会话的
   `closed_at` 并取消运行中的轮次，不删除只追加的消息历史。
-- `/subagent` 展示根主会话和全部未关闭子代理会话，从子会话打开也能切回主会话；
-  列表按秒刷新轮次状态，运行中显示实心圆点。
+- 子代理会话不再有独立的斜杠命令入口：`Tab` 切换器同时承担这份清单，子会话
+  缩进一层挂在所属主会话下面（`└` 分支），父会话不在本次加载范围内时退回顶层，
+  从子会话打开也能在主会话那一行切回去。斜杠菜单只保留系统命令、`/model` 和
+  技能，不再提供会话列表。
 - 会话切换器由 `Tab` 唤出，`Tab` 或 `Esc` 关闭。`Tab` 只做两件事：斜杠菜单
   可见时补全命令，其余情况开关切换器；它不发送也不排队草稿。列表按
-  `WorkingDir` 分组、按更新时间倒序，当前会话只展示不可选，子代理会话仍走
-  `/subagent`；运行中的会话用从暗到亮脉冲的圆点标记，面板高度随终端高度增长。
+  `WorkingDir` 分组、按更新时间倒序，当前会话只展示不可选，但要和别的会话
+  有明显区别：标题与 `current` 标记走强调色（不再整行压暗，压暗会让人第一眼
+  找不到自己在哪个会话）。运行中的会话（含当前会话）用和工具行同一套呼吸
+  动画的小圆点 `•` 标记（和工具行同一字形），面板高度随终端高度增长。
   切换不中断原会话的轮次，界面沿用列表里的轮次状态以便直接取消或排队。
   列表第一行固定是「新建会话」：选中后输入会话目录（默认当前目录，`Tab` 按目录
   补全并补上尾部斜杠，`Esc` 退回列表并恢复原草稿），目录输入复用输入框但换成
@@ -223,9 +227,15 @@
 - 布局固定分层：视口只放 transcript（欢迎页 + 显示块），状态行、`[steer]` 提示、输入卡片和帮助面板
   固定在视口下方，不随历史滚动；帮助面板贴在输入卡片上方，和会话切换器、斜杠菜单同一层。高度按固定栏实际行数扣减，视口高度会随状态行出现/消失变化，
   因此「是否跟随底部」必须用改动前的几何判断。`refreshViewport` 用
-  `contentSignature`（宽度 + 块数 + 各块 `revision` 之和）指纹决定要不要重建 transcript：
-  心跳、状态行动画和滚动都不重建，只有块内容或宽度变化才重建。鼠标文本选择按
+  `contentSignature`（宽度 + 累计追加块数 + 各块 `revision` 之和）指纹决定要不要重建
+  transcript：心跳、状态行动画和滚动都不重建，只有块内容、宽度变化或追加块才重建。
+  累计追加块数只增不减，不能用当前块数代替：块数会停在上限，追加与丢弃在同一帧里
+  互相抵消，指纹不变会把新块吞掉（刚确认的插话要等下一次 revision 变化才出现）。
+  鼠标文本选择按
   「transcript 后接固定栏」的统一行号记录，拖动可以跨到输入卡片，滚动时 transcript 部分仍跟着文字走。
+  欢迎页的快捷键方框按内容自然宽度（`welcomeShortcutContentWidth` + 边框内边距）渲染并整体
+  居中，不铺满输入卡片：说明文字本来不多，撑满整行会让欢迎页又空又偏；放不下时退回居中
+  的单行提示，不截断边框。
 - 退出终端有两条路径：`ctrl+c` 在输入框有草稿（含已附加图片）时只清空草稿；
   草稿为空时第一次按下只进入待确认状态并在输入卡片上方显示提示，`3` 秒内再按
   一次才结束进程，期间按其他键即取消待确认；`/exit` 命令直接退出。两者在轮次
@@ -408,11 +418,11 @@
 | 修改事件或轮次生命周期 | `domain/turn_event.go`、`agent/stream.go`、`runtime/turn.go`、`runtime/event_hub.go` 及其测试。 |
 | 新增或修改前端入口 | `main.go`、`app/`、`ui/tui/client.go`、`ui/headless/headless.go`、`runtime/session.go`、`runtime/event_hub.go`、`docs/resource-usage.md`；前端自己组合 `CreateSession`/`SubscribeSession`/`StartTurn` 并消费事件，装配统一走 `app.New`，无头入口启动前等待 MCP 加载完成。 |
 | 新增评测题目或改评测脚本 | `eval/run.sh`、`eval/tasks/<name>/`（`task.md`、`work/`、`check.sh`、`tests/`、`env`）、`eval/README.md`；题目必须自包含，判定脚本要先用初始状态确认失败、再手工修好确认通过。 |
-| 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/slash.go`。 |
+| 修改子 Agent 或消息注入 | `domain/inbox.go`、`runtime/subagent.go`、`runtime/session_tree.go`、`runtime/interject.go`、`runtime/subagent_test.go`、`ui/tui/switcher.go`（子会话清单）。 |
 | 修改会话 Agent 或工具引用 | `domain/session.go`、`domain/tool.go`、`storage/sqlite/repository/session.go`、SQL 迁移、`runtime/session_agent.go`、`runtime/runtime.go`、`app/`、`ui/tui/slash.go`。 |
 | 修改压缩或历史恢复 | `contextmgr/`、`agent/compact.go`、`runtime/compact.go`、`domain/message_surface.go`、`storage/sqlite/repository/compaction.go`、`runtime/persistence_sqlite_test.go`、`ui/tui/slash.go` 的 `/compact`。 |
 | 修改终端交互或渲染 | `ui/tui/`、`domain/turn_event.go`、`domain/tool.go`、`runtime/event_hub.go`；验证流式 Markdown、灰色运行状态、斜杠菜单、工具长输出、文件 diff 和窄屏布局。 |
-| 修改会话切换器 | `ui/tui/switcher.go`、`ui/tui/slash.go`、`ui/tui/model.go` 的 `handleKey`/`Update`、`ui/tui/client.go`、`runtime/session_tree.go`（`SessionEntry`）、`runtime/session.go`（`ListSessionEntries`）；验证 Tab 优先级、按目录分组、当前会话不可选、脉冲圆点、切换后沿用运行中轮次状态，并跑 `go test ./ui/tui -update-frames` 复查整帧排版。 |
+| 修改会话切换器 | `ui/tui/switcher.go`、`ui/tui/model.go` 的 `handleKey`/`Update`、`ui/tui/client.go`、`runtime/session_tree.go`（`SessionEntry`）、`runtime/session.go`（`ListSessionEntries`）；验证 Tab 优先级、按目录分组与子代理会话嵌套、当前会话的强调样式、当前会话运行中的脉冲圆点、切换后沿用运行中轮次状态，并跑 `go test ./ui/tui -update-frames` 复查整帧排版。 |
 | 修改跨进程会话占用 | `domain/repository.go`、`storage/sqlite/repository/session_lease.go`、SQL 迁移、`runtime/lease.go`、`runtime/runtime.go` 的 `startTurn`、`app/app.go`；验证占用冲突、心跳刷新、进程退出释放、过期接管和界面只读提示。 |
 | 修改 npm 发布 | `npm/package.json`、`npm/bin/egent.js`、`npm/packages/*/package.json`、`scripts/build-npm.sh`、`scripts/publish-npm.sh`、`.agents/skills/egent-npm-release/SKILL.md`、`README.md`；先跑 dry-run，再按平台子包、主包顺序发布；凭证通过 `EGENT_NPM_USERCONFIG` 指定的 `.npmrc` 传入，不写入全局 `~/.npmrc`；每轮发布结束后清理 `npm/packages/*/bin/` 与 `npm/*.tgz`。 |
 | 修改系统提示词或运行时上下文 | `prompts/`、`agent/react.go`、`llm/openai.go`、`llm/anthropic.go`、`contextmgr/estimate.go`、`app/`；验证 system/user 分流、AGENTS.md 顺序和 token 预算。 |

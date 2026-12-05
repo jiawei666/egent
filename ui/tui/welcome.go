@@ -59,6 +59,15 @@ type welcomeShortcut struct {
 	description string
 }
 
+const (
+	// welcomeShortcutGap 是按键列与说明之间的间隔。
+	welcomeShortcutGap = "  "
+	// welcomeShortcutGapWidth 是上面那段间隔的可见宽度。
+	welcomeShortcutGapWidth = 2
+	// welcomeShortcutBoxFrame 是方框边框和左右内边距占用的列数。
+	welcomeShortcutBoxFrame = 4
+)
+
 // welcomeShortcuts 按使用频率列出欢迎页展示的按键操作。
 var welcomeShortcuts = []welcomeShortcut{
 	{keys: "/", description: textWelcomeShortcutSlash},
@@ -70,38 +79,64 @@ var welcomeShortcuts = []welcomeShortcut{
 
 // welcomeShortcutBox 渲染欢迎页的快捷键方框；放不下时退回单行提示。
 //
-// 方框宽度跟输入卡片一致，左右边框正好和输入框对齐。
+// 方框只占内容需要的宽度并整体居中，不铺满输入卡片：说明文字本来就不多，
+// 撑满整行的大框会把欢迎页压得又空又偏。
 func (m *model) welcomeShortcutBox(width int) string {
-	box := m.renderWelcomeShortcutBox(width)
-	if lipgloss.Width(box) <= width {
-		return box
+	content := welcomeShortcutContentWidth()
+	if content+welcomeShortcutBoxFrame > width {
+		return centerWelcomeLines(
+			m.theme.faint.Render(truncateWelcomeText(textWelcomeHint, width)),
+			width,
+		)
 	}
-	return m.theme.faint.Render(truncateWelcomeText(textWelcomeHint, width))
+	return centerWelcomeLines(m.renderWelcomeShortcutBox(content), width)
 }
 
-// renderWelcomeShortcutBox 复用帮助面板的边框，渲染按键说明方框。
-func (m *model) renderWelcomeShortcutBox(width int) string {
+// welcomeShortcutContentWidth 返回快捷键方框正文的自然宽度。
+//
+// 取最长一行：按键列、间隔和说明。标题行比正文窄，按宽度居中排进方框。
+func welcomeShortcutContentWidth() int {
 	keysWidth := 0
 	for _, shortcut := range welcomeShortcuts {
 		keysWidth = max(keysWidth, lipgloss.Width(shortcut.keys))
 	}
-	// 边框占两列、左右内边距各占一列，内容按剩余宽度补齐。
-	inner := max(1, width-4)
+	content := 0
+	for _, shortcut := range welcomeShortcuts {
+		content = max(content, keysWidth+welcomeShortcutGapWidth+
+			lipgloss.Width(shortcut.description))
+	}
+	return content
+}
+
+// renderWelcomeShortcutBox 复用帮助面板的边框，按自然宽度渲染按键说明方框。
+func (m *model) renderWelcomeShortcutBox(contentWidth int) string {
+	contentWidth = max(1, contentWidth)
+	keysWidth := 0
+	for _, shortcut := range welcomeShortcuts {
+		keysWidth = max(keysWidth, lipgloss.Width(shortcut.keys))
+	}
 	lines := make([]string, 0, len(welcomeShortcuts)+1)
-	lines = append(lines, m.theme.muted.Bold(true).Render(textWelcomeShortcutsTitle))
+	lines = append(lines, m.welcomeShortcutTitle(contentWidth))
 	for _, shortcut := range welcomeShortcuts {
 		keys := m.theme.faint.Render(
 			fmt.Sprintf("%-*s", keysWidth, shortcut.keys),
 		)
 		description := m.theme.muted.Render(shortcut.description)
-		lines = append(lines, keys+"  "+description)
+		lines = append(lines, keys+welcomeShortcutGap+description)
 	}
 	for index, line := range lines {
-		if padding := inner - lipgloss.Width(line); padding > 0 {
+		if padding := contentWidth - lipgloss.Width(line); padding > 0 {
 			lines[index] = line + strings.Repeat(" ", padding)
 		}
 	}
 	return m.theme.help.Render(strings.Join(lines, "\n"))
+}
+
+// welcomeShortcutTitle 渲染方框内居中的标题行。
+func (m *model) welcomeShortcutTitle(contentWidth int) string {
+	title := m.theme.muted.Bold(true).Render(textWelcomeShortcutsTitle)
+	left := max(0, (contentWidth-lipgloss.Width(title))/2)
+	return strings.Repeat(" ", left) + title
 }
 
 // logoStyle 创建指定颜色的字标样式。

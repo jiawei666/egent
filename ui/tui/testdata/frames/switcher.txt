@@ -16,12 +16,12 @@
    2 tools                                                                       5.0s · 23:31
 
    Sessions · 2 projects
-      + New session
+       + New session
    /tmp/egent-test
-      接入会话切换器                                                current · 6 turns · 03-14
-   ›  修复 SQLITE_BUSY 重试                                                  11 turns · 03-13
+     • 接入会话切换器                                               current · 6 turns · 03-14
+   ›   修复 SQLITE_BUSY 重试                                                 11 turns · 03-13
    /tmp/notes
-    · 整理周报与结论                                                          2 turns · 03-12
+     • 整理周报与结论                                                         2 turns · 03-12
    ↑↓ select · Enter switch · Delete close · Esc dismiss
  ╭────────────────────────────────────────────────────────────────────────────────────────────╮
  │ Ask egent to do something…                                                                 │

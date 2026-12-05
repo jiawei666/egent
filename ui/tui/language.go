@@ -133,7 +133,6 @@ const (
 	textSlashCompactBusy       = "a turn is running, cannot compact context"
 	textSlashCommandBusySuffix = " (unavailable while running)"
 	textSlashCommandsBusyHint  = "system commands are unavailable while a turn runs"
-	textSlashCommandSubagent   = "browse main and sub agent sessions"
 	textSlashCommandExit       = "quit egent"
 	textSlashGroupSystem       = "system"
 	textSlashGroupSkill        = "skills"
@@ -141,14 +140,6 @@ const (
 	textSlashCompactDone       = "context compacted: %d messages → 1 summary (~%d → %d tokens)"
 	textSlashCompactNoHistory  = "recent history is too short to compact"
 	textSlashCompactFailed     = "compaction failed: %s"
-	textSlashSubagentTitle     = "Agent sessions"
-	textSlashSubagentsLoading  = "loading agent sessions…"
-	textSlashNoSubagents       = "no agent sessions to show"
-	textSlashSubagentsHint     = "· running · ↑↓ select · Enter switch · Esc close"
-	textSlashSubagentMain      = "main"
-	textSlashSubagentChild     = "sub"
-	textSlashSubagentRunning   = "running"
-	textSlashSubagentCurrent   = "current"
 
 	textSlashCommandModel          = "switch the running model (takes effect next turn)"
 	textSlashModelTitle            = "Select model"
@@ -176,7 +167,12 @@ const (
 	textSwitcherClosedFormat     = "closed session %s"
 	textSwitcherCurrent          = "current"
 	textSwitcherTurnCount        = "%d turns"
-	textSessionRunningMark       = "·"
+	textSwitcherTagSeparator     = " · "
+	// textSwitcherBranch 是子代理会话行的树形分支。
+	textSwitcherBranch = "└"
+	// textSessionRunningMark 是会话行的运行中标记，沿用工具行的圆点，
+	// 两处大小一致。
+	textSessionRunningMark       = textToolRunningGlyph
 	textSessionStatusBlank       = " "
 	textSwitcherUnknownDirectory = "unknown directory"
 	textSessionOccupiedLine      = "another process holds this session (pid %d)"

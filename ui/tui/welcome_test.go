@@ -41,32 +41,44 @@ func TestWelcomeLogoAdaptsToWidth(t *testing.T) {
 	assertWelcomeWidth(t, narrow, 18)
 }
 
-// TestWelcomeShortcutBoxAlignsWithComposer 验证快捷键方框和输入卡片左右对齐。
+// TestWelcomeShortcutBoxIsCentered 验证快捷键方框按内容宽度居中展示。
 //
-// 两者共用 composerLayout 的缩进和宽度，边框要落在同一列，否则欢迎页看起来
-// 是「飘在中间的一块」。
-func TestWelcomeShortcutBoxAlignsWithComposer(t *testing.T) {
-	for _, width := range []int{120, 96, 60, 44, 30} {
+// 方框不再铺满输入卡片：宽度取内容自然宽度，左右留白相等，居中排在页面
+// 中间；终端太窄时退回居中的单行提示。
+func TestWelcomeShortcutBoxIsCentered(t *testing.T) {
+	for _, width := range []int{120, 96, 60, 44} {
 		current := testModel(t)
 		current.width = width
 		current.height = 30
 		current.relayout()
 
 		welcome := ansi.Strip(current.welcomeView(width))
-		if !strings.Contains(welcome, "╭") {
-			// 太窄时方框退回单行提示，没有边框可比。
-			continue
-		}
-		welcomeTop := welcomeEdgeLine(t, welcome, "╭")
-		cardTop := welcomeEdgeLine(t, ansi.Strip(current.composerFrame()), "╭")
-		if welcomeTop.indent != cardTop.indent || welcomeTop.width != cardTop.width {
+		boxTop := welcomeEdgeLine(t, welcome, "╭")
+		if want := welcomeShortcutContentWidth() + welcomeShortcutBoxFrame; boxTop.width != want {
 			t.Fatalf(
-				"width %d: shortcut box indent=%d width=%d, composer indent=%d width=%d",
+				"width %d: shortcut box width = %d, want natural width %d",
 				width,
-				welcomeTop.indent,
-				welcomeTop.width,
-				cardTop.indent,
-				cardTop.width,
+				boxTop.width,
+				want,
+			)
+		}
+		left := boxTop.indent
+		right := width - boxTop.indent - boxTop.width
+		if left-right > 1 || right-left > 1 {
+			t.Fatalf(
+				"width %d: shortcut box left=%d right=%d, want centered",
+				width,
+				left,
+				right,
+			)
+		}
+		card := welcomeEdgeLine(t, ansi.Strip(current.composerFrame()), "╭")
+		if boxTop.width >= card.width {
+			t.Fatalf(
+				"width %d: shortcut box width = %d, want narrower than the composer card %d",
+				width,
+				boxTop.width,
+				card.width,
 			)
 		}
 	}

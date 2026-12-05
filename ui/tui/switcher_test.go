@@ -760,7 +760,6 @@ func TestSwitcherHoldsSwitchedSession(t *testing.T) {
 		},
 		subscription: subscription,
 		entry:        runtime.SessionEntry{Session: domain.Session{ID: "session-a"}},
-		target:       resumeFromSwitcher,
 	})
 	current = updated.(*model)
 	current = runBatch(t, current, command)
@@ -924,5 +923,151 @@ func TestNewSessionRetitlesWindow(t *testing.T) {
 	}
 	if !hasWindowTitleCommand(t, command) {
 		t.Fatal("new session must retitle the terminal window")
+	}
+}
+
+// TestSwitcherNestsSubagentSessions 验证子代理会话挂在所属主会话下面。
+func TestSwitcherNestsSubagentSessions(t *testing.T) {
+	current := testModel(t)
+	current.switcherOpen = true
+	current.workingDirectory = "/work/alpha"
+	current.switcherEntries = []runtime.SessionEntry{
+		{Session: domain.Session{ID: "main-a", Title: "main task", WorkingDir: "/work/alpha", TurnCount: 2}},
+		{Session: domain.Session{ID: "child-a", Title: "sub_read", WorkingDir: "/work/alpha", TurnCount: 1, ParentSessionID: "main-a"}},
+		{Session: domain.Session{ID: "other", Title: "other task", WorkingDir: "/work/alpha", TurnCount: 3}},
+	}
+
+	rows := current.switcherLayoutRows()
+	depth := make(map[string]int, len(rows))
+	for _, row := range rows {
+		if row.header == "" {
+			depth[current.switcherEntries[row.index].Session.ID] = row.depth
+		}
+	}
+	if depth["main-a"] != 0 || depth["other"] != 0 || depth["child-a"] != 1 {
+		t.Fatalf("depths = %#v, want only the child nested", depth)
+	}
+
+	// 子会话紧跟主会话，不能排到别的会话后面。
+	order := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.header == "" {
+			order = append(order, current.switcherEntries[row.index].Session.ID)
+		}
+	}
+	if strings.Join(order, ",") != "main-a,child-a,other" {
+		t.Fatalf("order = %v, want child right below its parent", order)
+	}
+
+	menu := ansi.Strip(current.switcherView(current.width))
+	if !strings.Contains(menu, textSwitcherBranch+" sub_read") {
+		t.Fatalf("switcher = %q, want the child indented with a branch", menu)
+	}
+	// 方向键顺序走界面顺序：主会话后面就是它的子会话。
+	current.ensureSwitcherSelection()
+	if current.switcherSelectionID != "main-a" {
+		t.Fatalf("selection = %q, want main-a", current.switcherSelectionID)
+	}
+	current.moveSwitcherSelection(1)
+	if current.switcherSelectionID != "child-a" {
+		t.Fatalf("selection = %q, want child-a", current.switcherSelectionID)
+	}
+}
+
+// TestSwitcherEmphasizesCurrentSession 验证当前会话用强调色标出，不再整行压暗。
+func TestSwitcherEmphasizesCurrentSession(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.switcherOpen = true
+	current.switcherEntries = []runtime.SessionEntry{
+		{Session: domain.Session{ID: "session-test", Title: "current task", TurnCount: 2}},
+		{Session: domain.Session{ID: "other", Title: "other task", TurnCount: 3}},
+	}
+	current.theme = newTheme()
+
+	view := current.switcherView(current.width)
+	if !strings.Contains(view, current.theme.directory.Render("current task")) {
+		t.Fatalf("switcher = %q, want the current title in accent", view)
+	}
+	if strings.Contains(view, current.theme.faint.Render("current task")) {
+		t.Fatalf("switcher = %q, want the current row not dimmed", view)
+	}
+	if !strings.Contains(
+		view,
+		current.theme.directory.Bold(true).Render(textSwitcherCurrent),
+	) {
+		t.Fatalf("switcher = %q, want the current tag in bold accent", view)
+	}
+	// 其他会话保持弱化，当前会话才有视觉差异。
+	if !strings.Contains(view, current.theme.muted.Render("other task")) {
+		t.Fatalf("switcher = %q, want other sessions muted", view)
+	}
+}
+
+// TestSwitcherSwitchesIntoSubagentSession 验证切换器可以进入子代理会话。
+func TestSwitcherSwitchesIntoSubagentSession(t *testing.T) {
+	client := &slashTestClient{
+		sessions: []domain.Session{
+			{ID: "session-main", Title: "main task", AgentType: domain.AgentTypeMain, TurnCount: 2},
+			{
+				ID:              "child-a",
+				Title:           "sub_read login",
+				AgentType:       domain.AgentTypeSub,
+				TurnCount:       1,
+				ParentSessionID: "session-main",
+			},
+		},
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{
+				ID:              "child-a",
+				Title:           "sub_read login",
+				AgentType:       domain.AgentTypeSub,
+				ParentSessionID: "session-main",
+			},
+			Messages: []domain.Message{{
+				ID:        "child-message",
+				Role:      domain.RoleUser,
+				Parts:     []domain.ContentPart{domain.TextPart{Text: "child question"}},
+				CreatedAt: time.Now(),
+			}},
+		},
+		manager: runtime.NewManager(),
+	}
+	current := testModel(t)
+	current.client = client
+	t.Cleanup(current.close)
+
+	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyTab})
+	current = updated.(*model)
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	// 默认选中第一个顶层会话，向下移动到它名下的子代理会话。
+	if current.switcherSelectionID != "session-main" {
+		t.Fatalf("selection = %q, want session-main", current.switcherSelectionID)
+	}
+	updated, _ = current.Update(tea.KeyMsg{Type: tea.KeyDown})
+	current = updated.(*model)
+	if current.switcherSelectionID != "child-a" {
+		t.Fatalf("selection = %q, want child-a", current.switcherSelectionID)
+	}
+
+	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatal("回车没有返回切换命令")
+	}
+	updated, _ = current.Update(command())
+	current = updated.(*model)
+	if current.sessionID != "child-a" {
+		t.Fatalf("session = %q, want child-a", current.sessionID)
+	}
+	if current.agentType != domain.AgentTypeSub {
+		t.Fatalf("agent type = %q, want sub", current.agentType)
+	}
+	if transcript := plainTranscript(current); !strings.Contains(transcript, "child question") {
+		t.Fatalf("transcript = %q, want child history", transcript)
+	}
+	if current.switcherOpen {
+		t.Fatal("切换成功后切换器应关闭")
 	}
 }

@@ -114,6 +114,13 @@ type model struct {
 	blockIndex map[string]*block
 	// nextBlockID 分配用户提示等块的序号。
 	nextBlockID int
+	// blockAdds 是已追加过的块总数，只增不减。
+	//
+	// 指纹不能只看当前块数：到达展示上限后追加一块会同时丢弃一块，被丢弃的
+	// 块 revision 恰好是 1 时，块数与 revision 之和的净变化为 0，指纹不变就
+	// 不会重建 transcript，新块（例如刚确认插入的插话）要等到下一次 revision
+	// 变化才出现。用单调计数保证每次追加都改变指纹。
+	blockAdds int64
 
 	// events 是会话订阅事件通道。
 	events <-chan runtime.SessionEvent
@@ -183,10 +190,6 @@ type model struct {
 	slashCommands []slashCommand
 	// slashSelection 是斜杠命令菜单的选中项。
 	slashSelection int
-	// sessionChoices 是子代理会话列表中的会话及其轮次状态。
-	sessionChoices []runtime.SessionEntry
-	// sessionSelection 是子代理会话列表的选中项。
-	sessionSelection int
 	// skills 是本次启动的技能目录，用于展开 / 点名的技能正文。
 	skills *skills.Catalog
 	// skillChoices 是斜杠菜单“技能”分组中的技能清单。
@@ -203,8 +206,6 @@ type model struct {
 	mcpTools int
 	// mcpFailures 是未连接成功的 MCP 服务器说明。
 	mcpFailures []string
-	// sessionError 是子代理会话列表的加载或操作错误。
-	sessionError error
 
 	// switcherOpen 表示会话切换器面板已经打开。
 	switcherOpen bool
@@ -401,14 +402,6 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 
-	case subagentsLoadedMessage:
-		m.handleSubagentsLoaded(message)
-		m.relayout()
-		if m.subagentMenuVisible() {
-			return m, subagentRefreshTick()
-		}
-		return m, nil
-
 	case quitConfirmExpiredMessage:
 		if !m.quitPending || message.seq != m.quitPendingSeq {
 			return m, nil
@@ -449,12 +442,6 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionHoldMessage:
 		command := m.handleSessionHold(message)
 		return m, command
-
-	case subagentRefreshMessage:
-		if !m.subagentMenuVisible() {
-			return m, nil
-		}
-		return m, m.loadSubagentTreeCommand()
 
 	case compactionDoneMessage:
 		m.handleCompactionDone(message)
@@ -1856,6 +1843,7 @@ func (m *model) findBlock(key string) *block {
 
 // addBlock 追加 transcript 块并建立索引。
 func (m *model) addBlock(value *block) {
+	m.blockAdds++
 	m.blocks = append(m.blocks, value)
 	if m.blockIndex == nil {
 		m.blockIndex = make(map[string]*block)
@@ -1943,12 +1931,13 @@ func (m *model) refreshViewport() {
 	m.scrollToBottom = false
 }
 
-// contentSignature 返回滚动内容的指纹：宽度、块数量和每块的内容版本。
+// contentSignature 返回滚动内容的指纹：宽度、累计追加块数和每块的内容版本。
 //
-// 只看这几项就足以判断要不要重建：块内改动都会让 revision 递增，宽度变化
-// 会改变排版，块增删会改变数量。
+// 块内改动都会让 revision 递增，宽度变化会改变排版，追加块会改变累计计数。
+// 累计计数不能用当前块数替代：块数会停在上限，追加与丢弃在同一帧里互相
+// 抵消，指纹不变就把新块吞掉了。
 func (m *model) contentSignature() int64 {
-	signature := int64(m.width)*1_000_003 + int64(len(m.blocks))
+	signature := int64(m.width)*1_000_003 + m.blockAdds*1_000_033
 	for _, current := range m.blocks {
 		signature += int64(current.revision)
 	}

@@ -300,10 +300,10 @@ func TestTabOpensSwitcherAndSwitchesSession(t *testing.T) {
 	if current.switcherLoading {
 		t.Fatal("加载完成后切换器仍处于加载状态")
 	}
-	if len(current.switcherEntries) != 2 {
-		t.Fatalf("switcher entries = %#v, want current and history", current.switcherEntries)
+	if len(current.switcherEntries) != 3 {
+		t.Fatalf("switcher entries = %#v, want current, its child and history", current.switcherEntries)
 	}
-	if current.switcherEntries[1].Session.ID != "session-history" {
+	if current.switcherEntries[2].Session.ID != "session-history" {
 		t.Fatalf("switcher entries = %#v, want history last", current.switcherEntries)
 	}
 	// 当前会话只能看不能选，选中项落在唯一可切换的会话上。
@@ -311,7 +311,14 @@ func TestTabOpensSwitcherAndSwitchesSession(t *testing.T) {
 		t.Fatalf("selection = %q, want session-history", current.switcherSelectionID)
 	}
 	menu := ansi.Strip(current.switcherView(current.width))
-	for _, want := range []string{textSwitcherTitle, "/tmp/egent-test", "/work/notes", "old work", textSwitcherCurrent} {
+	for _, want := range []string{
+		textSwitcherTitle,
+		"/tmp/egent-test",
+		"/work/notes",
+		"old work",
+		textSwitcherCurrent,
+		textSwitcherBranch,
+	} {
 		if !strings.Contains(menu, want) {
 			t.Fatalf("switcher = %q, want %q", menu, want)
 		}
@@ -505,21 +512,30 @@ func TestSwitcherArrowSelectionSkipsCurrentSession(t *testing.T) {
 	}
 }
 
-// TestSwitcherRunningMarkUsesAccent 验证运行中的会话用主题强调色标记，空闲留白。
-func TestSwitcherRunningMarkUsesAccent(t *testing.T) {
+// TestSwitcherRunningMarkPulses 验证运行中的会话用呼吸的实心圆点标记，空闲留白。
+func TestSwitcherRunningMarkPulses(t *testing.T) {
 	forceTrueColor(t)
 	current := testModel(t)
 	entry := runtime.SessionEntry{
 		Session: domain.Session{ID: "session-a", Title: "A", TurnCount: 1},
 		Status:  runtime.TurnRunning,
 	}
-	if got := fmt.Sprint(current.theme.running.GetForeground()); got !=
-		current.theme.colors.accent {
-		t.Fatalf("running mark color = %q, want theme accent %q", got, current.theme.colors.accent)
+	if textSessionRunningMark != textToolRunningGlyph {
+		t.Fatalf(
+			"running mark = %q, want the same dot as tool rows %q",
+			textSessionRunningMark,
+			textToolRunningGlyph,
+		)
 	}
 	if mark := current.switcherStatus(entry); mark !=
-		current.theme.running.Render(textSessionRunningMark) {
-		t.Fatalf("mark = %q, want accent-colored dot", mark)
+		current.runDotStyle().Render(textSessionRunningMark) {
+		t.Fatalf("mark = %q, want the breathing run dot", mark)
+	}
+	// 呼吸相位变化时颜色跟着变，跑起来才看得出是动画。
+	before := current.switcherStatus(entry)
+	current.runStep += runDotLevels() / 2
+	if after := current.switcherStatus(entry); after == before {
+		t.Fatalf("mark = %q, want it to change with the pulse phase", after)
 	}
 	// 空闲会话不画占位符号。
 	if mark := current.switcherStatus(runtime.SessionEntry{
@@ -527,10 +543,10 @@ func TestSwitcherRunningMarkUsesAccent(t *testing.T) {
 	}); mark != textSessionStatusBlank {
 		t.Fatalf("idle mark = %q, want blank status cell", mark)
 	}
-	// 当前会话整行暗色，也不显示运行状态。
+	// 当前会话运行中同样显示运行状态：正在跑和能不能选是两件事。
 	current.sessionID = "session-a"
-	if mark := current.switcherStatus(entry); mark != textSessionStatusBlank {
-		t.Fatalf("current mark = %q, want blank status cell", mark)
+	if mark := current.switcherStatus(entry); mark == textSessionStatusBlank {
+		t.Fatal("current mark = blank, want running status for the current session")
 	}
 }
 
@@ -976,169 +992,11 @@ func TestSlashUnavailableCommandShowsOwnNotice(t *testing.T) {
 	}
 }
 
-// TestSlashSubagentListsMainAndChildSessions 验证 /subagent 列出根主会话和
-// 挂载在根会话下的全部子代理会话。
-func TestSlashSubagentListsMainAndChildSessions(t *testing.T) {
-	client := &slashTestClient{
-		sessions: []domain.Session{
-			{
-				ID:        "session-test",
-				Title:     "current",
-				AgentType: domain.AgentTypeMain,
-				TurnCount: 3,
-			},
-			{
-				ID:              "child-a",
-				Title:           "sub_read login",
-				AgentType:       domain.AgentTypeSub,
-				TurnCount:       1,
-				ParentSessionID: "session-test",
-			},
-			{
-				ID:              "child-b",
-				Title:           "sub_other session",
-				AgentType:       domain.AgentTypeSub,
-				TurnCount:       1,
-				ParentSessionID: "other-session",
-			},
-			{ID: "unrelated", Title: "old work", TurnCount: 2},
-		},
-	}
-	current := testModel(t)
-	current.client = client
-
-	current.composer.SetValue("/subagent")
-	current.composer.CursorEnd()
-	current.syncSlashMenu()
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
-	if command == nil {
-		t.Fatal("/subagent returned nil load command")
-	}
-	if current.slashMode != slashMenuSubagentsLoading {
-		t.Fatalf("slash mode = %d, want subagents loading", current.slashMode)
-	}
-
-	updated, _ = current.Update(command())
-	current = updated.(*model)
-	if current.slashMode != slashMenuSubagents {
-		t.Fatalf("slash mode = %d, want subagents list", current.slashMode)
-	}
-	if len(current.sessionChoices) != 2 ||
-		current.sessionChoices[0].Session.ID != "session-test" ||
-		current.sessionChoices[1].Session.ID != "child-a" {
-		t.Fatalf(
-			"subagent choices = %#v, want main and its child",
-			current.sessionChoices,
-		)
-	}
-	menu := ansi.Strip(current.slashMenuView(current.width))
-	for _, want := range []string{
-		textSlashSubagentTitle,
-		"current",
-		"sub_read login",
-		textSlashSubagentMain,
-	} {
-		if !strings.Contains(menu, want) {
-			t.Fatalf("subagent menu = %q, want %q", menu, want)
-		}
-	}
-}
-
-// TestSlashSubagentMenuShowsRunningState 验证子代理行用实心圆点标记运行中的会话。
-func TestSlashSubagentMenuShowsRunningState(t *testing.T) {
-	current := testModel(t)
-	current.slashMode = slashMenuSubagents
-	current.sessionChoices = []runtime.SessionEntry{
-		{Session: domain.Session{
-			ID:        "session-test",
-			Title:     "main task",
-			AgentType: domain.AgentTypeMain,
-		}},
-		{
-			Session: domain.Session{
-				ID:              "child-a",
-				Title:           "sub_working",
-				AgentType:       domain.AgentTypeSub,
-				ParentSessionID: "session-test",
-			},
-			Status: runtime.TurnRunning,
-		},
-	}
-
-	menu := ansi.Strip(current.slashMenuView(current.width))
-	if !strings.Contains(menu, textSessionRunningMark) ||
-		!strings.Contains(menu, textSlashSubagentRunning) {
-		t.Fatalf("subagent menu = %q, want running mark and label", menu)
-	}
-	if strings.Contains(menu, "○") || strings.Contains(menu, "●") {
-		t.Fatalf("subagent menu = %q, want no circle marks", menu)
-	}
-
-	indent, _, contentWidth := composerLayout(current.width)
-	prefixWidth := min(indent+2, current.width-1)
-	menuWidth := max(1, min(contentWidth, current.width-prefixWidth))
-	for _, line := range strings.Split(current.slashMenuView(current.width), "\n") {
-		if !strings.Contains(ansi.Strip(line), "›") {
-			continue
-		}
-		if width := ansi.StringWidth(line); width != prefixWidth+menuWidth {
-			t.Fatalf(
-				"selected subagent row width = %d, want %d",
-				width,
-				prefixWidth+menuWidth,
-			)
-		}
-	}
-}
-
-// TestSlashSubagentFromChildShowsMain 验证从子代理会话打开列表仍能看到主会话。
-func TestSlashSubagentFromChildShowsMain(t *testing.T) {
-	client := &slashTestClient{
-		tree: []runtime.SessionEntry{
-			{Session: domain.Session{
-				ID:        "session-main",
-				Title:     "main task",
-				AgentType: domain.AgentTypeMain,
-			}},
-			{Session: domain.Session{
-				ID:              "child-a",
-				Title:           "sub_work",
-				AgentType:       domain.AgentTypeSub,
-				ParentSessionID: "session-main",
-			}},
-		},
-	}
-	current := testModel(t)
-	current.sessionID = "child-a"
-	current.agentType = domain.AgentTypeSub
-	current.client = client
-
-	current.composer.SetValue("/subagent")
-	current.composer.CursorEnd()
-	current.syncSlashMenu()
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
-	if command == nil {
-		t.Fatal("/subagent returned nil load command")
-	}
-	updated, _ = current.Update(command())
-	current = updated.(*model)
-	if len(current.sessionChoices) != 2 ||
-		current.sessionChoices[0].Session.ID != "session-main" {
-		t.Fatalf(
-			"subagent choices = %#v, want main first",
-			current.sessionChoices,
-		)
-	}
-	menu := ansi.Strip(current.slashMenuView(current.width))
-	if !strings.Contains(menu, "main task") {
-		t.Fatalf("subagent menu = %q, want main session", menu)
-	}
-}
-
-// TestSwitcherFiltersSubagentAndEmptySessions 验证切换器只列顶层且有内容的会话。
-func TestSwitcherFiltersSubagentAndEmptySessions(t *testing.T) {
+// TestSwitcherKeepsSubagentSessions 验证切换器保留子代理会话，只过滤空会话。
+//
+// 子代理列表并进切换器后，子会话必须留在列表里：它由布局挂到所属主会话
+// 下面，而不是被当成重复项剔掉。
+func TestSwitcherKeepsSubagentSessions(t *testing.T) {
 	client := &slashTestClient{
 		sessions: []domain.Session{
 			{
@@ -1162,91 +1020,17 @@ func TestSwitcherFiltersSubagentAndEmptySessions(t *testing.T) {
 	}
 	updated, _ = current.Update(command())
 	current = updated.(*model)
-	if len(current.switcherEntries) != 1 ||
-		current.switcherEntries[0].Session.ID != "normal" {
+	if len(current.switcherEntries) != 2 ||
+		current.switcherEntries[0].Session.ID != "child-a" ||
+		current.switcherEntries[1].Session.ID != "normal" {
 		t.Fatalf(
-			"switcher entries = %#v, want 子会话与空会话被过滤",
+			"switcher entries = %#v, want 子会话保留、空会话被过滤",
 			current.switcherEntries,
 		)
 	}
-	if current.switcherSelectionID != "normal" {
-		t.Fatalf("selection = %q, want normal", current.switcherSelectionID)
-	}
-}
-
-// TestSlashSubagentResumesChildSession 验证 /subagent 列表可以选中并进入
-// 子代理会话。
-func TestSlashSubagentResumesChildSession(t *testing.T) {
-	client := &slashTestClient{
-		sessions: []domain.Session{
-			{
-				ID:              "child-a",
-				Title:           "sub_read login",
-				AgentType:       domain.AgentTypeSub,
-				TurnCount:       1,
-				ParentSessionID: "session-test",
-			},
-		},
-		snapshot: runtime.SessionSnapshot{
-			Session: domain.Session{
-				ID:    "child-a",
-				Title: "sub_read login",
-			},
-			Messages: []domain.Message{
-				{
-					ID:        "child-message",
-					Role:      domain.RoleUser,
-					Parts:     []domain.ContentPart{domain.TextPart{Text: "child question"}},
-					CreatedAt: time.Now(),
-				},
-			},
-		},
-		manager: runtime.NewManager(),
-	}
-	current := testModel(t)
-	current.client = client
-	t.Cleanup(current.close)
-
-	current.composer.SetValue("/subagent")
-	current.composer.CursorEnd()
-	current.syncSlashMenu()
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
-	if command == nil {
-		t.Fatal("/subagent returned nil load command")
-	}
-	updated, _ = current.Update(command())
-	current = updated.(*model)
-	if len(current.sessionChoices) != 2 {
-		t.Fatalf(
-			"subagent choices = %#v, want main and child",
-			current.sessionChoices,
-		)
-	}
-	// 根主会话排在第一行，向下移动到子会话后再进入。
-	if !current.moveSlashSelection(1) {
-		t.Fatal("moveSlashSelection() = false, want movable subagent list")
-	}
-
-	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
-	if command == nil || current.slashMode != slashMenuResuming {
-		t.Fatalf(
-			"subagent enter command = %v mode = %d, want resuming",
-			command,
-			current.slashMode,
-		)
-	}
-	updated, _ = current.Update(command())
-	current = updated.(*model)
-	if current.sessionID != "child-a" {
-		t.Fatalf("session = %q, want child session", current.sessionID)
-	}
-	if current.slashMode != slashMenuHidden {
-		t.Fatalf("slash mode = %d, want closed after resume", current.slashMode)
-	}
-	if transcript := plainTranscript(current); !strings.Contains(transcript, "child question") {
-		t.Fatalf("transcript = %q, want child history", transcript)
+	// 父会话不在加载范围内，子会话退回顶层，仍可选。
+	if current.switcherSelectionID != "child-a" {
+		t.Fatalf("selection = %q, want child-a", current.switcherSelectionID)
 	}
 }
 
@@ -1470,13 +1254,11 @@ func TestSlashMenuAllowsTypingToFilter(t *testing.T) {
 	}
 }
 
-// TestSessionSelectorSwallowsTyping 验证会话选择器仍然拦截普通输入。
-func TestSessionSelectorSwallowsTyping(t *testing.T) {
+// TestModelSelectorSwallowsTyping 验证模型选择器仍然拦截普通输入。
+func TestModelSelectorSwallowsTyping(t *testing.T) {
 	current := testModel(t)
-	current.slashMode = slashMenuSubagents
-	current.sessionChoices = []runtime.SessionEntry{
-		{Session: domain.Session{ID: "a", Title: "one", TurnCount: 1}},
-	}
+	current.slashMode = slashMenuModels
+	current.modelChoices = []string{"gpt-5.2-codex"}
 
 	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	current = updated.(*model)

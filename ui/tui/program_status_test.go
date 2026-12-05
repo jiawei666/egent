@@ -369,7 +369,6 @@ func TestSessionSwitchRetitlesWindow(t *testing.T) {
 		},
 		subscription: subscription,
 		entry:        runtime.SessionEntry{Session: domain.Session{ID: "session-b"}},
-		target:       resumeFromSwitcher,
 	})
 	current = updated.(*model)
 

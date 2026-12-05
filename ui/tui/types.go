@@ -140,14 +140,6 @@ type sessionClosedMessage struct {
 	generation uint64
 }
 
-// subagentsLoadedMessage 是子代理会话树的异步加载结果。
-type subagentsLoadedMessage struct {
-	// entries 是主会话和全部未关闭子会话及其轮次状态。
-	entries []runtime.SessionEntry
-	// err 是加载失败原因。
-	err error
-}
-
 // switcherLoadedMessage 是会话切换器的异步加载结果。
 type switcherLoadedMessage struct {
 	// entries 是本进程视角的会话列表，按最近更新时间倒序。
@@ -197,9 +189,6 @@ type occupancyLoadedMessage struct {
 	err error
 }
 
-// subagentRefreshMessage 触发子代理列表的下一次状态刷新。
-type subagentRefreshMessage struct{}
-
 // compactionDoneMessage 是主动压缩上下文的异步结果。
 type compactionDoneMessage struct {
 	// compaction 是本次生成的检查点；为空表示历史已在目标范围内。
@@ -222,16 +211,6 @@ type sessionReadyMessage struct {
 	err error
 }
 
-// resumeTarget 标识发起会话切换的界面入口，用于失败时回到原处。
-type resumeTarget int
-
-const (
-	// resumeFromSwitcher 表示从会话切换器切换会话。
-	resumeFromSwitcher resumeTarget = iota
-	// resumeFromSubagent 表示从子代理会话列表切换会话。
-	resumeFromSubagent
-)
-
 // sessionResumedMessage 是会话切换结果。
 type sessionResumedMessage struct {
 	// snapshot 是会话元数据和用于重绘的原始消息。
@@ -240,8 +219,6 @@ type sessionResumedMessage struct {
 	subscription *runtime.SessionSubscription
 	// entry 是被切换会话在列表中的轮次状态。
 	entry runtime.SessionEntry
-	// target 是发起切换的界面入口。
-	target resumeTarget
 	// err 是切换失败原因。
 	err error
 }

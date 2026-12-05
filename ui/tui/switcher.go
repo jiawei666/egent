@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
@@ -30,6 +31,11 @@ const (
 	switcherWideMetaWidth = 40
 	// switcherNoticeLinger 是切换器临时提示的展示时长。
 	switcherNoticeLinger = 2 * time.Second
+	// switcherCursorMark 是选中行行首的选择光标。
+	switcherCursorMark = "›"
+	// switcherLeadWidth 是会话行标题前的固定列数：光标与状态格各占一格，
+	// 中间和后面各留一个空格。
+	switcherLeadWidth = 4
 )
 
 // switcherRow 是切换器面板中的一行：目录标题或会话项。
@@ -38,6 +44,8 @@ type switcherRow struct {
 	header string
 	// index 是会话在切换器列表中的下标，分组行不使用。
 	index int
+	// depth 是会话在目录内的层级：0 是主会话，1 是它下面的子代理会话。
+	depth int
 	// current 表示该分组是当前会话所在的项目目录。
 	current bool
 }
@@ -236,18 +244,16 @@ func (m *model) handleSwitcherLoaded(message switcherLoadedMessage) tea.Cmd {
 	return switcherRefreshTick()
 }
 
-// switcherCandidates 过滤出切换器展示的顶层会话。
+// switcherCandidates 过滤出切换器展示的会话。
 //
-// 子代理会话属于所属主会话，仍走 /subagent；没有轮次的空会话在列表里没有
-// 内容可看，但当前会话始终保留，保证列表里能看到自己的运行状态。
+// 子代理会话保留下来，由布局把它们挂在所属主会话下面；没有轮次的空会话
+// 在列表里没有内容可看，但当前会话始终保留，保证列表里能看到自己的运行
+// 状态。
 func (m *model) switcherCandidates(
 	entries []runtime.SessionEntry,
 ) []runtime.SessionEntry {
 	candidates := make([]runtime.SessionEntry, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Session.ParentSessionID != "" {
-			continue
-		}
 		if entry.Session.TurnCount == 0 && entry.Session.ID != m.sessionID {
 			continue
 		}
@@ -303,12 +309,32 @@ func (m *model) ensureSwitcherSelection() {
 			return
 		}
 	}
-	// 默认停在界面上第一个会话，而不是顶部的"新建会话"。
+	// 默认停在界面上第一个顶层会话，而不是顶部的"新建会话"，也不是当前
+	// 会话名下的子代理会话：刚打开面板时视线落在下一条主会话上更自然。
+	if id := m.switcherFirstTopLevelID(); id != "" {
+		m.switcherSelectionID = id
+		return
+	}
+	// 只剩子代理会话可选时退一步，至少能切过去。
 	if len(order) > 1 {
 		m.switcherSelectionID = order[1]
 		return
 	}
 	m.switcherSelectionID = order[0]
+}
+
+// switcherFirstTopLevelID 返回界面上第一个可选的主会话标识。
+func (m *model) switcherFirstTopLevelID() string {
+	for _, row := range m.switcherLayoutRows() {
+		if row.header != "" || row.depth > 0 {
+			continue
+		}
+		entry := m.switcherEntries[row.index]
+		if m.switcherSelectableEntry(entry) {
+			return entry.Session.ID
+		}
+	}
+	return ""
 }
 
 // switcherSelectable 报告下标对应的会话是否可以切换。
@@ -357,7 +383,7 @@ func (m *model) acceptSwitcherSelection() tea.Cmd {
 	entry := m.switcherEntries[index]
 	m.switcherSwitching = true
 	m.switcherError = nil
-	return m.switchSessionCommand(entry, resumeFromSwitcher)
+	return m.switchSessionCommand(entry)
 }
 
 // closeSwitcherSelection 关闭选中的会话；它随后会从列表中消失。
@@ -506,13 +532,12 @@ func (m *model) switcherView(width int) string {
 //
 // "新建会话"固定在第一行、不参与滚动，选中项始终留在可见范围内。
 func (m *model) switcherRowsView(prefix string, width int) []string {
-	newSessionLine := m.sessionChoiceLine(
+	newSessionLine := m.switcherTextLine(
 		prefix,
 		textSessionStatusBlank,
 		textSwitcherNewSession,
 		width,
 		m.switcherSelectionID == switcherNewSessionID,
-		false,
 	)
 	rows := m.switcherLayoutRows()
 	selected := m.switcherSelectedIndex()
@@ -528,7 +553,7 @@ func (m *model) switcherRowsView(prefix string, width int) []string {
 	if len(rows) > visible {
 		start = min(max(0, selectedLine-visible/2), len(rows)-visible)
 		// 不要把一组会话的目录标题切在窗口上方。
-		if start > 0 && rows[start].header == "" && rows[start-1].header != "" {
+		if start > 1 && rows[start].header == "" && rows[start-1].header != "" {
 			start--
 		}
 	}
@@ -546,14 +571,12 @@ func (m *model) switcherRowsView(prefix string, width int) []string {
 			continue
 		}
 		entry := m.switcherEntries[row.index]
-		body := m.switcherEntryText(entry, width)
-		lines = append(lines, m.sessionChoiceLine(
+		lines = append(lines, m.switcherSessionLine(
 			prefix,
-			m.switcherStatus(entry),
-			body,
+			entry,
+			m.switcherRowText(entry, row.depth, width),
 			width,
 			row.index == selected,
-			entry.Session.ID == m.sessionID,
 		))
 	}
 	return append([]string{newSessionLine}, lines...)
@@ -563,11 +586,32 @@ func (m *model) switcherRowsView(prefix string, width int) []string {
 //
 // 会话按更新时间倒序，同一目录的会话可能被别的目录隔开，因此先按目录归组
 // 再展开：每个目录只出现一个标题，组的顺序取该目录最近一次出现的位置。
+// 子代理会话紧跟在所属主会话后面，缩进一层；父会话不在本次加载范围内时
+// 退回顶层，免得它从列表里消失。
 func (m *model) switcherLayoutRows() []switcherRow {
+	indexByID := make(map[string]int, len(m.switcherEntries))
+	for index, entry := range m.switcherEntries {
+		indexByID[entry.Session.ID] = index
+	}
+	children := make(map[string][]int, 4)
+	topLevel := make([]int, 0, len(m.switcherEntries))
+	for index, entry := range m.switcherEntries {
+		parent := entry.Session.ParentSessionID
+		if parent == "" || parent == entry.Session.ID {
+			topLevel = append(topLevel, index)
+			continue
+		}
+		if _, exists := indexByID[parent]; !exists {
+			topLevel = append(topLevel, index)
+			continue
+		}
+		children[parent] = append(children[parent], index)
+	}
+
 	order := make([]string, 0, 4)
 	groups := make(map[string][]int, 4)
-	for index, entry := range m.switcherEntries {
-		directory := strings.TrimSpace(entry.Session.WorkingDir)
+	for _, index := range topLevel {
+		directory := strings.TrimSpace(m.switcherEntries[index].Session.WorkingDir)
 		if _, exists := groups[directory]; !exists {
 			order = append(order, directory)
 		}
@@ -583,63 +627,165 @@ func (m *model) switcherLayoutRows() []switcherRow {
 		})
 		for _, index := range groups[directory] {
 			rows = append(rows, switcherRow{index: index})
+			for _, child := range children[m.switcherEntries[index].Session.ID] {
+				rows = append(rows, switcherRow{index: child, depth: 1})
+			}
 		}
 	}
 	return rows
 }
 
-// switcherStatus 渲染会话行首的运行状态格。
-//
-// 运行中的会话显示主题强调色的小点；空闲会话留白，不画占位符号。当前会话
-// 同样留白，整行用更暗的样式表示只读。
-func (m *model) switcherStatus(entry runtime.SessionEntry) string {
-	if entry.Status != runtime.TurnRunning || entry.Session.ID == m.sessionID {
+// switcherStatusMark 返回会话行首的状态格文字，空闲会话留白。
+func switcherStatusMark(entry runtime.SessionEntry) string {
+	if entry.Status != runtime.TurnRunning {
 		return textSessionStatusBlank
 	}
-	return m.theme.running.Render(textSessionRunningMark)
+	return textSessionRunningMark
 }
 
-// switcherEntryText 渲染会话标题和右对齐的状态、轮数与时间。
-func (m *model) switcherEntryText(entry runtime.SessionEntry, width int) string {
-	// 行首是选中光标、状态格和分隔空格共三格。
-	available := max(1, width-3)
-	title := sessionChoiceTitle(entry.Session)
-	meta := switcherEntryMeta(
-		entry.Session,
-		m.sessionID,
-		width >= switcherWideMetaWidth,
-	)
-	if meta == "" {
-		return ansi.Truncate(title, available, "…")
+// switcherStatus 渲染会话行首的运行状态格。
+//
+// 运行中的会话显示呼吸的圆点（和工具行同一套字形与动画），
+// 空闲会话留白，不画占位符号。当前会话同样显示运行状态：正在跑的会话
+// 和能不能选是两件事。
+func (m *model) switcherStatus(entry runtime.SessionEntry) string {
+	if mark := switcherStatusMark(entry); mark != textSessionStatusBlank {
+		return m.runDotStyle().Render(mark)
 	}
-	gap := available - ansi.StringWidth(title) - ansi.StringWidth(meta)
-	if gap < 2 {
-		title = ansi.Truncate(
-			title,
-			max(1, available-ansi.StringWidth(meta)-2),
-			"…",
-		)
-		gap = max(1, available-ansi.StringWidth(title)-ansi.StringWidth(meta))
-	}
-	return ansi.Truncate(
-		title+strings.Repeat(" ", gap)+meta,
-		available,
-		"…",
-	)
+	return textSessionStatusBlank
 }
 
-// switcherEntryMeta 组合会话行的状态标签、轮数和不含日期的更新时刻。
+// switcherRowText 是一行会话渲染前的各部分文字。
+type switcherRowText struct {
+	// branch 是子代理会话行首的树形分支，主会话为空。
+	branch string
+	// title 是会话标题。
+	title string
+	// current 是当前会话的标记文字，其他会话为空。
+	current string
+	// meta 是轮数与更新时刻标签。
+	meta string
+}
+
+// switcherRowText 组合一行会话的标题、当前会话标记和右侧标签。
 //
 // 窄终端下省掉轮数，把宽度留给会话标题。
-func switcherEntryMeta(
-	session domain.Session,
-	currentSessionID string,
-	withTurnCount bool,
-) string {
-	tags := make([]string, 0, 4)
-	if session.ID == currentSessionID {
-		tags = append(tags, textSwitcherCurrent)
+func (m *model) switcherRowText(
+	entry runtime.SessionEntry,
+	depth int,
+	width int,
+) switcherRowText {
+	text := switcherRowText{title: sessionChoiceTitle(entry.Session)}
+	if depth > 0 {
+		text.branch = textSwitcherBranch
 	}
+	if entry.Session.ID == m.sessionID {
+		text.current = textSwitcherCurrent
+	}
+	text.meta = switcherEntryMeta(entry.Session, width >= switcherWideMetaWidth)
+	return text
+}
+
+// switcherSessionLine 渲染一行会话：选中光标、运行状态、树形分支和正文。
+//
+// 当前会话用强调色标题和强调色标记突出，不再整行压暗：压暗会让人第一眼
+// 认不出自己在哪个会话。
+func (m *model) switcherSessionLine(
+	prefix string,
+	entry runtime.SessionEntry,
+	text switcherRowText,
+	width int,
+	selected bool,
+) string {
+	// 行首是选中光标、状态格和两处空格，子会话另加一层树形缩进。
+	available := max(1, width-switcherLeadWidth-lipgloss.Width(text.branch))
+	branch := ""
+	if text.branch != "" {
+		branch = text.branch + " "
+	}
+	tags := text.tags()
+	title := text.title
+	if tags != "" {
+		title = ansi.Truncate(title, max(1, available-lipgloss.Width(tags)-2), "…")
+	} else {
+		title = ansi.Truncate(title, available, "…")
+	}
+	gap := strings.Repeat(" ", max(1,
+		available-lipgloss.Width(title)-lipgloss.Width(tags)))
+	body := ansi.Truncate(title+gap+tags, available, "…")
+	if selected {
+		// 选中行铺满整行，背景色一直延伸到行尾。光标、状态格和正文分开
+		// 渲染：把带样式的文字嵌进另一层样式里，内层的复位序列会把底色
+		// 提前清掉，高亮中间就断开一格。
+		mark := m.theme.menuSelectedMarker.Render(switcherStatusMark(entry))
+		row := branch + body +
+			strings.Repeat(" ", max(0, available-lipgloss.Width(body)))
+		return prefix + m.theme.menuSelectedMarker.Render(switcherCursorMark) +
+			m.theme.menuSelected.Render(" ") + mark +
+			m.theme.menuSelected.Render(" "+row)
+	}
+	titleStyle := m.theme.muted
+	if text.current != "" {
+		titleStyle = m.theme.directory
+	}
+	lead := m.switcherStatus(entry) + " "
+	if branch != "" {
+		lead += m.theme.faint.Render(branch)
+	}
+	return prefix + "  " + lead +
+		titleStyle.Render(title) + gap + m.switcherTagsText(text)
+}
+
+// switcherTextLine 渲染一行没有状态标签的条目，用于"新建会话"入口。
+func (m *model) switcherTextLine(
+	prefix string,
+	status string,
+	body string,
+	width int,
+	selected bool,
+) string {
+	available := max(1, width-switcherLeadWidth)
+	body = ansi.Truncate(body, available, "…")
+	if selected {
+		body += strings.Repeat(" ", max(0, available-lipgloss.Width(body)))
+		return prefix + m.theme.menuSelectedMarker.Render(switcherCursorMark) +
+			m.theme.menuSelected.Render(" "+status+" "+body)
+	}
+	return prefix + "  " + status + " " + m.theme.muted.Render(body)
+}
+
+// switcherTagsText 按样式渲染右侧标签：当前会话标记用强调色，其余保持弱化。
+func (m *model) switcherTagsText(text switcherRowText) string {
+	if text.current == "" {
+		if text.meta == "" {
+			return ""
+		}
+		return m.theme.faint.Render(text.meta)
+	}
+	tag := m.theme.directory.Bold(true).Render(text.current)
+	if text.meta == "" {
+		return tag
+	}
+	return tag + m.theme.faint.Render(textSwitcherTagSeparator+text.meta)
+}
+
+// tags 返回当前会话标记和普通标签拼成的右侧文字。
+func (t switcherRowText) tags() string {
+	switch {
+	case t.current == "":
+		return t.meta
+	case t.meta == "":
+		return t.current
+	default:
+		return t.current + textSwitcherTagSeparator + t.meta
+	}
+}
+
+// switcherEntryMeta 组合会话行的轮数和不含日期的更新时刻。
+//
+// 窄终端下省掉轮数，把宽度留给会话标题。
+func switcherEntryMeta(session domain.Session, withTurnCount bool) string {
+	tags := make([]string, 0, 2)
 	if withTurnCount && session.TurnCount > 0 {
 		tags = append(tags, fmt.Sprintf(textSwitcherTurnCount, session.TurnCount))
 	}
@@ -650,7 +796,7 @@ func switcherEntryMeta(
 	if !updatedAt.IsZero() {
 		tags = append(tags, switcherTimeLabel(updatedAt, time.Now()))
 	}
-	return strings.Join(tags, " · ")
+	return strings.Join(tags, textSwitcherTagSeparator)
 }
 
 // switcherTimeLabel 把更新时刻压成紧凑标签：当天显示时分，更早显示月日。
