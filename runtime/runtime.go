@@ -237,7 +237,7 @@ func (m *Manager) startTurn(
 	input.TurnSequence = turnSequence
 	input.WorkingDirectory = m.sessionWorkingDirectory(request.SessionID)
 	if recordInput {
-		messages, err := m.sessionMessagesWith(
+		messages, added, err := m.sessionMessagesWith(
 			ctx,
 			request.SessionID,
 			turnID,
@@ -248,6 +248,7 @@ func (m *Manager) startTurn(
 			return nil, err
 		}
 		input.Messages = messages
+		input.NewMessages = added
 	} else {
 		messages, err := m.sessionMessages(ctx, request.SessionID)
 		if err != nil {

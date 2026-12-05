@@ -16,6 +16,10 @@ type TurnInput struct {
 	WorkingDirectory string
 	// Messages 是本轮开始时模型可见的历史消息及最新输入。
 	Messages []Message
+	// NewMessages 是本轮新增的输入消息，即已经写进消息日志、并包含在 Messages
+	// 末尾的那几条。Runtime 启动轮次时填充；Agent 用它构造轮次开始事件，
+	// 前端据此显示自己无法回显的输入。
+	NewMessages []Message
 	// Inbox 接收轮次执行期间注入的跨步骤消息。
 	Inbox *MessageInbox
 }

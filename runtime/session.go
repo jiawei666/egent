@@ -114,16 +114,16 @@ func (m *Manager) ensureSessionLocked(sessionID string) *runtimeSession {
 }
 
 // sessionMessagesWith 记录本轮新增输入，并返回 Agent 本轮应接收的完整模型可见
-// 会话。
+// 会话，以及已经持久化的新增输入。
 func (m *Manager) sessionMessagesWith(
 	ctx context.Context,
 	sessionID string,
 	turnID string,
 	turnSequence uint64,
 	messages []domain.Message,
-) ([]domain.Message, error) {
+) ([]domain.Message, []domain.Message, error) {
 	if _, err := m.reloadSession(ctx, sessionID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	incoming := normalizeSessionMessages(
 		sessionID,
@@ -134,7 +134,7 @@ func (m *Manager) sessionMessagesWith(
 	if m.messageRepo != nil {
 		persisted, err := m.messageRepo.Append(ctx, incoming)
 		if err != nil {
-			return nil, fmt.Errorf("runtime: append input messages: %w", err)
+			return nil, nil, fmt.Errorf("runtime: append input messages: %w", err)
 		}
 		incoming = persisted
 	}
@@ -143,7 +143,7 @@ func (m *Manager) sessionMessagesWith(
 	defer m.mu.Unlock()
 	session := m.ensureSessionLocked(sessionID)
 	session.messages = append(session.messages, incoming...)
-	return cloneRuntimeMessages(session.messages), nil
+	return cloneRuntimeMessages(session.messages), cloneRuntimeMessages(incoming), nil
 }
 
 // sessionMessages 返回会话当前模型可见消息的副本。

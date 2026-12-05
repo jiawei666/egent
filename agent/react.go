@@ -146,7 +146,11 @@ func (a *ReActAgent) Turn(
 		input.Inbox = inbox
 	}
 	turnCtx, stream, writer := newEventStream(ctx, turnID)
-	writer.emit(domain.TurnEvent{Type: domain.EventTurnStarted})
+	// 本轮新增输入跟着轮次身份一起发布：订阅者靠它看见自己没有参与提交的输入。
+	writer.emit(domain.TurnEvent{
+		Type:        domain.EventTurnStarted,
+		NewMessages: cloneMessages(input.NewMessages),
+	})
 
 	go func() {
 		defer stream.Close()

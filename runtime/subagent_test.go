@@ -1448,3 +1448,179 @@ func TestSendMessageToParentAfterRestart(t *testing.T) {
 		)
 	}
 }
+
+// waitTurnStarted 等待订阅者收到的下一个轮次开始事件。
+func waitTurnStarted(t *testing.T, subscription *SessionSubscription) domain.TurnEvent {
+	t.Helper()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case event, ok := <-subscription.Events():
+			if !ok {
+				t.Fatalf("subscription closed: %v", subscription.Err())
+			}
+			if event.Event.Type == domain.EventTurnStarted {
+				return event.Event
+			}
+		case <-timeout:
+			t.Fatal("did not receive a turn started event")
+		}
+	}
+}
+
+// TestTurnStartedCarriesAgentInputOnFollowupTurn 验证子 Agent 向已经结束的父轮次
+// 投递消息时，Runtime 另起的后续轮次把这条输入带在轮次开始事件里，订阅者因此
+// 不需要等下一次从仓储重建 transcript 才能显示它。
+func TestTurnStartedCarriesAgentInputOnFollowupTurn(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeSub,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(sub) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+
+	parent, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("parent task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(parent) error = %v", err)
+	}
+	if _, err := parent.Wait(context.Background()); err != nil {
+		t.Fatalf("parent Wait() error = %v", err)
+	}
+	child, err := manager.StartSubagent(
+		context.Background(),
+		domain.ToolExecutionContext{TurnID: parent.Info().TurnID},
+		SubagentToolConfig{AgentType: domain.AgentTypeSub},
+		"child task",
+	)
+	if err != nil {
+		t.Fatalf("StartSubagent() error = %v", err)
+	}
+	if _, err := child.Wait(context.Background()); err != nil {
+		t.Fatalf("child Wait() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subscription, err := manager.SubscribeSession(ctx, "parent")
+	if err != nil {
+		t.Fatalf("SubscribeSession() error = %v", err)
+	}
+	defer subscription.Close()
+
+	// 父轮次已经结束，这次投递会让 Runtime 在同一会话里另起一轮。
+	if err := manager.SendMessage(
+		context.Background(),
+		domain.ToolExecutionContext{
+			TurnID:    child.Info().TurnID,
+			SessionID: child.Info().SessionID,
+		},
+		parent.Info().TurnID,
+		"child report",
+	); err != nil {
+		t.Fatalf("SendMessage() error = %v", err)
+	}
+
+	started := waitTurnStarted(t, subscription)
+	if len(started.NewMessages) != 1 {
+		t.Fatalf("turn started inputs = %d, want 1", len(started.NewMessages))
+	}
+	if got := messageText(started.NewMessages[0]); got != "child report" {
+		t.Fatalf("turn started input text = %q, want child report", got)
+	}
+	if got := started.NewMessages[0].Source.Kind; got != domain.MessageSourceSubagent {
+		t.Fatalf(
+			"turn started input source = %q, want %q",
+			got,
+			domain.MessageSourceSubagent,
+		)
+	}
+}
+
+// TestTurnStartedCarriesLeftoverInput 验证轮次结束时收件箱余量被升级成后续轮次
+// 时，这些输入同样出现在轮次开始事件里。
+//
+// 事件按原样携带本轮新增输入，用户排队的输入也在其中，由前端按来源自行挑选：
+// 前端自己提交过的就不再建块。
+func TestTurnStartedCarriesLeftoverInput(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	if err := manager.RegisterAgent(AgentRegistration{
+		Type:  domain.AgentTypeMain,
+		Agent: newRuntimeTestAgent(t, fakeLLM{}),
+	}); err != nil {
+		t.Fatalf("RegisterAgent(main) error = %v", err)
+	}
+	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
+
+	first, err := manager.StartTurn(context.Background(), StartTurnRequest{
+		SessionID: "parent",
+		Input: domain.TurnInput{
+			Messages: []domain.Message{userMessage("first task")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(first) error = %v", err)
+	}
+	if _, err := first.Wait(context.Background()); err != nil {
+		t.Fatalf("first Wait() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subscription, err := manager.SubscribeSession(ctx, "parent")
+	if err != nil {
+		t.Fatalf("SubscribeSession() error = %v", err)
+	}
+	defer subscription.Close()
+
+	late := domain.Message{
+		ID:   "agent-message",
+		Role: domain.RoleUser,
+		Source: domain.MessageSource{
+			Kind:         domain.MessageSourceSubagent,
+			ParentTurnID: first.Info().TurnID,
+			ChildTurnID:  "turn-child",
+		},
+		Parts:     []domain.ContentPart{domain.TextPart{Text: "late report"}},
+		CreatedAt: time.Now(),
+	}
+	queuedUser := userMessage("queued input")
+	queuedUser.Source = domain.MessageSource{Kind: domain.MessageSourceUser}
+
+	if err := manager.startFollowupWithMessages(
+		first,
+		[]domain.Message{late, queuedUser},
+	); err != nil {
+		t.Fatalf("startFollowupWithMessages() error = %v", err)
+	}
+
+	started := waitTurnStarted(t, subscription)
+	if len(started.NewMessages) != 2 {
+		t.Fatalf("turn started inputs = %d, want 2", len(started.NewMessages))
+	}
+	if got := messageText(started.NewMessages[0]); got != "late report" {
+		t.Fatalf("first turn started input = %q, want late report", got)
+	}
+	if got := started.NewMessages[0].Source.Kind; got != domain.MessageSourceSubagent {
+		t.Fatalf("first input source = %q, want %q", got, domain.MessageSourceSubagent)
+	}
+	if got := messageText(started.NewMessages[1]); got != "queued input" {
+		t.Fatalf("second turn started input = %q, want the queued user input", got)
+	}
+}

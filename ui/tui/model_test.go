@@ -2028,3 +2028,45 @@ func TestInjectedSubagentMessageAppearsInTranscript(t *testing.T) {
 		t.Fatalf("transcript = %q, want subagent marker", transcript)
 	}
 }
+
+// TestTurnStartedRendersAgentInputOnly 验证轮次开始事件带来的输入里，只有前端
+// 没参与过的 Agent 来源会建块；用户自己提交的输入在提交时已经回显，不能再加一块。
+func TestTurnStartedRendersAgentInputOnly(t *testing.T) {
+	current := testModel(t)
+	agentInput := domain.Message{
+		ID:   "agent-input",
+		Role: domain.RoleUser,
+		Source: domain.MessageSource{
+			Kind:        domain.MessageSourceSubagent,
+			ChildTurnID: "child-turn",
+		},
+		Parts: []domain.ContentPart{
+			domain.TextPart{Text: "子代理迟到的报告"},
+		},
+	}
+	userInput := domain.Message{
+		ID:     "user-input",
+		Role:   domain.RoleUser,
+		Source: domain.MessageSource{Kind: domain.MessageSourceUser},
+		Parts: []domain.ContentPart{
+			domain.TextPart{Text: "我自己提交的输入"},
+		},
+	}
+
+	current.handleSessionEvent(sessionEvent(
+		"turn-2",
+		0,
+		domain.TurnEvent{
+			Type:        domain.EventTurnStarted,
+			NewMessages: []domain.Message{agentInput, userInput},
+		},
+	))
+
+	transcript := plainTranscript(current)
+	if !strings.Contains(transcript, "子代理迟到的报告") {
+		t.Fatalf("transcript = %q, want agent input rendered", transcript)
+	}
+	if strings.Contains(transcript, "我自己提交的输入") {
+		t.Fatalf("transcript = %q, user input must not be echoed twice", transcript)
+	}
+}

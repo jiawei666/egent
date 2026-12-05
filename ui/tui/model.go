@@ -1009,6 +1009,11 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 		m.activateQueuedBlocks()
 		// 上一轮遗留的插话会被 Runtime 升级进这一轮，此时才算真正送达。
 		m.commitPendingSteersExcept(turnID)
+		// 本轮新增输入里前端没参与的那部分（子 Agent 或 Agent 写进日志的消息）
+		// 跟着轮次开始事件一起到达，直接建成块；用户自己提交的输入已经回显过。
+		for _, input := range event.NewMessages {
+			m.addInjectedMessage(input)
+		}
 
 	case domain.EventInputInjected:
 		// 只有用户插话才认领待插入块；子 Agent 消息不能把仍在排队的

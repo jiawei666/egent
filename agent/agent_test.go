@@ -1611,3 +1611,82 @@ func TestReActAgentConsumesInjectionBeforeFinishing(t *testing.T) {
 		t.Fatalf("turn result = %#v, want the follow-up answer", result)
 	}
 }
+
+// TestTurnStartedCarriesNewInput 验证轮次开始事件原样带上本轮新增输入。
+//
+// 订阅者没有参与这些输入的提交，只能靠这个事件把它们显示出来；用户自己提交
+// 的输入由前端本地回显，事件照带不误，由前端按来源自行挑选。
+func TestTurnStartedCarriesNewInput(t *testing.T) {
+	t.Parallel()
+
+	model := &fakeLLM{
+		generate: func(
+			context.Context,
+			domain.LLMRequest,
+		) (domain.LLMResponse, error) {
+			return domain.LLMResponse{
+				Message: domain.Message{
+					ID:   "assistant-input",
+					Role: domain.RoleAssistant,
+					Parts: []domain.ContentPart{
+						domain.TextPart{Text: "done"},
+					},
+				},
+				StopReason: domain.LLMStopReasonEndTurn,
+			}, nil
+		},
+	}
+	reActAgent, err := NewReActAgent(ReActConfig{
+		Model:          model,
+		ContextManager: newTestContextManager(t),
+	})
+	if err != nil {
+		t.Fatalf("NewReActAgent() error = %v", err)
+	}
+
+	newInput := domain.Message{
+		ID:   "agent-input",
+		Role: domain.RoleUser,
+		Source: domain.MessageSource{
+			Kind:        domain.MessageSourceSubagent,
+			ChildTurnID: "child-turn",
+		},
+		Parts: []domain.ContentPart{
+			domain.TextPart{Text: "迟到的子代理报告"},
+		},
+	}
+	stream, err := reActAgent.Turn(context.Background(), domain.TurnInput{
+		TurnID:      "turn-input",
+		Messages:    []domain.Message{userMessage("history"), newInput},
+		NewMessages: []domain.Message{newInput},
+	})
+	if err != nil {
+		t.Fatalf("Turn() error = %v", err)
+	}
+
+	first, err := stream.Recv(context.Background())
+	if err != nil {
+		t.Fatalf("Recv() error = %v", err)
+	}
+	if first.Type != domain.EventTurnStarted {
+		t.Fatalf("first event = %q, want %q", first.Type, domain.EventTurnStarted)
+	}
+	if len(first.NewMessages) != 1 {
+		t.Fatalf("turn started inputs = %d, want 1", len(first.NewMessages))
+	}
+	if got := messageText(first.NewMessages[0]); got != "迟到的子代理报告" {
+		t.Fatalf("turn started input text = %q, want the new input", got)
+	}
+	if got := first.NewMessages[0].Source.Kind; got != domain.MessageSourceSubagent {
+		t.Fatalf("turn started input source = %q, want %q", got, domain.MessageSourceSubagent)
+	}
+
+	for {
+		if _, recvErr := stream.Recv(context.Background()); recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				break
+			}
+			t.Fatalf("Recv() error = %v", recvErr)
+		}
+	}
+}

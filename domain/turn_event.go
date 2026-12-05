@@ -55,6 +55,8 @@ type TurnEvent struct {
 	Retry *ModelRetry
 	// Message 是消息相关事件携带的数据。
 	Message *Message
+	// NewMessages 是轮次开始事件携带的本轮新增输入消息。
+	NewMessages []Message
 	// ToolCall 是工具开始事件携带的调用信息。
 	ToolCall *ToolCallPart
 	// ToolResult 是工具完成事件携带的执行结果。

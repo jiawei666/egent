@@ -193,6 +193,13 @@
   标识从子会话消息的 `Source.ParentTurnID` 恢复后仅用于溯源。子 Agent
   必须在结束前用 `send_message` 发送最终报告。保持 `Source` 的真实来源；父轮次完成与全部子轮次完成是不同
   状态，等待后代使用 `WaitChildren`。
+- `EventTurnStarted` 带本轮新增输入（`TurnEvent.NewMessages`，由 `TurnInput.NewMessages`
+  原样搬来）：前端自己提交的输入在提交时已经回显，只按来源挑出自己没参与的那
+  部分（`agent`/`subagent`）建块。新增起轮次路径不必自己广播输入：四个入口
+  （`StartTurn`、`StartSubagent`、`dispatchToSession`、`startFollowupWithMessages`）
+  都汇到 `startTurn`，输入跟着轮次身份一起到达，不会出现“消息已在库里却要等下一次
+  从仓储重建才看得见”。`EventInputInjected` 只表示轮次中途投递到收件箱、
+  被 Agent 消费并写入消息日志的输入，与轮次开始时的输入分工按时间位置划分。
 - `close_subagent` 只由主 Agent 使用，用于取消并关闭子会话。关闭只写入会话的
   `closed_at` 并取消运行中的轮次，不删除只追加的消息历史。
 - `/subagent` 展示根主会话和全部未关闭子代理会话，从子会话打开也能切回主会话；
