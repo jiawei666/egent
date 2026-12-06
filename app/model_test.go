@@ -148,3 +148,45 @@ func TestSetModelRejectsEmptyName(t *testing.T) {
 		t.Fatalf("CurrentModel() = %q, want old-model unchanged", got)
 	}
 }
+
+// TestLimitsPreferGatewayWindow 验证网关上报的窗口优先于内置模型表。
+func TestLimitsPreferGatewayWindow(t *testing.T) {
+	t.Parallel()
+
+	application := &Application{
+		cfg: config.Config{LLM: config.LLM{MaxTokens: 32_000}},
+		models: &modelChoice{
+			name:    "auto/gpt-6-luna",
+			windows: map[string]int{"auto/gpt-6-luna": 262_144},
+		},
+	}
+
+	limits, source := application.limitsWithSource("auto/gpt-6-luna")
+	if limits.ContextWindow != 262_144 {
+		t.Fatalf("ContextWindow = %d, want the gateway value 262144", limits.ContextWindow)
+	}
+	if source != "gateway" {
+		t.Fatalf("source = %q, want gateway", source)
+	}
+	if limits.MaxOutputTokens != 32_000 {
+		t.Fatalf("MaxOutputTokens = %d, want the configured 32000", limits.MaxOutputTokens)
+	}
+}
+
+// TestLimitsFallBackToCatalog 验证网关没有上报时回退到内置模型表。
+func TestLimitsFallBackToCatalog(t *testing.T) {
+	t.Parallel()
+
+	application := &Application{
+		cfg:    config.Config{LLM: config.LLM{MaxTokens: 32_000}},
+		models: &modelChoice{windows: map[string]int{"other-model": 1_000}},
+	}
+
+	limits, source := application.limitsWithSource("workbuddy/deepseek-v4.1-flash")
+	if source != "catalog" {
+		t.Fatalf("source = %q, want catalog", source)
+	}
+	if want := config.ContextWindowFor("workbuddy/deepseek-v4.1-flash"); limits.ContextWindow != want {
+		t.Fatalf("ContextWindow = %d, want %d from the builtin table", limits.ContextWindow, want)
+	}
+}

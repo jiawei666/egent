@@ -126,3 +126,50 @@ func newModelListServer(t *testing.T, body string) *httptest.Server {
 	t.Cleanup(server.Close)
 	return server
 }
+
+// TestModelContextWindowsReadsGatewayFields 验证网关上报的窗口字段被读取，
+// 并按 context_window > context_length > max_input_tokens 的优先级取值。
+func TestModelContextWindowsReadsGatewayFields(t *testing.T) {
+	server := newModelListServer(t, `{
+		"object": "list",
+		"data": [
+			{"id": "auto/gpt-6-luna", "context_window": 1000000, "context_length": 900000},
+			{"id": "legacy-model", "context_length": 256000},
+			{"id": "input-only", "max_input_tokens": 120000, "max_output_tokens": 8000},
+			{"id": "no-window"}
+		]
+	}`)
+	restoreLLMConfig(t, config.ProviderOpenAI, server.URL)
+	config.Default.LLM.MaxTokens = 4000
+
+	windows, err := ModelContextWindows(context.Background())
+	if err != nil {
+		t.Fatalf("ModelContextWindows() error = %v", err)
+	}
+	cases := map[string]int{
+		"auto/gpt-6-luna": 1000000,
+		"legacy-model":    256000,
+		"input-only":      128000,
+	}
+	for model, want := range cases {
+		if got := windows[model]; got != want {
+			t.Fatalf("window for %q = %d, want %d", model, got, want)
+		}
+	}
+	if _, ok := windows["no-window"]; ok {
+		t.Fatal("model without window fields should be skipped")
+	}
+}
+
+// TestModelContextWindowsSkipsOfficialEndpoint 验证没有自定义地址时不请求列表。
+func TestModelContextWindowsSkipsOfficialEndpoint(t *testing.T) {
+	restoreLLMConfig(t, config.ProviderOpenAI, "")
+
+	windows, err := ModelContextWindows(context.Background())
+	if err != nil {
+		t.Fatalf("ModelContextWindows() error = %v", err)
+	}
+	if windows != nil {
+		t.Fatalf("windows = %v, want nil", windows)
+	}
+}

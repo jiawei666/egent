@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -956,4 +957,32 @@ func openAIReasoningText(item responses.ResponseReasoningItem) string {
 		}
 	}
 	return strings.Join(values, "\n")
+}
+
+// ListModels 列出 OpenAI 账号可用的模型标识。
+func (client *OpenAI) ListModels(ctx context.Context) ([]string, error) {
+	ids := make([]string, 0, 64)
+	pager := client.client.Models.ListAutoPaging(ctx)
+	for pager.Next() {
+		ids = append(ids, pager.Current().ID)
+		if len(ids) >= modelListMax {
+			break
+		}
+	}
+	if err := pager.Err(); err != nil {
+		return nil, fmt.Errorf("openai: list models: %w", err)
+	}
+	return filterChatModels(ids), nil
+}
+
+// 确保 OpenAI 实现了模型目录能力。
+var _ modelCatalog = (*OpenAI)(nil)
+
+// ModelContextWindows 读取网关在模型列表里上报的上下文窗口。
+func (client *OpenAI) ModelContextWindows(ctx context.Context) (map[string]int, error) {
+	return modelWindowsFromGateway(ctx, func(request *http.Request) {
+		if key := strings.TrimSpace(config.Default.LLM.APIKey); key != "" {
+			request.Header.Set("Authorization", "Bearer "+key)
+		}
+	})
 }

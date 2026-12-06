@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -1018,3 +1019,45 @@ func anthropicStopReason(reason string) domain.LLMStopReason {
 		return domain.LLMStopReasonOther
 	}
 }
+
+// anthropicAPIVersion 是 Anthropic 模型列表要求的协议版本，与官方 SDK 一致。
+const anthropicAPIVersion = "2023-06-01"
+
+// ListModels 列出 Anthropic 账号可用的模型标识。
+//
+// 已经退休的模型不再接受推理请求，直接从候选里去掉；已弃用的模型仍然可用，
+// 保留在列表中供用户选择。
+func (client *Anthropic) ListModels(ctx context.Context) ([]string, error) {
+	ids := make([]string, 0, 32)
+	pager := client.client.Models.ListAutoPaging(ctx, anthropic.ModelListParams{})
+	for pager.Next() {
+		model := pager.Current()
+		if model.Lifecycle == anthropic.ModelInfoLifecycleRetired {
+			continue
+		}
+		ids = append(ids, model.ID)
+		if len(ids) >= modelListMax {
+			break
+		}
+	}
+	if err := pager.Err(); err != nil {
+		return nil, fmt.Errorf("anthropic: list models: %w", err)
+	}
+	return filterChatModels(ids), nil
+}
+
+// ModelContextWindows 读取 Anthropic 兼容网关上报的上下文窗口。
+//
+// 官方接口不返回窗口，此时由内置模型表兜底；自定义网关则按 Anthropic 的鉴权
+// 头请求，和会话请求走同一套凭据。
+func (client *Anthropic) ModelContextWindows(ctx context.Context) (map[string]int, error) {
+	return modelWindowsFromGateway(ctx, func(request *http.Request) {
+		if key := strings.TrimSpace(config.Default.LLM.APIKey); key != "" {
+			request.Header.Set("x-api-key", key)
+		}
+		request.Header.Set("anthropic-version", anthropicAPIVersion)
+	})
+}
+
+// 确保 Anthropic 实现了模型目录能力。
+var _ modelCatalog = (*Anthropic)(nil)

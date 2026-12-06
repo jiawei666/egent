@@ -25,6 +25,8 @@ type modelChoice struct {
 	limits domain.ModelLimits
 	// available 是提供商返回的可切换模型列表，保持提供商顺序。
 	available []string
+	// windows 是网关在模型列表里上报的上下文窗口，按模型标识索引。
+	windows map[string]int
 }
 
 // snapshot 返回当前模型及其能力限制的副本。
@@ -39,6 +41,13 @@ func (c *modelChoice) models() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return append([]string(nil), c.available...)
+}
+
+// windowFor 返回网关为指定模型上报的上下文窗口；没有时返回 0。
+func (c *modelChoice) windowFor(name string) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.windows[name]
 }
 
 // selectModel 切换当前模型和限制。
@@ -73,19 +82,33 @@ func (a *Application) initModelSelection(ctx context.Context) error {
 		}
 	}
 
+	// 网关通常在模型列表里上报真实窗口，它比内置模型表更贴近实际部署；
+	// 读不到时保留空表，由内置模型表兜底。
+	windows, windowErr := llm.ModelContextWindows(ctx)
+	if windowErr != nil {
+		slog.Warn(
+			"list model context windows failed",
+			"provider", string(a.cfg.LLM.Provider),
+			"error", windowErr,
+		)
+	}
+
 	name, err := resolveStartupModel(a.cfg.LLM, state.Model, available)
 	if err != nil {
 		return err
 	}
 	a.models = &modelChoice{
 		name:      name,
-		limits:    a.limitsFor(name),
 		available: available,
+		windows:   windows,
 	}
+	limits, windowSource := a.limitsWithSource(name)
+	a.models.limits = limits
 	slog.Info(
 		"model selected",
 		"model", name,
-		"context_window", a.models.limits.ContextWindow,
+		"context_window", limits.ContextWindow,
+		"context_window_source", windowSource,
 		"available", len(available),
 	)
 
@@ -125,10 +148,28 @@ func resolveStartupModel(
 
 // limitsFor 按模型名解析上下文窗口，输出上限沿用配置的固定值。
 func (a *Application) limitsFor(name string) domain.ModelLimits {
-	return domain.ModelLimits{
-		ContextWindow:   config.ContextWindowFor(name),
-		MaxOutputTokens: a.cfg.LLM.MaxTokens,
+	limits, _ := a.limitsWithSource(name)
+	return limits
+}
+
+// limitsWithSource 解析上下文窗口并报告来源。
+//
+// 顺序是「网关上报 > 内置模型表」：网关知道自己后面接的是什么部署，官方地址
+// 不返回窗口信息时再由内置表兜底。来源写进启动日志，排查时一眼能看出窗口是
+// 谁给的。
+func (a *Application) limitsWithSource(name string) (domain.ModelLimits, string) {
+	window := config.ContextWindowFor(name)
+	source := "catalog"
+	if a.models != nil {
+		if reported := a.models.windowFor(name); reported > 0 {
+			window = reported
+			source = "gateway"
+		}
 	}
+	return domain.ModelLimits{
+		ContextWindow:   window,
+		MaxOutputTokens: a.cfg.LLM.MaxTokens,
+	}, source
 }
 
 // CurrentModel 返回当前选中的模型标识。
