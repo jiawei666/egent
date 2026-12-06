@@ -1,6 +1,6 @@
 {
   "name": "@jiawei666/egent",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "MIT",
   "description": "终端里的 coding agent：ReAct 循环、文件/搜索/命令工具与可持久化会话。",
   "keywords": [
@@ -31,12 +31,12 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@jiawei666/egent-darwin-arm64": "0.6.0",
-    "@jiawei666/egent-darwin-x64": "0.6.0",
-    "@jiawei666/egent-linux-arm64": "0.6.0",
-    "@jiawei666/egent-linux-x64": "0.6.0",
-    "@jiawei666/egent-win32-arm64": "0.6.0",
-    "@jiawei666/egent-win32-x64": "0.6.0"
+    "@jiawei666/egent-darwin-arm64": "0.6.1",
+    "@jiawei666/egent-darwin-x64": "0.6.1",
+    "@jiawei666/egent-linux-arm64": "0.6.1",
+    "@jiawei666/egent-linux-x64": "0.6.1",
+    "@jiawei666/egent-win32-arm64": "0.6.1",
+    "@jiawei666/egent-win32-x64": "0.6.1"
   },
   "scripts": {
     "postinstall": "node scripts/postinstall.js",
