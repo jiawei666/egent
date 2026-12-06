@@ -1,0 +1,15 @@
+adaptive-rejection-sampler	0.0	
+bn-fit-modify	1.0	
+break-filter-js-from-html	1.0	
+build-cython-ext	1.0	
+build-pmars	1.0	
+build-pov-ray	1.0	
+cancel-async-tasks	1.0	
+password-recovery	1.0	
+path-tracing	None	CancelledError
+polyglot-rust-c	None	CancelledError
+install-windows-3.11	None	CancelledError
+largest-eigenval	None	CancelledError
+password-recovery	None	CancelledError
+path-tracing	None	CancelledError
+polyglot-rust-c	None	CancelledError

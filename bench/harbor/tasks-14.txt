@@ -1,0 +1,14 @@
+sqlite-with-gcov
+sparql-university
+video-processing
+sqlite-db-truncate
+sanitize-git-repo
+reshard-c4-data
+financial-document-processor
+extract-elf
+multi-source-data-merger
+gpt2-codegolf
+git-leak-recovery
+dna-insert
+dna-assembly
+cobol-modernization

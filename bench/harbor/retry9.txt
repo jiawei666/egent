@@ -1,0 +1,9 @@
+build-pmars
+mteb-retrieve
+nginx-request-logging
+caffe-cifar-10
+extract-moves-from-video
+mcmc-sampling-stan
+pytorch-model-cli
+rstan-to-pystan
+sam-cell-seg
