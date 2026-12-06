@@ -228,6 +228,9 @@ run_once() {
 	elif [[ "$agent_exit" -ne 0 ]]; then
 		status="error"
 	else
+		# 判定脚本可能把权威测试覆盖进工作区（例如 multifile-refactor），
+		# 覆盖前先留一份 Agent 原样产出的快照，供事后打分和复核。
+		cp -R "$work" "$run_dir/work.before-check"
 		EVAL_TASK_DIR="$task_dir" EVAL_WORK_DIR="$work" \
 			bash "$task_dir/check.sh" >"$check_log" 2>&1
 		check_exit=$?

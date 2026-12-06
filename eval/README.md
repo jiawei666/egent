@@ -141,3 +141,27 @@ egent -p "修复这个仓库的构建失败" --cwd /path/to/repo -v
 接 Terminal-Bench 这类容器化基准时，把 egent 二进制装进镜像，用上面的命令包一层
 adapter 即可；注意 egent 目前只支持 OpenAI Responses 与 Anthropic Messages 协议，
 自建网关需要暴露 `/v1/responses`。
+
+## 提示词消融实验
+
+`eval/ablation/` 用同一套题目回答另一个问题：**写给 Agent 看的说明文字值不值得占用
+上下文窗口。** 三个条件只差工作区里的说明文字：
+
+| 条件 | 工作区文本 |
+| --- | --- |
+| `A` | `git show HEAD:AGENTS.md` 全文 + HEAD 里的项目技能 |
+| `B` | 当前工作区的 `AGENTS.md`（精简候选） |
+| `C` | 什么都没有 |
+
+```sh
+export EGENT_LLM_MODEL=...        # 必须固定，否则不可比
+eval/ablation/run.sh              # 每条件每题 3 次，实验根目录在 /tmp 下
+python3 eval/ablation/score.py --root /tmp/egent-ablation
+python3 eval/ablation/audit.py --root /tmp/egent-ablation   # 文字到底被读了吗
+```
+
+判定规则在 `eval/ablation/PREREGISTER.md` 里预先写定，评分脚本是 `rubric/*.sh`
+（只读工作区产物，看不到条件名）。实验根目录必须落在仓库之外，否则
+`workspace.RepositoryRoot` 会向上找到仓库根，把仓库自己的 `AGENTS.md` 注入进每个条件。
+
+审计结论和实测分数见 `docs/context-audit.md`。
