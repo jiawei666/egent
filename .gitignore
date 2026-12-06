@@ -13,8 +13,9 @@ egent.db-wal
 /npm/packages/*/bin/
 /npm/*.tgz
 
-# 本地评测运行产物（含模型凭据副本与数据库）
-/eval/.runs/
+# 本地任务与评测目录，不进版本库
+/jobs/
+/eval/
 
 # 评测用交叉编译产物
 /bench/bin/
