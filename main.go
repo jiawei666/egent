@@ -16,6 +16,7 @@ import (
 	"github.com/jiawei666/egent/cli"
 	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 	"github.com/jiawei666/egent/runtime"
 	"github.com/jiawei666/egent/ui/tui"
 )
@@ -51,7 +52,7 @@ func exitFor(err error) {
 	switch {
 	case err == nil:
 		return
-	case errors.Is(err, cli.ErrUsage):
+	case errors.Is(err, apperrors.ErrCLIUsage):
 		fmt.Fprintln(os.Stderr, "egent:", err)
 		os.Exit(2)
 	case errors.Is(err, context.Canceled):

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
 // runTestCommand 用丢弃的标准输入输出执行一次性命令。
@@ -59,7 +61,7 @@ func TestRunCommandUnknownCommand(t *testing.T) {
 	if err == nil || !handled {
 		t.Fatalf("Run() = %v, %v, want handled error", handled, err)
 	}
-	if !errors.Is(err, ErrUsage) {
+	if !errors.Is(err, apperrors.ErrCLIUsage) {
 		t.Fatalf("error = %v, want usage error", err)
 	}
 }
@@ -72,7 +74,7 @@ func TestRunCommandPrintConsumesPromptValue(t *testing.T) {
 	if !handled {
 		t.Fatal("handled = false, want true")
 	}
-	if !errors.Is(err, ErrUsage) {
+	if !errors.Is(err, apperrors.ErrCLIUsage) {
 		t.Fatalf("error = %v, want usage error", err)
 	}
 	if strings.Contains(err.Error(), "unknown option") {
@@ -86,7 +88,7 @@ func TestRunCommandPrintRejectsUnknownOption(t *testing.T) {
 	if !handled || err == nil {
 		t.Fatalf("Run() = %v, %v, want handled error", handled, err)
 	}
-	if !errors.Is(err, ErrUsage) {
+	if !errors.Is(err, apperrors.ErrCLIUsage) {
 		t.Fatalf("error = %v, want usage error", err)
 	}
 }
@@ -193,7 +195,7 @@ func TestRunCommandPrintAcceptsFlagOrder(t *testing.T) {
 		{"-p", "-v"},
 	} {
 		_, _, handled, err := runTestCommand(t, args...)
-		if !handled || !errors.Is(err, ErrUsage) {
+		if !handled || !errors.Is(err, apperrors.ErrCLIUsage) {
 			t.Fatalf("Run(%v) = %v, %v, want usage error", args, handled, err)
 		}
 		if strings.Contains(err.Error(), "unknown command") {
@@ -236,7 +238,7 @@ func TestRunConfigCommandRejectsUnknownOption(t *testing.T) {
 		{"config", "serve"},
 	} {
 		_, _, handled, err := runTestCommand(t, args...)
-		if !handled || !errors.Is(err, ErrUsage) {
+		if !handled || !errors.Is(err, apperrors.ErrCLIUsage) {
 			t.Fatalf("Run(%v) = %v, %v, want usage error", args, handled, err)
 		}
 	}

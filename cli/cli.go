@@ -16,11 +16,9 @@ import (
 	"strings"
 
 	"github.com/jiawei666/egent/config"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 	"github.com/jiawei666/egent/ui/headless"
 )
-
-// ErrUsage 标记命令行用法错误，调用方据此使用独立退出码。
-var ErrUsage = errors.New("usage error")
 
 // Run 处理版本、帮助、一次性轮次和配置初始化等命令。
 //
@@ -50,7 +48,7 @@ func Run(
 		case "config":
 			return true, runConfigCommand(args[1:], stdout)
 		default:
-			return true, fmt.Errorf("%w: unknown command %q; run egent --help", ErrUsage, args[0])
+			return true, fmt.Errorf("%w: unknown command %q; run egent --help", apperrors.ErrCLIUsage, args[0])
 		}
 	}
 
@@ -131,10 +129,10 @@ func runPrint(
 			printPrintUsage(stdout)
 			return nil
 		}
-		return fmt.Errorf("%w: %v", ErrUsage, err)
+		return fmt.Errorf("%w: %v", apperrors.ErrCLIUsage, err)
 	}
 	if !options.print {
-		return fmt.Errorf("%w: one-shot mode needs -p; run egent --help", ErrUsage)
+		return fmt.Errorf("%w: one-shot mode needs -p; run egent --help", apperrors.ErrCLIUsage)
 	}
 
 	prompt := options.prompt
@@ -145,7 +143,7 @@ func runPrint(
 		}
 	}
 	if strings.TrimSpace(prompt) == "" {
-		return fmt.Errorf("%w: empty prompt; give it as an argument or pipe it on stdin", ErrUsage)
+		return fmt.Errorf("%w: empty prompt; give it as an argument or pipe it on stdin", apperrors.ErrCLIUsage)
 	}
 
 	if directory := strings.TrimSpace(options.workingDirectory); directory != "" {
@@ -188,7 +186,7 @@ func readPromptFromStdin() (string, error) {
 	if info.Mode()&os.ModeCharDevice != 0 {
 		return "", fmt.Errorf(
 			"%w: missing prompt; give it as an argument or use -p - to read stdin",
-			ErrUsage,
+			apperrors.ErrCLIUsage,
 		)
 	}
 	return readPrompt(os.Stdin)
@@ -208,7 +206,7 @@ func readPrompt(reader io.Reader) (string, error) {
 // 子命令名由调用方分发，选项统一交给标准库 flag 解析。
 func runConfigCommand(args []string, stdout io.Writer) error {
 	if len(args) == 0 || args[0] != "init" {
-		return fmt.Errorf("%w: usage: egent config init [--force]", ErrUsage)
+		return fmt.Errorf("%w: usage: egent config init [--force]", apperrors.ErrCLIUsage)
 	}
 
 	force := false
@@ -222,10 +220,10 @@ func runConfigCommand(args []string, stdout io.Writer) error {
 		fmt.Fprintln(stdout, "usage: egent config init [--force]")
 		return nil
 	case err != nil:
-		return fmt.Errorf("%w: %v", ErrUsage, err)
+		return fmt.Errorf("%w: %v", apperrors.ErrCLIUsage, err)
 	}
 	if rest := set.Args(); len(rest) > 0 {
-		return fmt.Errorf("%w: unexpected argument %q", ErrUsage, rest[0])
+		return fmt.Errorf("%w: unexpected argument %q", apperrors.ErrCLIUsage, rest[0])
 	}
 
 	path, err := config.InitFile(force)

@@ -10,6 +10,7 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
+// benchModel 构造一份带固定工作目录的界面模型，供基准用例复用。
 func benchModel(b *testing.B) *model {
 	b.Helper()
 	current := newModel(context.Background(), nil, domain.Session{ID: "bench"}, nil, Options{
@@ -24,6 +25,7 @@ func benchModel(b *testing.B) *model {
 	return current
 }
 
+// BenchmarkTranscriptView 测量不同历史长度下整帧渲染的耗时。
 func BenchmarkTranscriptView(b *testing.B) {
 	body := strings.Repeat("这是助手正文，模拟一段中等长度的回复内容。", 12)
 	for _, turns := range []int{20, 100, 200, 400} {

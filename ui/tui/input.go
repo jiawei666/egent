@@ -33,9 +33,10 @@ var newlineInputSequences = []string{
 const (
 	// pastedNewlineSequence 是换行按键改写成的「粘贴一个换行」序列。
 	pastedNewlineSequence = "\x1b[200~\n\x1b[201~"
-	// bracketedPasteStart 与 bracketedPasteEnd 是终端用来括住粘贴内容的序列。
+	// bracketedPasteStart 是终端括住粘贴内容时写入的起始序列。
 	bracketedPasteStart = "\x1b[200~"
-	bracketedPasteEnd   = "\x1b[201~"
+	// bracketedPasteEnd 是终端括住粘贴内容时写入的结束序列。
+	bracketedPasteEnd = "\x1b[201~"
 )
 
 // normalizedTerminalInput 把终端输入归一化成 Bubble Tea 认识的序列。

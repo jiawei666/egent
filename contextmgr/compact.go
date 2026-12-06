@@ -13,8 +13,9 @@ const (
 	// Harness 的默认值。它不是主模型的上下文窗口，也不是普通对话的输出上限。
 	DefaultSummaryMaxTokens = 64 * 1024
 
-	// SummaryOpenTag 和 SummaryCloseTag 标记检查点中的摘要正文。
-	SummaryOpenTag  = "<compacted-summary>"
+	// SummaryOpenTag 标记检查点里摘要正文的起始。
+	SummaryOpenTag = "<compacted-summary>"
+	// SummaryCloseTag 标记检查点里摘要正文的结束。
 	SummaryCloseTag = "</compacted-summary>"
 
 	// compactRetainRatio 是主动压缩原样保留的近期历史比例。

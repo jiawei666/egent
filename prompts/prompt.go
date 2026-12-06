@@ -21,6 +21,8 @@ const (
 	maxAgentInstructionsBytes = 32 * 1024
 )
 
+// systemPromptTemplate 是嵌入的稳定系统指令模板正文。
+//
 //go:embed system_prompt.md
 var systemPromptTemplate string
 
