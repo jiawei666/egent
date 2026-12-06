@@ -1,57 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="540" viewBox="0 0 1000 540" role="img" aria-label="egent 分层架构：入口、装配、核心执行层、领域层与具体实现">
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="580" viewBox="-20 -20 1040 580" role="img" aria-label="egent 分层架构：入口、装配、核心执行层、领域层与具体实现">
 <defs>
 <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
 <stop offset="0%" stop-color="#6B50FF"/>
 <stop offset="100%" stop-color="#C026C4"/>
 </linearGradient>
 <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-<path d="M 0 0 L 10 5 L 0 10 z" fill="#6e7781"/>
+<path d="M 0 0 L 10 5 L 0 10 z" class="muted"/>
 </marker>
+<style>
+.bg{fill:#F6F7FB}
+.ink{fill:#3d4650}
+.muted{fill:#6e7781}
+.faint{fill:#8b949e}
+.brand{fill:#6B50FF}
+.bar{fill:#64748b}
+.box{fill:#6B50FF;fill-opacity:0.06}
+.boxline{stroke:#6B50FF;stroke-opacity:0.45}
+.dash{stroke:#a9b0ba}
+.s-muted{stroke:#6e7781}
+</style>
+<filter id="card" x="-14%" y="-14%" width="128%" height="132%"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#0B0C12" flood-opacity="0.2"/></filter>
 </defs>
+<rect class="bg" width="1000" height="540" rx="24" filter="url(#card)"/>
 <g font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif">
-<text x="40" y="44" font-size="22" font-weight="600" fill="#6B50FF">分层架构：依赖只朝一个方向</text>
-<text x="40" y="72" font-size="15" fill="#6e7781">核心执行层只认 domain 的接口，其余都是可替换的实现</text>
-<rect x="40" y="100" width="200" height="62" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="140.0" y="126.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">终端界面</text>
-<text x="140.0" y="147.0" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#6e7781" text-anchor="middle">ui/tui</text>
-<rect x="270" y="100" width="200" height="62" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="370.0" y="126.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">无头入口</text>
-<text x="370.0" y="147.0" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#6e7781" text-anchor="middle">ui/headless</text>
-<rect x="500" y="100" width="200" height="62" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="600.0" y="126.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">命令行</text>
-<text x="600.0" y="147.0" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#6e7781" text-anchor="middle">main.go · cli/</text>
-<line x1="370" y1="162" x2="370" y2="182" stroke="#6e7781" stroke-width="1.5" marker-end="url(#tip)"/>
-<rect x="40" y="190" width="660" height="58" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="370.0" y="214.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">装配</text>
-<text x="370.0" y="235.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" fill="#6e7781" text-anchor="middle">app/：把实现注入核心，不含业务逻辑</text>
-<line x1="370" y1="248" x2="370" y2="268" stroke="#6e7781" stroke-width="1.5" marker-end="url(#tip)"/>
-<text x="382" y="266.0" font-size="12" fill="#8b949e">注入</text>
-<rect x="40" y="276" width="200" height="78" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="140.0" y="310.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">runtime/</text>
-<text x="140.0" y="331.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" fill="#6e7781" text-anchor="middle">会话与轮次</text>
-<rect x="270" y="276" width="200" height="78" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="370.0" y="310.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">agent/</text>
-<text x="370.0" y="331.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" fill="#6e7781" text-anchor="middle">ReAct 循环</text>
-<rect x="500" y="276" width="200" height="78" rx="10" fill="#6B50FF" fill-opacity="0.06" stroke="#6B50FF" stroke-opacity="0.45" stroke-width="1.5"/>
-<text x="600.0" y="310.0" font-size="15" font-weight="600" fill="#3d4650" text-anchor="middle">contextmgr/</text>
-<text x="600.0" y="331.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" fill="#6e7781" text-anchor="middle">预算与压缩</text>
-<line x1="244" y1="315" x2="264" y2="315" stroke="#6e7781" stroke-width="1.5" marker-end="url(#tip)"/>
-<line x1="474" y1="315" x2="494" y2="315" stroke="#6e7781" stroke-width="1.5" marker-end="url(#tip)"/>
-<line x1="370" y1="354" x2="370" y2="374" stroke="#6e7781" stroke-width="1.5" marker-end="url(#tip)"/>
-<text x="382" y="372.0" font-size="12" fill="#8b949e">只依赖领域接口</text>
-<rect x="40" y="382" width="660" height="62" rx="10" fill="url(#brand)" stroke="none" stroke-width="1.5"/>
+<text x="40" y="44" font-size="22" font-weight="600" class="brand">分层架构：依赖只朝一个方向</text>
+<text x="40" y="72" font-size="15" class="muted">核心执行层只认 domain 的接口，其余都是可替换的实现</text>
+<rect x="40" y="100" width="200" height="62" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="140.0" y="126.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">终端界面</text>
+<text x="140.0" y="147.0" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="muted" text-anchor="middle">ui/tui</text>
+<rect x="270" y="100" width="200" height="62" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="370.0" y="126.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">无头入口</text>
+<text x="370.0" y="147.0" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="muted" text-anchor="middle">ui/headless</text>
+<rect x="500" y="100" width="200" height="62" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="600.0" y="126.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">命令行</text>
+<text x="600.0" y="147.0" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="muted" text-anchor="middle">main.go · cli/</text>
+<line x1="370" y1="162" x2="370" y2="182" class="s-muted" stroke-width="1.5" marker-end="url(#tip)"/>
+<rect x="40" y="190" width="660" height="58" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="370.0" y="214.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">装配</text>
+<text x="370.0" y="235.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" class="muted" text-anchor="middle">app/：把实现注入核心，不含业务逻辑</text>
+<line x1="370" y1="248" x2="370" y2="268" class="s-muted" stroke-width="1.5" marker-end="url(#tip)"/>
+<text x="382" y="266.0" font-size="12" class="faint">注入</text>
+<rect x="40" y="276" width="200" height="78" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="140.0" y="310.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">runtime/</text>
+<text x="140.0" y="331.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" class="muted" text-anchor="middle">会话与轮次</text>
+<rect x="270" y="276" width="200" height="78" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="370.0" y="310.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">agent/</text>
+<text x="370.0" y="331.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" class="muted" text-anchor="middle">ReAct 循环</text>
+<rect x="500" y="276" width="200" height="78" rx="10" class="box boxline" stroke-width="1.5"/>
+<text x="600.0" y="310.0" font-size="15" font-weight="600" class="ink" text-anchor="middle">contextmgr/</text>
+<text x="600.0" y="331.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" class="muted" text-anchor="middle">预算与压缩</text>
+<line x1="244" y1="315" x2="264" y2="315" class="s-muted" stroke-width="1.5" marker-end="url(#tip)"/>
+<line x1="474" y1="315" x2="494" y2="315" class="s-muted" stroke-width="1.5" marker-end="url(#tip)"/>
+<line x1="370" y1="354" x2="370" y2="374" class="s-muted" stroke-width="1.5" marker-end="url(#tip)"/>
+<text x="382" y="372.0" font-size="12" class="faint">只依赖领域接口</text>
+<rect x="40" y="382" width="660" height="62" rx="10" fill="url(#brand)" stroke="none"/>
 <text x="370.0" y="408.0" font-size="15" font-weight="600" fill="#ffffff" text-anchor="middle">domain/</text>
 <text x="370.0" y="429.0" font-size="12" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif" fill="#ffffff" text-anchor="middle">领域模型与接口，不依赖任何实现</text>
-<rect x="740" y="100" width="220" height="252" rx="10" fill="none" stroke="#a9b0ba" stroke-width="1.5" stroke-dasharray="6 5"/>
-<text x="850" y="130" font-size="14" font-weight="600" fill="#6e7781" text-anchor="middle">具体实现</text>
-<text x="850" y="160" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#8b949e" text-anchor="middle">llm/</text>
-<text x="850" y="192" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#8b949e" text-anchor="middle">tools/</text>
-<text x="850" y="224" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#8b949e" text-anchor="middle">mcp/</text>
-<text x="850" y="256" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#8b949e" text-anchor="middle">skills/</text>
-<text x="850" y="288" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#8b949e" text-anchor="middle">storage/sqlite/</text>
-<text x="850" y="320" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#8b949e" text-anchor="middle">observability/</text>
-<line x1="740" y1="219" x2="712" y2="219" stroke="#6e7781" stroke-width="1.5" marker-end="url(#tip)"/>
-<text x="40" y="484" font-size="13" fill="#8b949e">依赖单向：domain 不依赖任何实现，agent、runtime、contextmgr 只用领域接口；</text>
-<text x="40" y="506" font-size="13" fill="#8b949e">提供商 SDK、SQLite、终端 UI、OTel 都待在各自实现包里，由 app/ 装配注入。</text>
+<rect x="740" y="100" width="220" height="252" rx="10" fill="none" class="dash" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="850" y="130" font-size="14" font-weight="600" class="muted" text-anchor="middle">具体实现</text>
+<text x="850" y="160" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="faint" text-anchor="middle">llm/</text>
+<text x="850" y="192" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="faint" text-anchor="middle">tools/</text>
+<text x="850" y="224" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="faint" text-anchor="middle">mcp/</text>
+<text x="850" y="256" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="faint" text-anchor="middle">skills/</text>
+<text x="850" y="288" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="faint" text-anchor="middle">storage/sqlite/</text>
+<text x="850" y="320" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" class="faint" text-anchor="middle">observability/</text>
+<line x1="740" y1="219" x2="712" y2="219" class="s-muted" stroke-width="1.5" marker-end="url(#tip)"/>
+<text x="40" y="484" font-size="13" class="faint">依赖单向：domain 不依赖任何实现，agent、runtime、contextmgr 只用领域接口；</text>
+<text x="40" y="506" font-size="13" class="faint">提供商 SDK、SQLite、终端 UI、OTel 都待在各自实现包里，由 app/ 装配注入。</text>
 </g>
 </svg>

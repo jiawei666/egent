@@ -5,11 +5,15 @@
 
     python3 scripts/gen-readme-charts.py
 
-输出（英文为默认版，中文加 .zh-CN 后缀）：
+输出（英文为默认版，中文加 .zh-CN 后缀，深色版加 .dark 后缀）：
 
     docs/assets/logo.svg
-    docs/assets/size-memory.svg          docs/assets/size-memory.zh-CN.svg
-    docs/assets/architecture.svg         docs/assets/architecture.zh-CN.svg
+    docs/assets/size-memory.svg          docs/assets/size-memory.dark.svg
+    docs/assets/size-memory.zh-CN.svg    docs/assets/size-memory.zh-CN.dark.svg
+    docs/assets/architecture.svg         docs/assets/architecture.dark.svg
+    docs/assets/architecture.zh-CN.svg   docs/assets/architecture.zh-CN.dark.svg
+
+深色版在 README 里由 <picture> 按 GitHub 页面主题选，不靠 img 内部的 media query。
 """
 
 import pathlib
@@ -21,12 +25,85 @@ SANS = (
     "'Noto Sans CJK SC',system-ui,-apple-system,sans-serif"
 )
 MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
-INK = "#3d4650"
-MUTED = "#6e7781"
-FAINT = "#8b949e"
-BRAND = "#6B50FF"
-OTHER_BAR = "#64748b"
-OTHER_STROKE = "#a9b0ba"
+PLATE_TOP = "#151628"
+PLATE_BOTTOM = "#0B0C12"
+
+# 底色、圆角、阴影只能画在 SVG 自己身上：GitHub 会把 README 里的 style/class 全剥掉，
+# 还会把 <img> 的 style 覆写成 max-width:100%（实测 api.github.com/markdown）。
+# 阴影要 filter 画，四周必须留出 SHADOW_PAD，否则被 viewBox 边界裁掉。
+SHADOW_PAD = 20
+CARD_FILTER = (
+    '<filter id="card" x="-14%" y="-14%" width="128%" height="132%">'
+    '<feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#0B0C12" flood-opacity="0.2"/>'
+    "</filter>"
+)
+
+# 两张图各出浅、深两份文件，由 README 里的 <picture> 按 GitHub 页面主题选。
+# 不能用 img 内部的 prefers-color-scheme：它跟的是操作系统设置，不是页面主题。
+THEMES = {
+    "light": {
+        "bg": "#F6F7FB",
+        "ink": "#3d4650",
+        "muted": "#6e7781",
+        "faint": "#8b949e",
+        "brand": "#6B50FF",
+        "bar": "#64748b",
+        "box": ("#6B50FF", "0.06"),
+        "boxline": ("#6B50FF", "0.45"),
+        "dash": "#a9b0ba",
+        "smuted": "#6e7781",
+    },
+    "dark": {
+        "bg": "#161B22",
+        "ink": "#E6EDF3",
+        "muted": "#8B949E",
+        "faint": "#6E7781",
+        "brand": "#9B87FF",
+        "bar": "#7D8590",
+        "box": ("#9B87FF", "0.12"),
+        "boxline": ("#9B87FF", "0.55"),
+        "dash": "#6E7781",
+        "smuted": "#8B949E",
+    },
+}
+
+
+def theme_style(theme):
+    c = THEMES[theme]
+    box_fill, box_op = c["box"]
+    line, line_op = c["boxline"]
+    return (
+        "<style>\n"
+        f".bg{{fill:{c['bg']}}}\n"
+        f".ink{{fill:{c['ink']}}}\n"
+        f".muted{{fill:{c['muted']}}}\n"
+        f".faint{{fill:{c['faint']}}}\n"
+        f".brand{{fill:{c['brand']}}}\n"
+        f".bar{{fill:{c['bar']}}}\n"
+        f".box{{fill:{box_fill};fill-opacity:{box_op}}}\n"
+        f".boxline{{stroke:{line};stroke-opacity:{line_op}}}\n"
+        f".dash{{stroke:{c['dash']}}}\n"
+        f".s-muted{{stroke:{c['smuted']}}}\n"
+        "</style>"
+    )
+
+
+def plate(width, height, radius=22):
+    """logo 的深色底板。
+
+    字标的青绿在白底只有 1.25:1，等于三分之一凭空消失；换成能同时满足两个主题的暗青，
+    深色页面上又会发灰、丢掉霓虹感。所以只有深色表面能同时成立：浅色页面看到一块刻意的
+    深色卡片，深色页面上底板与页面几乎同色，字标看起来仍然是浮着的。
+    不加描边：底板的边界交给圆角和阴影，线条会把字标框住。
+    """
+    return (
+        f'<defs>{CARD_FILTER}<linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="{PLATE_TOP}"/>'
+        f'<stop offset="100%" stop-color="{PLATE_BOTTOM}"/></linearGradient></defs>\n'
+        f'<rect width="{width}" height="{height}" rx="{radius}" fill="url(#plate)" '
+        f'filter="url(#card)" shape-rendering="geometricPrecision"/>'
+    )
+
 
 # 竞品数据是第三方 Linux 基准，egent 为本机 macOS/arm64 实测。
 SIZE_ROWS = [("egent", 24, 62), ("Codex CLI", 178, 339), ("Claude Code", 240, 219)]
@@ -120,7 +197,7 @@ def logo_svg():
     这里按单元格把每个字符还原成矩形和线段：█ 是整格，═ ║ 是中线，
     ╔ ╗ ╚ ╝ 是两条半线。字符高宽比按终端取 1:1.85。
     """
-    cell_w, cell_h, pad = 13, 24, 24
+    cell_w, cell_h, pad = 13, 24, 32
     stroke = round(cell_w * 0.24, 1)
     cols = max(len(line) for line in LOGO_LINES)
     width = round(cols * cell_w + pad * 2)
@@ -171,97 +248,100 @@ def logo_svg():
         rows.append(f'<g fill="{color}">{group}</g>')
 
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" shape-rendering="crispEdges" role="img" aria-label="egent">\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width + 2 * SHADOW_PAD}" '
+        f'height="{height + 2 * SHADOW_PAD}" '
+        f'viewBox="{-SHADOW_PAD} {-SHADOW_PAD} {width + 2 * SHADOW_PAD} {height + 2 * SHADOW_PAD}" '
+        f'shape-rendering="crispEdges" role="img" aria-label="egent">\n'
+        + plate(width, height)
+        + "\n"
         + "\n".join(rows)
         + "\n</svg>\n"
     )
 
 
-def size_svg(lang):
+def size_svg(lang, theme):
     text = SIZE_TEXT[lang]
-    width = 1040
-    head = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="492" viewBox="0 0 {width} 492" role="img" aria-label="{text["aria"]}">
+    width, height = 1040, 512  # 脚注最后一行基线在 484，留出圆角底的边距
+    head = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width + 2 * SHADOW_PAD}" height="{height + 2 * SHADOW_PAD}" viewBox="{-SHADOW_PAD} {-SHADOW_PAD} {width + 2 * SHADOW_PAD} {height + 2 * SHADOW_PAD}" role="img" aria-label="{text["aria"]}">
 <defs>
 <linearGradient id="egent" x1="0" y1="0" x2="1" y2="0">
 <stop offset="0%" stop-color="#6B50FF"/>
 <stop offset="100%" stop-color="#FF60FF"/>
 </linearGradient>
+{theme_style(theme)}
+{CARD_FILTER}
 </defs>
+<rect class="bg" width="{width}" height="{height}" rx="24" filter="url(#card)"/>
 <g font-family="{SANS}">
-<text x="40" y="52" font-size="24" font-weight="600" fill="{BRAND}">egent vs Codex CLI vs Claude Code</text>
-<text x="40" y="80" font-size="16" fill="{MUTED}">{text["subtitle"]}</text>
+<text x="40" y="52" font-size="24" font-weight="600" class="brand">egent vs Codex CLI vs Claude Code</text>
+<text x="40" y="80" font-size="16" class="muted">{text["subtitle"]}</text>
 '''
     body = []
     for index, (x0, title, key, scale_max) in enumerate(
         ((40, text["memory"], 1, 240), (552, text["install"], 2, 339))
     ):
         del index
-        body.append(f'<text x="{x0}" y="128" font-size="16" fill="{MUTED}">{title}</text>')
+        body.append(f'<text x="{x0}" y="128" font-size="16" class="muted">{title}</text>')
         for i, row in enumerate(SIZE_ROWS):
             name, value = row[0], row[key]
             cy = 190 + i * 78
             bar = max(6, round(value / scale_max * 250, 1))
             bx = x0 + 125
-            fill = "url(#egent)" if name == "egent" else OTHER_BAR
+            bar_fill = 'fill="url(#egent)"' if name == "egent" else 'class="bar"'
             weight = ' font-weight="600"' if name == "egent" else ""
-            label_fill = BRAND if name == "egent" else INK
+            label_cls = "brand" if name == "egent" else "ink"
             body.append(
-                f'<text x="{x0}" y="{cy + 6}" font-size="18" fill="{label_fill}"{weight}>{name}</text>'
+                f'<text x="{x0}" y="{cy + 6}" font-size="18" class="{label_cls}"{weight}>{name}</text>'
             )
             body.append(
-                f'<rect x="{bx}" y="{cy - 15}" width="{bar}" height="30" rx="6" fill="{fill}"/>'
+                f'<rect x="{bx}" y="{cy - 15}" width="{bar}" height="30" rx="6" {bar_fill}/>'
             )
             body.append(
-                f'<text x="{bx + bar + 12}" y="{cy + 6}" font-size="17" fill="{INK}">{value} MB</text>'
+                f'<text x="{bx + bar + 12}" y="{cy + 6}" font-size="17" class="ink">{value} MB</text>'
             )
     for i, line in enumerate(text["foot"]):
-        body.append(f'<text x="40" y="{424 + i * 20}" font-size="13" fill="{FAINT}">{line}</text>')
+        body.append(f'<text x="40" y="{424 + i * 20}" font-size="13" class="faint">{line}</text>')
     return head + "\n".join(body) + "\n</g>\n</svg>\n"
 
 
-def arch_svg(lang):
+def arch_svg(lang, theme):
     text = ARCH_TEXT[lang]
     width, height = 1000, 540
 
     def box(x, y, w, h, title, sub="", mono=False, emphasis=False):
         if emphasis:
-            fill, fill_op, stroke, stroke_op = "url(#brand)", "", "none", ""
-            title_fill = sub_fill = "#ffffff"
+            rect_attrs = 'fill="url(#brand)" stroke="none"'
+            title_attrs = sub_attrs = 'fill="#ffffff"'
         else:
-            fill, fill_op = "#6B50FF", ' fill-opacity="0.06"'
-            stroke, stroke_op = BRAND, ' stroke-opacity="0.45"'
-            title_fill, sub_fill = INK, MUTED
+            rect_attrs = 'class="box boxline" stroke-width="1.5"'
+            title_attrs, sub_attrs = 'class="ink"', 'class="muted"'
         sub_font = MONO if mono else SANS
-        out = [
-            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{fill}"{fill_op} '
-            f'stroke="{stroke}"{stroke_op} stroke-width="1.5"/>'
-        ]
+        out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" {rect_attrs}/>']
         cx = x + w / 2
         if sub:
             out.append(
                 f'<text x="{cx}" y="{y + h / 2 - 5}" font-size="15" font-weight="600" '
-                f'fill="{title_fill}" text-anchor="middle">{title}</text>'
+                f'{title_attrs} text-anchor="middle">{title}</text>'
             )
             out.append(
                 f'<text x="{cx}" y="{y + h / 2 + 16}" font-size="12" font-family="{sub_font}" '
-                f'fill="{sub_fill}" text-anchor="middle">{sub}</text>'
+                f'{sub_attrs} text-anchor="middle">{sub}</text>'
             )
         else:
             out.append(
                 f'<text x="{cx}" y="{y + h / 2 + 6}" font-size="15" font-weight="600" '
-                f'fill="{title_fill}" text-anchor="middle">{title}</text>'
+                f'{title_attrs} text-anchor="middle">{title}</text>'
             )
         return "\n".join(out)
 
     def arrow(x, y1, y2, label=""):
         out = [
-            f'<line x1="{x}" y1="{y1}" x2="{x}" y2="{y2 - 8}" stroke="{MUTED}" '
+            f'<line x1="{x}" y1="{y1}" x2="{x}" y2="{y2 - 8}" class="s-muted" '
             f'stroke-width="1.5" marker-end="url(#tip)"/>'
         ]
         if label:
             out.append(
-                f'<text x="{x + 12}" y="{(y1 + y2) / 2 + 4}" font-size="12" fill="{FAINT}">{label}</text>'
+                f'<text x="{x + 12}" y="{(y1 + y2) / 2 + 4}" font-size="12" class="faint">{label}</text>'
             )
         return "\n".join(out)
 
@@ -278,17 +358,17 @@ def arch_svg(lang):
     ]
     for x1, x2 in ((240, 270), (470, 500)):
         parts.append(
-            f'<line x1="{x1 + 4}" y1="315" x2="{x2 - 6}" y2="315" stroke="{MUTED}" '
+            f'<line x1="{x1 + 4}" y1="315" x2="{x2 - 6}" y2="315" class="s-muted" '
             f'stroke-width="1.5" marker-end="url(#tip)"/>'
         )
     parts.append(arrow(370, 354, 382, text["interfaces"]))
     parts.append(box(40, 382, 660, 62, *text["domain"], emphasis=True))
     parts.append(
         f'<rect x="740" y="100" width="220" height="252" rx="10" fill="none" '
-        f'stroke="{OTHER_STROKE}" stroke-width="1.5" stroke-dasharray="6 5"/>'
+        f'class="dash" stroke-width="1.5" stroke-dasharray="6 5"/>'
     )
     parts.append(
-        f'<text x="850" y="130" font-size="14" font-weight="600" fill="{MUTED}" '
+        f'<text x="850" y="130" font-size="14" font-weight="600" class="muted" '
         f'text-anchor="middle">{text["impl_title"]}</text>'
     )
     for i, name in enumerate(
@@ -296,28 +376,31 @@ def arch_svg(lang):
     ):
         parts.append(
             f'<text x="850" y="{160 + i * 32}" font-size="13" font-family="{MONO}" '
-            f'fill="{FAINT}" text-anchor="middle">{name}</text>'
+            f'class="faint" text-anchor="middle">{name}</text>'
         )
     parts.append(
-        f'<line x1="740" y1="219" x2="712" y2="219" stroke="{MUTED}" stroke-width="1.5" '
+        f'<line x1="740" y1="219" x2="712" y2="219" class="s-muted" stroke-width="1.5" '
         f'marker-end="url(#tip)"/>'
     )
     for i, line in enumerate(text["foot"]):
-        parts.append(f'<text x="40" y="{484 + i * 22}" font-size="13" fill="{FAINT}">{line}</text>')
+        parts.append(f'<text x="40" y="{484 + i * 22}" font-size="13" class="faint">{line}</text>')
 
-    head = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{text["aria"]}">
+    head = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width + 2 * SHADOW_PAD}" height="{height + 2 * SHADOW_PAD}" viewBox="{-SHADOW_PAD} {-SHADOW_PAD} {width + 2 * SHADOW_PAD} {height + 2 * SHADOW_PAD}" role="img" aria-label="{text["aria"]}">
 <defs>
 <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
 <stop offset="0%" stop-color="#6B50FF"/>
 <stop offset="100%" stop-color="#C026C4"/>
 </linearGradient>
 <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-<path d="M 0 0 L 10 5 L 0 10 z" fill="{MUTED}"/>
+<path d="M 0 0 L 10 5 L 0 10 z" class="muted"/>
 </marker>
+{theme_style(theme)}
+{CARD_FILTER}
 </defs>
+<rect class="bg" width="{width}" height="{height}" rx="24" filter="url(#card)"/>
 <g font-family="{SANS}">
-<text x="40" y="44" font-size="22" font-weight="600" fill="{BRAND}">{text["title"]}</text>
-<text x="40" y="72" font-size="15" fill="{MUTED}">{text["subtitle"]}</text>
+<text x="40" y="44" font-size="22" font-weight="600" class="brand">{text["title"]}</text>
+<text x="40" y="72" font-size="15" class="muted">{text["subtitle"]}</text>
 '''
     return head + "\n".join(parts) + "\n</g>\n</svg>\n"
 
@@ -326,9 +409,10 @@ def main():
     ASSETS.mkdir(parents=True, exist_ok=True)
     (ASSETS / "logo.svg").write_text(logo_svg())
     for lang, suffix in (("en", ""), ("zh", ".zh-CN")):
-        (ASSETS / f"size-memory{suffix}.svg").write_text(size_svg(lang))
-        (ASSETS / f"architecture{suffix}.svg").write_text(arch_svg(lang))
-    print("wrote 5 svg files to", ASSETS)
+        for theme, dark in (("light", ""), ("dark", ".dark")):
+            (ASSETS / f"size-memory{suffix}{dark}.svg").write_text(size_svg(lang, theme))
+            (ASSETS / f"architecture{suffix}{dark}.svg").write_text(arch_svg(lang, theme))
+    print("wrote 9 svg files to", ASSETS)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,10 @@ ReAct 循环内核，体积小、占用内存小。
 
 ## 体积与内存
 
-![体积与内存对比](docs/assets/size-memory.zh-CN.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/size-memory.zh-CN.dark.svg">
+  <img alt="体积与内存对比" src="docs/assets/size-memory.zh-CN.svg">
+</picture>
 
 发布包 62 MB，真实轮次峰值 63 MB，热启动到可输入 140 ms；7 路并行合计约 300 MB。
 
@@ -77,7 +80,10 @@ go run .
 
 ## 架构
 
-![分层架构](docs/assets/architecture.zh-CN.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.zh-CN.dark.svg">
+  <img alt="分层架构" src="docs/assets/architecture.zh-CN.svg">
+</picture>
 
 各包职责见 [`AGENTS.md`](AGENTS.md)。
 

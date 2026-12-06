@@ -17,7 +17,10 @@ Depends only on domain interfaces, so it doubles as a framework.
 
 ## Size and memory
 
-![Idle memory and install size versus Codex CLI and Claude Code](docs/assets/size-memory.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/size-memory.dark.svg">
+  <img alt="Idle memory and install size versus Codex CLI and Claude Code" src="docs/assets/size-memory.svg">
+</picture>
 
 Release binary 62 MB, 63 MB peak during a real turn, 140 ms warm start; 7 in parallel about 300 MB in total.
 
@@ -77,7 +80,10 @@ Full list in [`.env.example`](.env.example). MCP servers go in `~/.egent/mcp.jso
 
 ## Architecture
 
-![Layered architecture](docs/assets/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.dark.svg">
+  <img alt="Layered architecture" src="docs/assets/architecture.svg">
+</picture>
 
 Per-package responsibilities: [`AGENTS.md`](AGENTS.md).
 
