@@ -112,7 +112,12 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	observabilityConfig, err := loadObservabilityConfig(settings.Observability)
+	// 可观测性整段可选：模板不生成这一段，未手写时按默认值（关闭）处理。
+	observability := fileObservabilitySettings{}
+	if settings.Observability != nil {
+		observability = *settings.Observability
+	}
+	observabilityConfig, err := loadObservabilityConfig(observability)
 	if err != nil {
 		return Config{}, err
 	}

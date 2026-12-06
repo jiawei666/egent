@@ -490,11 +490,14 @@ func TestInitFileWritesTemplate(t *testing.T) {
 	}
 	for _, key := range []string{
 		"timezone", "llm", "storage", "tools", "agent", "context",
-		"observability",
 	} {
 		if _, ok := decoded[key]; !ok {
 			t.Fatalf("template missing key %q", key)
 		}
+	}
+	// 可观测性默认关闭，安装出来的模板不带这一段；需要时用户自己手写。
+	if _, ok := decoded["observability"]; ok {
+		t.Fatal("template should not include observability")
 	}
 	_, err = Load()
 	if err == nil {

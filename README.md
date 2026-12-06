@@ -218,18 +218,13 @@ go build -o egent .
     "retain_ratio": 0.16,
     "tool_result_max_bytes": 16384,
     "summary_max_tokens": 65536
-  },
-  "observability": {
-    "enabled": false,
-    "endpoint": "http://localhost:3377/api/public/otel",
-    "public_key": "",
-    "secret_key": "",
-    "service_name": "egent",
-    "capture_content": false,
-    "sample_ratio": 1
   }
 }
 ```
+
+`observability` 段不在模板里：链路追踪默认关闭，普通安装（包括 npm 安装）
+用不到它。需要上报时往配置文件里手写这一段，字段见下方表格，或者直接用
+`EGENT_TRACE_*` 环境变量。
 
 配置文件字段与环境变量一一对应：
 

@@ -149,15 +149,6 @@ func DefaultTemplate() string {
 			ToolResultMaxBytes: ptr(16 * 1024),
 			SummaryMaxTokens:   ptr(64 * 1024),
 		},
-		Observability: fileObservabilitySettings{
-			Enabled:        ptr(false),
-			Endpoint:       ptr("http://localhost:3377/api/public/otel"),
-			PublicKey:      ptr(""),
-			SecretKey:      ptr(""),
-			ServiceName:    ptr("egent"),
-			CaptureContent: ptr(false),
-			SampleRatio:    ptr(1.0),
-		},
 	}
 
 	content, err := json.MarshalIndent(settings, "", "  ")
@@ -187,7 +178,9 @@ type fileSettings struct {
 	// Context 是上下文管理策略。
 	Context fileContextSettings `json:"context"`
 	// Observability 是链路追踪配置。
-	Observability fileObservabilitySettings `json:"observability"`
+	//
+	// 模板不生成这一段：npm 安装的用户不是开发环境，默认关闭即可，需要时手写。
+	Observability *fileObservabilitySettings `json:"observability,omitempty"`
 }
 
 // fileLLMSettings 保存 [llm] 段的模型连接配置。
