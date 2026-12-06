@@ -47,8 +47,7 @@ func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
 
 	current.composer.SetValue("   ")
 	current.composer.CursorEnd()
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command := pressEnter(current)
 	if command != nil || len(client.createdSessions) != 0 {
 		t.Fatalf(
 			"blank submit command = %v created sessions = %d, want neither",
@@ -59,8 +58,7 @@ func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
 
 	current.composer.SetValue("first message")
 	current.composer.CursorEnd()
-	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command = pressEnter(current)
 	if command == nil {
 		t.Fatal("first submit returned nil command")
 	}
@@ -106,8 +104,9 @@ func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
 		)
 	}
 
-	updated, command = current.Update(message)
+	updated, nextCommand := current.Update(message)
 	current = updated.(*model)
+	command = nextCommand
 	if command == nil {
 		t.Fatal("session ready did not start event listening")
 	}
@@ -133,8 +132,7 @@ func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
 	current.activeTurnID = ""
 	current.composer.SetValue("second message")
 	current.composer.CursorEnd()
-	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command = pressEnter(current)
 	if command == nil {
 		t.Fatal("second submit returned nil command")
 	}

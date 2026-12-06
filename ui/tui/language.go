@@ -59,7 +59,7 @@ const (
 	// textWelcomeShortcutTab 说明 Tab 键的用途。
 	textWelcomeShortcutTab = "switch sessions"
 	// textWelcomeShortcutEnter 说明回车与换行的用途。
-	textWelcomeShortcutEnter = "send · alt+enter newline"
+	textWelcomeShortcutEnter = "send · shift+enter newline"
 	// textWelcomeShortcutEsc 说明 Esc 的用途。
 	textWelcomeShortcutEsc = "interrupt the running turn"
 	// textWelcomeShortcutQuit 说明 ctrl+c 的用途。

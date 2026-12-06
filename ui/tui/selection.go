@@ -188,14 +188,10 @@ func (m *model) mouseSelectionPoint(
 
 // viewportRows 返回视口真正占用的屏幕行数。
 //
-// 历史不足一屏时视口会补空行，但渲染时被裁掉了，固定栏随之整体上移；
-// 选择坐标必须按实际行数换算，否则拖动会错位。
+// 视口始终渲染满高度（历史不足一屏时多出的空行留在视口内部），固定栏紧接
+// 在它后面，所以这里就是视口高度本身。
 func (m *model) viewportRows() int {
-	rows := m.viewport.Height
-	if missing := rows - m.viewport.VisibleLineCount(); missing > 0 {
-		rows -= missing
-	}
-	return max(0, rows)
+	return max(0, m.viewport.Height)
 }
 
 // transcriptLines 返回 transcript 的显示行数。

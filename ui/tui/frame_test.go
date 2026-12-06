@@ -39,6 +39,8 @@ type frameSnapshotCase struct {
 	locked bool
 	// creating 表示场景处于新建会话的目录输入状态。
 	creating bool
+	// help 表示场景打开了帮助面板。
+	help bool
 }
 
 // frameSnapshotCases 是需要固定在测试里的界面尺寸。
@@ -49,6 +51,8 @@ var frameSnapshotCases = []frameSnapshotCase{
 	{name: "switcher-narrow", width: 44, height: 24, switcher: true},
 	{name: "locked", width: 96, height: 30, locked: true},
 	{name: "new-session", width: 96, height: 30, creating: true},
+	{name: "help", width: 96, height: 30, help: true},
+	{name: "help-narrow", width: 44, height: 24, help: true},
 }
 
 // frameModel 构造带代表性内容的界面，用于帧快照和帧图片。
@@ -156,6 +160,10 @@ func frameCaseModel(t *testing.T, current frameSnapshotCase) *model {
 		ui.beginNewSession()
 		ui.relayout()
 	}
+	if current.help {
+		ui.helpVisible = true
+		ui.relayout()
+	}
 	return ui
 }
 
@@ -212,7 +220,7 @@ func TestFrameSnapshot(t *testing.T) {
 	for _, current := range frameSnapshotCases {
 		t.Run(current.name, func(t *testing.T) {
 			ui := frameCaseModel(t, current)
-			got := normalizeFrameText(ansi.Strip(ui.viewBase()))
+			got := normalizeFrameText(ansi.Strip(ui.frameView()))
 			path := filepath.Join("testdata", "frames", current.name+".txt")
 			if *updateFrames {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -269,7 +277,7 @@ func TestDumpFramePNG(t *testing.T) {
 
 	for _, current := range frameSnapshotCases {
 		ui := frameCaseModel(t, current)
-		cells := parseFrameCells(ui.viewBase(), foreground, background)
+		cells := parseFrameCells(ui.frameView(), foreground, background)
 		path := filepath.Join(directory, current.name+".png")
 		writeFramePNG(t, path, cells)
 		t.Logf("frame image written: %s", path)

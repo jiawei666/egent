@@ -13,6 +13,19 @@ const (
 	compactToolOutputLines = 8
 	// quitConfirmWindow 是第二次 ctrl+c 确认退出的等待时间。
 	quitConfirmWindow = 3 * time.Second
+	// submitDelay 是 Enter 提交前的等待时间。
+	//
+	// 终端把一次粘贴写进来时会分成好几段，段与段之间就是换行。等这么一小段
+	// 时间再提交，期间还有文字进来就说明那是粘贴里的换行，而不是用户要发送。
+	// 时间要短到感觉不出延迟，又要长过一段粘贴内部的分段间隔。
+	submitDelay = 40 * time.Millisecond
+	// pasteStreamWindow 是「还在粘贴」的记忆时长。
+	//
+	// 一旦发现某个换行后面紧跟着文字（说明刚才那个换行是粘贴里的），接下来
+	// 这么长时间内的 Enter 都按粘贴换行处理：分段写入的粘贴最后常常正好以
+	// 一个单独的换行收尾，那个换行不能被当成发送。真人打字不会触发这段记忆，
+	// 所以打字后按 Enter 仍然是立刻发送。
+	pasteStreamWindow = 400 * time.Millisecond
 	// shutdownTimeout 是退出时等待 Runtime 收尾的最长时间。
 	//
 	// 取消轮次后 Agent 还需要收尾工具子进程和流式响应；这里给足时间又不

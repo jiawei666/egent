@@ -139,6 +139,12 @@ type model struct {
 	activeTurnID string
 	// lastTurnID 是界面最近看到的轮次标识，轮次结束后继续保留用于调试。
 	lastTurnID string
+	// submitPending 表示 Enter 的提交还在等待，看后面是否还有粘贴内容。
+	submitPending bool
+	// submitSeq 是延迟提交的序号，用来丢弃已经取消的那次提交。
+	submitSeq int
+	// pasteStreamUntil 表示当前还处在一次粘贴里。
+	pasteStreamUntil time.Time
 	// quitPending 表示已经按过一次 ctrl+c，正在等待第二次确认退出。
 	quitPending bool
 	// quitPendingSeq 标识当前待确认的退出，用于丢弃被取代的到期消息。
@@ -250,8 +256,14 @@ func newModel(
 	// MaxHeight 同时限制可输入行数；内容应允许超过可见高度，
 	// 因此这里保持无上限，由 composerBodyLines 只展示最后十行。
 	input.MaxHeight = 0
+	// 换行只能来自 Shift/Alt+Enter：Enter 在 handleKey 里就被拦成提交，不会
+	// 落到输入框，这里也不给它留插入换行的绑定；ctrl+j 同样不绑，它有终端把
+	// Enter 发成 LF，绑上就再也没法提交了。
+	//
+	// 多数终端把 Shift+Enter 和 Enter 发成同一个字节，稳定可用的是 Alt+Enter；
+	// 终端支持 CSI-u 或 modifyOtherKeys 时 Shift+Enter 也走这里。
 	input.KeyMap.InsertNewline = key.NewBinding(
-		key.WithKeys("alt+enter"),
+		key.WithKeys("alt+enter", "shift+enter"),
 	)
 	// textarea 默认把 ctrl+t 绑定为交换字符；移除视图切换后一并禁用该动作。
 	input.KeyMap.TransposeCharacterBackward = key.NewBinding()
@@ -361,6 +373,19 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.composer.Focus()
+
+	case deferredSubmitMessage:
+		if !m.submitPending || message.seq != m.submitSeq {
+			return m, nil
+		}
+		if time.Now().Before(m.pasteStreamUntil) {
+			// 还在粘贴里：这个换行属于粘贴内容，落成换行即可。
+			m.finishDeferredSubmit()
+			m.relayout()
+			return m, nil
+		}
+		m.clearDeferredSubmit()
+		return m, m.submit()
 
 	case sessionEventMessage:
 		if message.generation != m.eventGeneration {
@@ -494,6 +519,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var command tea.Cmd
+	if m.submitPending && insertsComposerText(message) {
+		// Enter 之后紧接着又有文本进来：这是粘贴里的换行，不是提交。
+		m.finishDeferredSubmit()
+	}
 	// 输入框正文由 composerBodyLines 自己渲染，不依赖 textarea 的内部视口，
 	// 避免视口随高度变化滚动而让光标落到看不见的行上。
 	before := m.composer.Value()
@@ -562,6 +591,8 @@ func (m *model) discardDraft() bool {
 		return false
 	}
 	m.closeSlashMenu(true)
+	m.clearDeferredSubmit()
+	m.pasteStreamUntil = time.Time{}
 	m.pendingImages = nil
 	// 递增代数丢弃正在处理的粘贴结果，避免清空后又插回输入框。
 	m.imageTasks = 0
@@ -678,7 +709,7 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 			m.helpVisible = false
 			return nil, true
 		}
-		return m.submit(), true
+		return m.deferSubmit(), true
 
 	case "tab":
 		// Tab 只负责补全和会话切换，不会发送或排队当前草稿；
@@ -737,6 +768,54 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		}
 	}
 	return nil, false
+}
+
+// insertsComposerText 报告这条消息会不会往输入框里放文字。
+func insertsComposerText(message tea.Msg) bool {
+	key, ok := message.(tea.KeyMsg)
+	if !ok {
+		return false
+	}
+	switch key.Type {
+	case tea.KeyRunes, tea.KeySpace:
+		return true
+	}
+	return false
+}
+
+// deferSubmit 把 Enter 的提交延后一小段时间。
+//
+// 终端把一次粘贴写进来时会拆成好几段，段与段之间就是换行：如果每个换行都当
+// Enter 提交，一条多行文本会被拆成好几条消息发出去（第一行开轮次，后面每行
+// 变成插话）。延后一小段再提交，期间只要有新的文字进来就说明那是粘贴里的
+// 换行，把这个 Enter 落成换行，整段文本留在输入框里由用户自己发送。
+func (m *model) deferSubmit() tea.Cmd {
+	m.submitPending = true
+	m.submitSeq++
+	seq := m.submitSeq
+	return tea.Tick(submitDelay, func(time.Time) tea.Msg {
+		return deferredSubmitMessage{seq: seq}
+	})
+}
+
+// finishDeferredSubmit 把待提交的 Enter 落成换行，并取消已排定的提交。
+func (m *model) finishDeferredSubmit() {
+	m.submitPending = false
+	m.submitSeq++
+	m.pasteStreamUntil = time.Now().Add(pasteStreamWindow)
+	m.composer.InsertRune('\n')
+}
+
+// clearDeferredSubmit 取消待提交的 Enter。
+func (m *model) clearDeferredSubmit() {
+	m.submitPending = false
+	m.submitSeq++
+}
+
+// deferredSubmitMessage 是延迟提交到期。
+type deferredSubmitMessage struct {
+	// seq 是排定时的序号，用来丢弃已取消的那次提交。
+	seq int
 }
 
 // submit 发送新轮次或向运行中的轮次注入输入。
@@ -1907,9 +1986,10 @@ func (m *model) relayout() {
 	// 跟随底部」要用改动前的几何判断：用新高度判断会把跟随误判成「用户
 	// 正在翻历史」，界面会一下跳到历史顶部。
 	m.scrollToBottom = m.scrollToBottom || m.viewport.AtBottom()
-	m.chrome = m.fitChrome()
+	chrome, rows := m.chromeLayout()
+	m.chrome = chrome
 	m.viewport.Width = m.width
-	m.viewport.Height = max(1, m.height-lipgloss.Height(m.chrome))
+	m.viewport.Height = rows
 	m.refreshViewport()
 }
 

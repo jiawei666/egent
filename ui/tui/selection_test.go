@@ -21,7 +21,7 @@ func setSelectableTranscript(current *model, value string) {
 // screenLineContaining 返回完整界面中包含指定文本的屏幕行号。
 func screenLineContaining(t *testing.T, current *model, value string) int {
 	t.Helper()
-	lines := strings.Split(ansi.Strip(current.viewBase()), "\n")
+	lines := strings.Split(ansi.Strip(current.frameView()), "\n")
 	for index, line := range lines {
 		if strings.Contains(line, value) {
 			return index

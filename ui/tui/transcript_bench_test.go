@@ -84,6 +84,36 @@ func TestAddBlockKeepsRecentWindow(t *testing.T) {
 	}
 }
 
+// TestAddBlockAtWindowLimitRebuildsTranscript 验证块数到达展示上限后追加的块
+// 仍然会立刻出现在 transcript 里。
+//
+// 上限内追加一块会同时丢弃一块：指纹只看当前块数和 revision 之和时，两个
+// revision 为 1 的块一进一出正好抵消，指纹不变就不会重建，刚确认插入的插话
+// 要等到下一次 revision 变化才补上，中间看起来像是凭空消失了。
+func TestAddBlockAtWindowLimitRebuildsTranscript(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	for i := 0; i < maxTranscriptBlocks; i++ {
+		current.addBlock(&block{
+			key:      fmt.Sprintf("notice:%d", i),
+			kind:     blockNotice,
+			text:     fmt.Sprintf("第 %d 条", i),
+			revision: 1,
+		})
+	}
+	current.relayout()
+
+	before := current.contentSignature()
+	current.addUserBlock("迟到的插话", "")
+	if after := current.contentSignature(); after == before {
+		t.Fatalf("signature unchanged after appending a block at the window limit")
+	}
+	current.relayout()
+	if !strings.Contains(ansi.Strip(current.frameView()), "迟到的插话") {
+		t.Fatalf("transcript did not pick up the block appended at the window limit")
+	}
+}
+
 // TestRestoreHistoryCapsBlocks 验证 /resume 的历史同样裁到展示上限。
 func TestRestoreHistoryCapsBlocks(t *testing.T) {
 	current := testModel(t)

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 )
@@ -115,8 +114,7 @@ func TestFirstSubmitUsesInputAsSessionTitle(t *testing.T) {
 	input := "帮我修一下登录接口的并发问题"
 	current.composer.SetValue(input)
 	current.composer.CursorEnd()
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command := pressEnter(current)
 	if command == nil {
 		t.Fatal("first submit returned nil command")
 	}

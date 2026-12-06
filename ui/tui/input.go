@@ -6,9 +6,8 @@ import (
 	"runtime"
 )
 
-// homeEndInputSequences 保存部分终端发送、但 Bubble Tea 尚未识别的
-// Home/End 序列及其等价写法。
-var homeEndInputSequences = []struct {
+// keyInputSequences 保存部分终端发送、但 Bubble Tea 尚未识别的按键序列。
+var keyInputSequences = []struct {
 	from string
 	to   string
 }{
@@ -18,13 +17,34 @@ var homeEndInputSequences = []struct {
 	{from: "\x1b[1;1F", to: "\x1b[F"},
 }
 
-// normalizedTerminalInput 把常见 Home/End 变体转换成 Bubble Tea 认识的序列。
+// newlineInputSequences 保存各种「插入换行」的按键序列。
+//
+// Enter 只负责提交，换行来自 Shift+Enter 或 Alt+Enter。Bubble Tea v1 既不认
+// CSI-u 与 modifyOtherKeys 里的 Shift+Enter，也不认 ESC+CR 形式的 Alt+Enter：
+// 后者会被拆成 esc 和 enter 两个事件，等于先取消轮次再提交草稿。这里统一
+// 改写成一段只含换行的括号粘贴，输入框按「粘贴一段文本」插入换行。
+var newlineInputSequences = []string{
+	"\x1b\r",        // Alt+Enter
+	"\x1b\n",        // Alt+Enter（少数终端发 LF）
+	"\x1b[13;2u",    // Shift+Enter（Kitty 键盘协议）
+	"\x1b[27;2;13~", // Shift+Enter（xterm modifyOtherKeys）
+}
+
+const (
+	// pastedNewlineSequence 是换行按键改写成的「粘贴一个换行」序列。
+	pastedNewlineSequence = "\x1b[200~\n\x1b[201~"
+	// bracketedPasteStart 与 bracketedPasteEnd 是终端用来括住粘贴内容的序列。
+	bracketedPasteStart = "\x1b[200~"
+	bracketedPasteEnd   = "\x1b[201~"
+)
+
+// normalizedTerminalInput 把终端输入归一化成 Bubble Tea 认识的序列。
 type normalizedTerminalInput struct {
 	// File 提供终端文件描述符和底层读取。
 	*os.File
 	// pending 是已经转换、等待返回给读取方的数据。
 	pending []byte
-	// partial 是暂时无法判断是否属于 Home/End 序列的尾部。
+	// partial 是暂时无法判断是否属于已知序列的尾部。
 	partial []byte
 	// readErr 是底层读取返回、等待 pending 清空后继续传播的错误。
 	readErr error
@@ -42,7 +62,7 @@ func newTerminalInput() *normalizedTerminalInput {
 	return &normalizedTerminalInput{File: os.Stdin}
 }
 
-// Read 读取终端输入并补齐 Bubble Tea 未覆盖的 Home/End 序列。
+// Read 读取终端输入并归一化按键序列。
 func (r *normalizedTerminalInput) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -54,7 +74,7 @@ func (r *normalizedTerminalInput) Read(p []byte) (int, error) {
 			return 0, err
 		}
 
-		raw := make([]byte, 256)
+		raw := make([]byte, 4096)
 		count, err := r.File.Read(raw)
 		if count == 0 {
 			if err != nil {
@@ -67,7 +87,7 @@ func (r *normalizedTerminalInput) Read(p []byte) (int, error) {
 		data = append(data, r.partial...)
 		data = append(data, raw[:count]...)
 		r.partial = nil
-		r.pending, r.partial = normalizeHomeEndSequences(data)
+		r.pending, r.partial = normalizeTerminalInput(data)
 		r.readErr = err
 	}
 
@@ -76,20 +96,49 @@ func (r *normalizedTerminalInput) Read(p []byte) (int, error) {
 	return count, nil
 }
 
-// normalizeHomeEndSequences 返回转换后的数据和需要等待后续字节的尾部。
-func normalizeHomeEndSequences(data []byte) ([]byte, []byte) {
+// normalizeTerminalInput 返回归一化后的数据和需要等待后续字节的尾部。
+func normalizeTerminalInput(data []byte) ([]byte, []byte) {
 	output := append([]byte(nil), data...)
-	for _, sequence := range homeEndInputSequences {
+	for _, sequence := range keyInputSequences {
 		output = bytes.ReplaceAll(
 			output,
 			[]byte(sequence.from),
 			[]byte(sequence.to),
 		)
 	}
-	// SS3 Home/End 可能被拆成两次读取；只暂存这个明确的短前缀。
-	if bytes.HasSuffix(output, []byte("\x1bO")) {
-		split := len(output) - 2
+	for _, sequence := range newlineInputSequences {
+		output = bytes.ReplaceAll(
+			output,
+			[]byte(sequence),
+			[]byte(pastedNewlineSequence),
+		)
+	}
+	// 序列可能被拆成两次读取；只暂存明确的短前缀，别把单独的 Esc 也扣下。
+	if prefix := trailingSequencePrefix(output); prefix > 0 {
+		split := len(output) - prefix
 		return output[:split], output[split:]
 	}
 	return output, nil
+}
+
+// trailingSequencePrefix 返回末尾可能是某个已知序列前缀的字节数。
+//
+// 只暂存至少两个字节的片段：单独的 Esc 是「取消」按键，不能压着不发。
+func trailingSequencePrefix(data []byte) int {
+	longest := 0
+	check := func(sequence string) {
+		for size := 2; size < len(sequence) && size <= len(data); size++ {
+			if !bytes.HasSuffix(data, []byte(sequence[:size])) {
+				continue
+			}
+			longest = max(longest, size)
+		}
+	}
+	for _, sequence := range newlineInputSequences {
+		check(sequence)
+	}
+	for _, sequence := range keyInputSequences {
+		check(sequence.from)
+	}
+	return longest
 }

@@ -1,0 +1,24 @@
+
+ ╭────────────────────────────────────────╮
+ │ Keyboard                               │
+ │                                        │
+ │   session          session-test        │
+ │   turn             -                   │
+ │   log              -                   │
+ │                                        │
+ │   enter            send message        │
+ │   shift/alt+enter  insert a newline    │
+ │   ctrl+v           attach a clipboard… │
+ │   /                open the slash com… │
+ │   esc              interrupt the runn… │
+ │   tab              switch sessions or… │
+ │   home / end       jump to the transc… │
+ │   pgup / pgdown / wheel scroll the tr… │
+ │   drag             select interface t… │
+ │   ctrl+c           clear the draft, t… │
+ ╰────────────────────────────────────────╯
+ ╭────────────────────────────────────────╮
+ │ Ask egent to do something…             │
+ ╰────────────────────────────────────────╯
+   deepseek-v4.1-flash    /tmp/egent-test
+   CTX ███░░░░░░░ 31%                main

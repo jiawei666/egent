@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -46,69 +47,144 @@ func (m *model) View() string {
 	if !m.ready {
 		return m.theme.muted.Render(textStarting)
 	}
-	return m.applySelection(m.viewBase())
+	return m.applySelection(m.frameView())
 }
 
-// viewBase 渲染不包含鼠标选择高亮的完整终端界面。
+// frameView 渲染整屏：上方是可滚动的历史，下方是贴住屏幕底部的固定栏。
 //
-// 视口只负责 transcript；状态行、输入卡片和帮助面板固定在下方，不随历史
-// 滚走，也不参与滚动内容的重建。
-func (m *model) viewBase() string {
-	// 固定栏每帧重新渲染：它只有几行，重新生成比维护「谁改了要重排」的
-	// 依赖更省心，也保证状态行、提示行的显示始终跟当前状态一致。
-	parts := []string{m.viewportView()}
-	if m.chrome = m.fitChrome(); m.chrome != "" {
-		parts = append(parts, m.chrome)
+// 整帧行数只在这里决定：先渲染固定栏，视口拿走剩下的行数，两份相加必然等于
+// 终端高度，所以不再需要「超了就裁、少了就补」的收尾。固定栏每帧重新渲染
+// 一次即可（它只有几行），状态行和输入卡片因此总是当前状态。
+//
+// 历史不足一屏时多出来的空行留在视口内部，固定栏仍然贴着屏幕底部。空行不能
+// 补在固定栏下方：那样整帧以换行结尾，终端会随之上滚一行，渲染器下一帧按自己
+// 的行号挪光标就和屏幕错位，残影正是这么留下来的。
+func (m *model) frameView() string {
+	chrome, rows := m.chromeLayout()
+	m.chrome = chrome
+	m.viewport.Width = m.width
+	m.viewport.Height = rows
+	if rows <= 0 {
+		return sanitizeFrameLines([]string{chrome}, m.width)[0]
 	}
-	view := lipgloss.JoinVertical(lipgloss.Left, parts...)
-	// 一帧超过终端高度会让终端滚屏，渲染器再按自己的行号挪光标就会对不上，
-	// 上一帧的残影留在屏幕上。固定栏已经按剩余高度裁过，这里只兜住「视口
-	// 高度还没跟上」的那一帧：宁可少画一行历史，也不让整帧溢出。
-	if excess := lipgloss.Height(view) - m.height; m.height > 0 && excess > 0 {
-		lines := strings.Split(view, "\n")
-		view = strings.Join(lines[min(excess, len(lines)-1):], "\n")
+	lines := strings.Split(m.viewport.View(), "\n")
+	if len(lines) > rows {
+		lines = lines[:rows]
 	}
-	// 内容不足一屏时把空行补在最底部：固定栏紧贴最后一行历史，和拆分前的
-	// 观感一致；多出来的空白留给屏幕下方，而不是插在历史和输入框之间。
-	if shortage := m.height - lipgloss.Height(view); m.height > 0 && shortage > 0 {
-		return view + strings.Repeat("\n", shortage)
+	for len(lines) < rows {
+		lines = append(lines, "")
 	}
-	return view
+	lines = append(lines, strings.Split(chrome, "\n")...)
+	return strings.Join(sanitizeFrameLines(lines, m.width), "\n")
 }
 
-// fitChrome 返回不超过终端剩余高度的固定栏，至少给视口留一行。
+// frameTabWidth 是制表符展开后的对齐宽度，与终端默认制表位一致。
+const frameTabWidth = 8
+
+// sanitizeFrameLines 清掉每行里的控制字符，并把行裁到终端宽度以内。
 //
-// 帮助面板、会话切换器和斜杠菜单都可能比终端还高（小窗口里尤其明显）。
-// 超出部分从上方裁掉：输入卡片和它下面的信息贴着底部，是唯一必须留下的
-// 内容；面板本身有滚动和筛选，裁掉顶部比把输入框挤出屏幕更有用。
-func (m *model) fitChrome() string {
-	chrome := m.chromeView()
+// 终端会解释行内的控制字符：换页 \f 与垂直制表 \v 等同于换行，\r 把光标拉
+// 回行首，制表符把光标推到下一个制表位。任何一处都会让一行占掉两行，整帧因此
+// 比屏幕高、终端上滚一行，渲染器下一帧按行号写就把下半屏（固定栏）写到错位的
+// 行上；渲染器又认为这几行没变，于是再也不重画它们——界面上就是历史文本跑进
+// 固定栏、输入框边框缺一半、固定块整段消失，直到重新启动。
+//
+// 工具结果天然带这些字符（pdftotext 在页与页之间输出 \f），所以整帧出口必须
+// 统一兜一次，不能指望每个上游都干净。
+func sanitizeFrameLines(lines []string, width int) []string {
+	for index, line := range lines {
+		if line == "" {
+			continue
+		}
+		cleaned := sanitizeFrameLine(line)
+		if width > 0 && ansi.StringWidth(cleaned) > width {
+			clamped := ansi.Truncate(cleaned, width, "")
+			if strings.Contains(cleaned, "\x1b[") {
+				// 截断可能把行尾的样式重置一起切掉，补一个，免得颜色渗到下一行。
+				clamped += "\x1b[0m"
+			}
+			cleaned = clamped
+		}
+		lines[index] = cleaned
+	}
+	return lines
+}
+
+// sanitizeFrameLine 返回一行里可以安全写进终端的内容。
+//
+// 样式序列原样保留，制表符按终端制表位换成空格，其余控制字符直接丢掉：它们
+// 都不占显示列，留着只会让终端挪光标。
+func sanitizeFrameLine(line string) string {
+	if !strings.ContainsFunc(line, func(r rune) bool {
+		return r < 0x20 && r != 0x1b || r == 0x7f
+	}) {
+		return line
+	}
+	var output strings.Builder
+	output.Grow(len(line))
+	column := 0
+	for index := 0; index < len(line); {
+		if line[index] == 0x1b {
+			end := escapeSequenceEnd(line, index)
+			output.WriteString(line[index:end])
+			index = end
+			continue
+		}
+		current, size := utf8.DecodeRuneInString(line[index:])
+		index += size
+		switch {
+		case current == '\t':
+			spaces := frameTabWidth - column%frameTabWidth
+			output.WriteString(strings.Repeat(" ", spaces))
+			column += spaces
+		case current < 0x20 || current == 0x7f:
+			continue
+		default:
+			output.WriteRune(current)
+			column += runewidth.RuneWidth(current)
+		}
+	}
+	return output.String()
+}
+
+// escapeSequenceEnd 返回从 start 开始的转义序列结束位置（不含）。
+//
+// 只把 CSI 序列交给终端，其余转义（OSC 等）一并丢掉：画面文本里不需要它们，
+// 而它们的终止符各不相同，留着容易把后面的内容当成参数。
+func escapeSequenceEnd(line string, start int) int {
+	end := start + 1
+	if end < len(line) && line[end] == '[' {
+		end++
+		for end < len(line) && (line[end] < 0x40 || line[end] > 0x7e) {
+			end++
+		}
+		if end < len(line) {
+			end++
+		}
+		return end
+	}
+	return min(end, len(line))
+}
+
+// chromeLayout 返回固定栏内容和它上面留给历史的行数。
+//
+// 帮助面板、会话切换器和斜杠菜单都可能比终端还高（小窗口里尤其明显）。此时
+// 从上方裁掉：输入卡片贴着底部，是唯一必须留下的内容；面板本身有滚动和筛选，
+// 裁掉顶部比把输入框挤出屏幕更有用。至少给历史留一行；终端只剩一两行时历史
+// 让位，只画固定栏最底部。
+func (m *model) chromeLayout() (string, int) {
+	lines := strings.Split(m.chromeView(), "\n")
 	if m.height <= 0 {
-		return chrome
+		return strings.Join(lines, "\n"), 0
 	}
-	lines := strings.Split(chrome, "\n")
-	keep := max(1, m.height-1)
-	if len(lines) <= keep {
-		return chrome
+	if m.height == 1 {
+		// 只剩一行时历史完全让位：输入卡片最底部那一行是唯一还有用的内容。
+		return lines[len(lines)-1], 0
 	}
-	return strings.Join(lines[len(lines)-keep:], "\n")
-}
-
-// viewportView 渲染视口内容，去掉视口为短内容补出的空行。
-//
-// 视口会把不足一屏的内容补齐到满高；这些空行留在中间会让固定栏和历史之间
-// 出现一段空白，所以这里裁掉，交给 viewBase 统一补在整屏最下方。
-func (m *model) viewportView() string {
-	view := m.viewport.View()
-	missing := m.viewport.Height - m.viewport.VisibleLineCount()
-	if missing <= 0 {
-		return view
+	if keep := m.height - 1; len(lines) > keep {
+		lines = lines[len(lines)-keep:]
 	}
-	lines := strings.Split(view, "\n")
-	if len(lines) <= missing {
-		return ""
-	}
-	return strings.Join(lines[:len(lines)-missing], "\n")
+	return strings.Join(lines, "\n"), max(0, m.height-len(lines))
 }
 
 // transcriptView 渲染当前 transcript 的全部块。
@@ -391,27 +467,36 @@ func (m *model) helpView() string {
 	if !m.helpVisible {
 		return ""
 	}
-	lines := []string{
-		m.theme.title.Render(textHelpTitle),
-		"",
-		keyHelpLine("session", m.sessionID),
-		keyHelpLine("turn", emptyFallback(m.debugTurnID(), "-")),
-		keyHelpLine("log", emptyFallback(m.logPath, "-")),
-		"",
-		keyHelpLine("enter", textHelpSend),
-		keyHelpLine("alt+enter", textHelpNewline),
-		keyHelpLine("ctrl+v", textHelpImage),
-		keyHelpLine("/", textHelpSlash),
-		keyHelpLine("esc", textHelpStop),
-		keyHelpLine("tab", textHelpTab),
-		keyHelpLine("home / end", textHelpJump),
-		keyHelpLine("pgup / pgdown / wheel", textHelpScroll),
-		keyHelpLine("drag", textHelpCopy),
-		keyHelpLine("ctrl+c", textHelpQuit),
+	indent, cardWidth, contentWidth := composerLayout(m.width)
+	// 面板和输入卡片共用同一套几何：同样的左右缩进、同样的外框宽度，上下
+	// 叠在一起时左右边框对齐。内容按正文宽度裁，长行不会把边框顶出去。
+	inner := max(1, contentWidth)
+	truncate := func(value string) string {
+		return ansi.Truncate(value, inner, "…")
 	}
-	return m.theme.help.
-		Width(max(24, min(m.width-2, 72))).
+	lines := []string{
+		truncate(m.theme.title.Render(textHelpTitle)),
+		"",
+		truncate(keyHelpLine("session", m.sessionID)),
+		truncate(keyHelpLine("turn", emptyFallback(m.debugTurnID(), "-"))),
+		truncate(keyHelpLine("log", emptyFallback(m.logPath, "-"))),
+		"",
+		truncate(keyHelpLine("enter", textHelpSend)),
+		truncate(keyHelpLine("shift/alt+enter", textHelpNewline)),
+		truncate(keyHelpLine("ctrl+v", textHelpImage)),
+		truncate(keyHelpLine("/", textHelpSlash)),
+		truncate(keyHelpLine("esc", textHelpStop)),
+		truncate(keyHelpLine("tab", textHelpTab)),
+		truncate(keyHelpLine("home / end", textHelpJump)),
+		truncate(keyHelpLine("pgup / pgdown / wheel", textHelpScroll)),
+		truncate(keyHelpLine("drag", textHelpCopy)),
+		truncate(keyHelpLine("ctrl+c", textHelpQuit)),
+	}
+	// lipgloss 的 Width 不含边框：外框宽度 = Width + 2 条边线。
+	panel := m.theme.help.
+		Width(max(1, cardWidth-2)).
 		Render(strings.Join(lines, "\n"))
+	return prefixLines(panel, strings.Repeat(" ", indent))
 }
 
 // emptyFallback 在调试标识为空时返回占位文本。

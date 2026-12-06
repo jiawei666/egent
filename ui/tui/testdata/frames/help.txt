@@ -1,0 +1,30 @@
+
+
+  Show the diff for the retry path.
+
+
+   [steer] Run the retry tests again once this step ends.
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ Keyboard                                                                                   │
+ │                                                                                            │
+ │   session          session-test                                                            │
+ │   turn             -                                                                       │
+ │   log              -                                                                       │
+ │                                                                                            │
+ │   enter            send message                                                            │
+ │   shift/alt+enter  insert a newline                                                        │
+ │   ctrl+v           attach a clipboard image or paste clipboard text                        │
+ │   /                open the slash command menu                                             │
+ │   esc              interrupt the running turn                                              │
+ │   tab              switch sessions or complete a slash command                             │
+ │   home / end       jump to the transcript start or end                                     │
+ │   pgup / pgdown / wheel scroll the transcript                                              │
+ │   drag             select interface text and copy on release                               │
+ │   ctrl+c           clear the draft, then press twice to quit                               │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ Ask egent to do something…                                                                 │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+   deepseek-v4.1-flash                                                        /tmp/egent-test
+   CTX ████░░░░░░░░ 31%                                                                  main

@@ -612,11 +612,14 @@ func TestSubmitScrollsTranscriptToBottom(t *testing.T) {
 // 与上方对话和下方输入卡片之间各留一行间隔。
 func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	current := testModel(t)
-	current.addBlock(&block{
-		key:  "layout-history",
-		kind: blockAssistant,
-		text: "short layout line",
-	})
+	// 历史要填满视口：状态行上方的两行才固定是「最后一行历史 + 空行」。
+	for index := 0; index < 40; index++ {
+		current.addBlock(&block{
+			key:  fmt.Sprintf("layout-history-%d", index),
+			kind: blockAssistant,
+			text: fmt.Sprintf("layout line %d", index),
+		})
+	}
 	current.running = true
 	mark := runningStatusMark(current, 3*time.Second)
 
@@ -640,9 +643,9 @@ func TestStatusGroupHasGapAboveTranscript(t *testing.T) {
 	if strings.TrimSpace(lines[statusIndex-1]) != "" {
 		t.Fatalf("status group has no blank gap above it: %q", lines[statusIndex-1])
 	}
-	if !strings.Contains(lines[statusIndex-2], "short layout line") {
+	if !strings.Contains(lines[statusIndex-2], "layout line") {
 		t.Fatalf(
-			"last transcript line before status group = %q, want short content",
+			"last transcript line before status group = %q, want history content",
 			lines[statusIndex-2],
 		)
 	}

@@ -1155,8 +1155,7 @@ func TestSubmitBlockedWhileMCPLoading(t *testing.T) {
 
 	current.composer.SetValue("先跑一轮")
 	current.composer.CursorEnd()
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command := pressEnter(current)
 
 	if command != nil {
 		t.Fatalf("submit returned a command while MCP is loading")
@@ -1182,14 +1181,13 @@ func TestMCPLoadedUnblocksSubmit(t *testing.T) {
 	current.composer.CursorEnd()
 
 	// 加载中先被拦一次。
-	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command := pressEnter(current)
 	if command != nil {
 		t.Fatalf("submit returned a command while MCP is loading")
 	}
 
 	// 投递加载结果后解除限制。
-	updated, _ = current.Update(mcpLoadedMessage{result: MCPLoadResult{
+	updated, _ := current.Update(mcpLoadedMessage{result: MCPLoadResult{
 		ReadyServers: 1,
 		Tools:        25,
 	}})
@@ -1200,8 +1198,7 @@ func TestMCPLoadedUnblocksSubmit(t *testing.T) {
 	// 可以正常提交，且 MCP 就绪信息落到了欢迎页数据里。
 	current.composer.SetValue("再试一次")
 	current.composer.CursorEnd()
-	updated, command = current.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	current = updated.(*model)
+	command = pressEnter(current)
 	if command == nil {
 		t.Fatalf("submit returned no command after MCP was ready")
 	}
