@@ -15,6 +15,9 @@ targets=(
   "windows win32-x64 amd64 egent.exe"
 )
 
+# 发布包必须自带协议文本：npm 总会打包包目录下的 LICENSE，仓库里只留一份源文件。
+cp "${root}/LICENSE" "${root}/npm/LICENSE"
+
 for target in "${targets[@]}"; do
   read -r os dist goarch binary <<<"$target"
   out="${root}/npm/packages/${dist}/bin/${binary}"
