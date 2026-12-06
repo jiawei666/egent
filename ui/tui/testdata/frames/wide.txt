@@ -1,10 +1,10 @@
-   • read(path=agent/react.go)                                                            0.1s
+    • read(path=agent/react.go)                                                            0.1s
      func (a *ReActAgent) run(ctx context.Context) error {
          for {
              call := a.model.Generate(ctx)
              a.steps = append(a.steps, call)
          }
-   • edit(path=agent/react.go)                                                    +4 −1 · 0.8s
+    • edit(path=agent/react.go)                                                    +4 −1 · 0.8s
      116       for {
      117 −         call := a.model.Generate(ctx)
      117 +         call, err := a.model.Generate(ctx)

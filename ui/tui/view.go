@@ -219,7 +219,9 @@ func (m *model) transcriptView() string {
 		}
 		for offset, member := range group {
 			info.index = offset
-			lines = append(lines, m.renderBlockGroup(member, width, info))
+			// 工具块自带左右留白（调用行 1 格、结果 2 格），按终端宽度而不是
+			// 内容区宽度渲染，否则每侧会多让出 contentWidth 预留的两列。
+			lines = append(lines, m.renderBlockGroup(member, m.width, info))
 		}
 		index = end
 	}

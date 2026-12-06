@@ -43,8 +43,12 @@ const (
 	textMetaColumn = 100
 	// textToolGroupIndent 是批次内工具行的缩进。
 	textToolGroupIndent = "   "
-	// textToolBodyIndent 是工具正文相对工具行的额外缩进。
-	textToolBodyIndent = "  "
+	// textToolRowInset 是工具活动行左右各保留的空白列数。
+	textToolRowInset = 1
+	// textToolBodyInset 是工具结果正文左右各保留的空白列数。
+	//
+	// 比工具行多一格，正文因此内缩成一条独立的块，和上面那行调用本身区分开。
+	textToolBodyInset = 2
 	// textToolDoneGlyph 是工具成功的状态字形。
 	textToolDoneGlyph = "•"
 	// textToolErrorGlyph 是工具失败的状态字形。

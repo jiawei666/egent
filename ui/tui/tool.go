@@ -104,7 +104,12 @@ func (m *model) renderToolGroupHeader(group toolGroupInfo, width int) string {
 	if group.duration > 0 {
 		duration = m.theme.faint.Render(formatDurationCompact(group.duration))
 	}
-	return alignRight(head, duration, m.metaColumn(width))
+	limit := max(1, width-textToolRowInset)
+	return alignRight(
+		strings.Repeat(" ", textToolRowInset)+head,
+		duration,
+		min(m.metaColumn(limit), limit),
+	)
 }
 
 // renderToolRow 渲染单次工具调用的活动行。
@@ -114,11 +119,12 @@ func (m *model) renderToolRow(current *block, width int, indent string) string {
 	arguments := parseToolViewArguments(current.toolArguments)
 	signature := m.toolSignature(current.toolName, arguments)
 
-	head := indent + glyphStyle.Render(glyph) + " " + signature
+	head := indent + strings.Repeat(" ", textToolRowInset) + glyphStyle.Render(glyph) + " " + signature
 	meta := m.toolRowMeta(current)
-	target := m.metaColumn(width)
+	limit := max(1, width-textToolRowInset)
+	target := min(m.metaColumn(limit), limit)
 	if used := ansi.StringWidth(head) + ansi.StringWidth(meta) + 2; used > target {
-		target = min(width, used)
+		target = min(limit, used)
 	}
 	return alignRight(head, meta, target)
 }
@@ -145,20 +151,24 @@ func (m *model) toolSignature(name string, arguments toolViewArguments) string {
 }
 
 // renderToolBody 渲染工具结果正文。
+//
+// 正文比调用行左右各多缩进一格，让结果看起来是挂在调用下面的一块内容，
+// 而不是接着调用行继续往下写。
 func (m *model) renderToolBody(current *block, width int, indent string) []string {
 	if current.toolResult == nil {
 		return nil
 	}
 	result := *current.toolResult
-	bodyIndent := indent + textToolBodyIndent
+	bodyIndent := indent + strings.Repeat(" ", textToolBodyInset)
+	bodyWidth := max(1, width-textToolBodyInset)
 	if len(result.FileChanges) > 0 {
-		return m.renderFileChanges(result.FileChanges, width, bodyIndent)
+		return m.renderFileChanges(result.FileChanges, bodyWidth, bodyIndent)
 	}
 	content := strings.TrimRight(ansi.Strip(result.Content), "\r\n")
 	if content == "" {
 		return nil
 	}
-	return m.renderToolOutput(content, width, bodyIndent, result.IsError)
+	return m.renderToolOutput(content, bodyWidth, bodyIndent, result.IsError)
 }
 
 // renderToolOutput 渲染工具输出的首尾预览。
