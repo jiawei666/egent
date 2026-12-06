@@ -63,7 +63,7 @@ curl -sf http://localhost:3377/api/public/health
 
 链路追踪默认关闭，`~/.egent/config.json` 的模板里没有 `observability` 段：
 普通安装（含 npm 安装）用不到它。要上报时用下面的环境变量，或在配置文件里
-手写这一段（字段见仓库 README 的配置章节）。
+手写这一段（字段见 [`docs/guide.md`](guide.md) 的配置章节）。
 
 在 `.env` 中设置：
 

@@ -107,6 +107,11 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
 - 模型选择顺序：`EGENT_LLM_MODEL` > `~/.egent/state.json` 选中记录 > `config.json` 遗留的
   `llm.model` > 提供商 `/models` 第一项。选中记录写 `state.json`，不碰用户手写的
   `config.json`，开发模式不读写；`subagent_model` 为空时跟随主 Agent。
+- 上下文窗口按「网关上报 > 内置模型表」解析：配了自定义 `llm.base_url` 时启动读一次
+  `/v1/models`，取 `context_window`、`context_length` 或 `max_input_tokens`（没有自定义
+  地址就跳过，官方接口不返回窗口）；读不到回退到 `config` 的内置模型表，未知模型用
+  100 万保守默认。启动日志的 `context_window_source` 记下这次窗口是 `gateway` 还是
+  `catalog` 给的，单次输出上限仍是配置里的固定值。
 - `/model` 只改进程级选择、**下一轮生效**：不在一轮内跨模型续写推理数据。限制变化时重置
   估算校准倍率，管理器实例不重建。
 - 重试只在 `agent/` 的模型中间件外层做，最多 3 次总尝试；`llm/` 只负责把临时传输错误、
@@ -149,7 +154,7 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
   协程不能和同步注册并发写。
 - 配置统一走 `config.Load`：当前目录 `.env` 含 `EGENT_` 变量时只读 `.env` 与进程环境变量，
   否则读 `~/.egent/config.json`（缺失则生成模板），未知字段直接报错。新增配置同步
-  `config/item.go`、`config/home.go`、加载与校验、`.env.example`、`README.md` 和测试；
+  `config/item.go`、`config/home.go`、加载与校验、`.env.example`、`docs/guide.md` 和测试；
   `domain` 与核心循环不自己读环境变量。
 - 联网搜索用提供商原生工具（OpenAI `web_search`、Anthropic `web_search_20250305`），由
   `EGENT_WEB_SEARCH_ENABLED` 控制并复用模型凭据，不引入第三方 key。结果归一化为
