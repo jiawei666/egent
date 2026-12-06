@@ -155,16 +155,12 @@ func estimatePart(part domain.ContentPart) int {
 			estimateText(value.Content) +
 			estimateContentParts(value.ContentParts)
 	case domain.ReasoningPart:
-		return contentPartOverhead +
-			estimateText(value.Content) +
-			estimateText(string(value.ProviderData))
+		return contentPartOverhead + estimateReasoningData(value.ProviderData)
 	case *domain.ReasoningPart:
 		if value == nil {
 			return 0
 		}
-		return contentPartOverhead +
-			estimateText(value.Content) +
-			estimateText(string(value.ProviderData))
+		return contentPartOverhead + estimateReasoningData(value.ProviderData)
 	case domain.WebSearchPart:
 		return contentPartOverhead +
 			estimateText(value.Query) +
@@ -192,6 +188,16 @@ func estimatePart(part domain.ContentPart) int {
 	default:
 		return contentPartOverhead
 	}
+}
+
+// estimateReasoningData 只估算推理分段回传给提供商的部分。
+//
+// ReasoningPart.Content 是给人看的思考正文，两个适配器都不会把它写进请求：
+// OpenAI 只回传 ProviderData 里的 reasoning item，Anthropic 只回传带签名或
+// 脱敏数据的 thinking 块。把它算进预算会让推理密集的历史被高估近三成，
+// 触发线因此在真实占用远未到 80% 时就命中。
+func estimateReasoningData(data []byte) int {
+	return estimateText(string(data))
 }
 
 // estimateContentParts 估算嵌套在工具结果中的图片或文档分段。

@@ -58,6 +58,10 @@ type LLMRequest struct {
 	WebSearch bool
 	// MaxTokens 是本次响应允许生成的最大 token 数。
 	MaxTokens int
+	// ContextAnchor 是上一次真实请求的用量锚，只由上下文管理器读取。
+	//
+	// 和 Message.Source 一样，它属于宿主侧记账信息，不序列化到提供商请求。
+	ContextAnchor ContextAnchor
 }
 
 // LLMResponse 是一次模型请求的完整响应。

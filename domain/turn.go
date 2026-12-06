@@ -20,6 +20,8 @@ type TurnInput struct {
 	// 末尾的那几条。Runtime 启动轮次时填充；Agent 用它构造轮次开始事件，
 	// 前端据此显示自己无法回显的输入。
 	NewMessages []Message
+	// ContextAnchor 是会话上一次真实请求的用量锚，轮次内只对锚之后的新增消息估算。
+	ContextAnchor ContextAnchor
 	// Inbox 接收轮次执行期间注入的跨步骤消息。
 	Inbox *MessageInbox
 }
@@ -30,4 +32,7 @@ type TurnResult struct {
 	Message Message
 	// Usage 是本轮所有模型请求累计的 token 用量。
 	Usage LLMUsage
+	// ContextAnchor 是本轮最后一次真实请求对应的新锚；为空表示本轮没有可用锚
+	// （例如发生过压缩，可见历史已经改变）。
+	ContextAnchor *ContextAnchor
 }

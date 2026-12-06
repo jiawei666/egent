@@ -183,7 +183,10 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 		turnContext *TurnContext,
 		input domain.TurnInput,
 	) (domain.TurnResult, error) {
-		messages := cloneMessages(input.Messages)
+		state := &turnState{
+			messages: cloneMessages(input.Messages),
+			anchor:   input.ContextAnchor,
+		}
 		var totalUsage domain.LLMUsage
 		var allTools []domain.ToolDefinition
 		if a.config.Tools != nil {
@@ -216,7 +219,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					})
 					return StepResult{}, callErr
 				}
-				messages = append(messages, persisted...)
+				state.messages = append(state.messages, persisted...)
 				for index := range persisted {
 					injected := persisted[index]
 					writer.emit(domain.TurnEvent{
@@ -238,12 +241,12 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					turnContext,
 					step,
 					notice,
-					messages,
+					state.messages,
 				)
 				if noticeErr != nil {
 					return StepResult{}, noticeErr
 				}
-				messages = updated
+				state.messages = updated
 			}
 
 			// 到达硬停步数时不再提供工具，让模型只能写出收尾正文。
@@ -257,15 +260,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				StepIndex: step,
 			})
 
-			prepared, err := a.prepareContext(
-				ctx,
-				turnContext.SessionID,
-				turnContext.TurnID,
-				turnContext.TurnSequence,
-				turnContext.WorkingDirectory,
-				messages,
-				tools,
-			)
+			prepared, err := a.prepareContext(ctx, turnContext, state, tools)
 			if err != nil {
 				writer.emit(domain.TurnEvent{
 					Type:      domain.EventStepFailed,
@@ -274,22 +269,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				})
 				return StepResult{}, err
 			}
-			if prepared.CompactionError != nil {
-				writer.emit(domain.TurnEvent{
-					Type:      domain.EventContextCompactionFailed,
-					StepIndex: step,
-					Err:       prepared.CompactionError,
-				})
-			}
-			if prepared.Compaction != nil {
-				messages = cloneMessages(prepared.Request.Messages)
-				compactionCopy := *prepared.Compaction
-				writer.emit(domain.TurnEvent{
-					Type:       domain.EventContextCompacted,
-					StepIndex:  step,
-					Compaction: &compactionCopy,
-				})
-			}
+			a.applyPreparation(state, prepared, step, writer)
 
 			deltas := newDeltaCoalescer(func(delta domain.LLMDelta) error {
 				ok := writer.emit(domain.TurnEvent{
@@ -305,19 +285,13 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				}
 				return context.Canceled
 			})
-			response, err := callModelWithRetry(
+			response, err := a.callStepModel(
 				ctx,
+				prepared,
+				step,
 				modelCall,
-				prepared.Request,
-				deltas.add,
-				func(retry domain.ModelRetry) {
-					retryCopy := retry
-					writer.emit(domain.TurnEvent{
-						Type:      domain.EventModelRetry,
-						StepIndex: step,
-						Retry:     &retryCopy,
-					})
-				},
+				deltas,
+				writer,
 			)
 			if flushErr := deltas.flush(); err == nil && flushErr != nil {
 				err = flushErr
@@ -336,6 +310,11 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				prepared.EstimatedInputTokens,
 				response.Usage,
 			)
+			if prepared.Anchor != nil && response.Usage.InputTokens > 0 {
+				// 真实用量覆盖估算：锚覆盖到本次请求的可见历史末尾。
+				state.anchor = *prepared.Anchor
+				state.anchor.Tokens = response.Usage.InputTokens
+			}
 
 			assistant := cloneMessage(response.Message)
 			assistant.ID = ensureMessageID(assistant.ID, "assistant")
@@ -387,7 +366,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					// Append 保持入参顺序，assistant 是 messagesToPersist 的第一个元素。
 					assistant = savedMessages[0]
 				}
-				messages = append(messages, savedMessages...)
+				state.messages = append(state.messages, savedMessages...)
 			}
 
 			calls := toolCalls(assistant)
@@ -486,7 +465,7 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 			}
 			modelToolMessage := fullToolMessage
 			modelToolMessage.Parts = modelParts
-			messages = append(messages, modelToolMessage)
+			state.messages = append(state.messages, modelToolMessage)
 
 			for _, executed := range results {
 				notice := repeatTool.observe(executed.Call, executed.Result)
@@ -499,12 +478,12 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 					turnContext,
 					step,
 					notice,
-					messages,
+					state.messages,
 				)
 				if noticeErr != nil {
 					return StepResult{}, noticeErr
 				}
-				messages = updated
+				state.messages = updated
 			}
 
 			writer.emit(domain.TurnEvent{
@@ -526,6 +505,10 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 				return domain.TurnResult{}, err
 			}
 			if outcome.Done {
+				if state.anchor.Valid() {
+					anchorCopy := state.anchor
+					outcome.Result.ContextAnchor = &anchorCopy
+				}
 				return outcome.Result, nil
 			}
 		}

@@ -15,23 +15,28 @@ import (
 // 决定是记录事件还是直接报错。
 func (a *ReActAgent) prepareContext(
 	ctx context.Context,
-	sessionID string,
-	turnID string,
-	turnSequence uint64,
-	workingDirectory string,
-	messages []domain.Message,
+	turnContext *TurnContext,
+	state *turnState,
 	tools []domain.ToolDefinition,
 ) (contextmgr.Preparation, error) {
+	request := a.contextRequest(turnContext.WorkingDirectory, state.messages, tools)
+	request.ContextAnchor = state.anchor
 	prepared, err := a.config.ContextManager.PrepareRequestWithCompaction(
 		ctx,
-		a.contextRequest(workingDirectory, messages, tools),
+		request,
 		a.config.ModelLimits,
 		a.config.Summarizer,
 	)
 	if err != nil {
 		return contextmgr.Preparation{}, fmt.Errorf("agent: prepare context: %w", err)
 	}
-	return a.persistCompaction(ctx, prepared, sessionID, turnID, turnSequence)
+	return a.persistCompaction(
+		ctx,
+		prepared,
+		turnContext.SessionID,
+		turnContext.TurnID,
+		turnContext.TurnSequence,
+	)
 }
 
 // Compact 主动压缩会话历史并返回本次生成的检查点。

@@ -81,6 +81,28 @@ func (m *Manager) reloadSession(
 	return session, nil
 }
 
+// sessionContextAnchor 读取会话最近一次真实请求的用量锚。
+//
+// 锚只影响估算精度，读不到时退回零值即可，不阻塞轮次启动。
+func (m *Manager) sessionContextAnchor(
+	ctx context.Context,
+	sessionID string,
+) domain.ContextAnchor {
+	if m.sessionRepo == nil {
+		return domain.ContextAnchor{}
+	}
+	session, err := m.sessionRepo.Get(ctx, sessionID)
+	if err != nil {
+		slog.Debug(
+			"context anchor unavailable",
+			"session_id", sessionID,
+			"error", err,
+		)
+		return domain.ContextAnchor{}
+	}
+	return session.ContextAnchor
+}
+
 // loadVisibleMessages 读取原始消息和压缩检查点，并派生模型可见消息面。
 func (m *Manager) loadVisibleMessages(
 	ctx context.Context,

@@ -31,6 +31,8 @@ type Session struct {
 	InitialInstruction string
 	// TurnCount 是已经分配的轮次数量，用于生成单调递增的轮次序号。
 	TurnCount uint64
+	// ContextAnchor 是最近一次真实模型请求覆盖到的历史位置和实际用量。
+	ContextAnchor ContextAnchor
 	// ClosedAt 是子 Agent 会话被关闭的时间；零值表示会话仍然可用。
 	ClosedAt time.Time
 	// CreatedAt 是会话创建时间。

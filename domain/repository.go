@@ -19,6 +19,8 @@ type SessionRepository interface {
 	Close(ctx context.Context, sessionID string, closedAt time.Time) error
 	// NextTurnSequence 为会话分配下一个单调递增的轮次序号。
 	NextTurnSequence(ctx context.Context, sessionID string) (uint64, error)
+	// SaveContextAnchor 保存会话最近一次真实请求的用量锚；零值表示清除锚。
+	SaveContextAnchor(ctx context.Context, sessionID string, anchor ContextAnchor) error
 }
 
 // MessageRepository 持久化只追加的会话消息。

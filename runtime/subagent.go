@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -208,6 +209,7 @@ func (m *Manager) handleTurnFinished(handle *TurnHandle, outcome TurnOutcome) {
 		return
 	}
 	if outcome.Result != nil {
+		m.saveContextAnchor(outcome.Info.SessionID, outcome.Result.ContextAnchor)
 		m.recordTurnResult(
 			outcome.Info.SessionID,
 			outcome.Info.TurnID,
@@ -225,6 +227,25 @@ func (m *Manager) handleTurnFinished(handle *TurnHandle, outcome TurnOutcome) {
 		return
 	}
 	_ = m.startFollowupWithMessages(handle, pending)
+}
+
+// saveContextAnchor 保存本轮最后一条真实请求的用量锚。
+//
+// 锚只在轮次终态写一次，不跟进每一步：轮次内用内存锚，跨进程才需要持久化。
+func (m *Manager) saveContextAnchor(sessionID string, anchor *domain.ContextAnchor) {
+	if anchor == nil || m.sessionRepo == nil {
+		return
+	}
+	if sessionID == "" {
+		return
+	}
+	if err := m.sessionRepo.SaveContextAnchor(context.Background(), sessionID, *anchor); err != nil {
+		slog.Warn(
+			"save context anchor",
+			"session_id", sessionID,
+			"error", err,
+		)
+	}
 }
 
 // startFollowupWithMessages 使用已经记录的输入消息启动同一 Agent 的后续轮次。

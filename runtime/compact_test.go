@@ -71,7 +71,8 @@ func TestCompactSessionWritesCheckpoint(t *testing.T) {
 			TurnSequence: 1,
 			Role:         domain.RoleUser,
 			Parts: []domain.ContentPart{
-				domain.TextPart{Text: strings.Repeat("a", 8_000)},
+				// 约 10k token：主动压缩只留最近两成，其余要够得上一份摘要的长度。
+				domain.TextPart{Text: strings.Repeat("a", 40_000)},
 			},
 		},
 		{
@@ -289,7 +290,8 @@ func TestCompactSessionReusesRegisteredAgent(t *testing.T) {
 			TurnSequence: 1,
 			Role:         domain.RoleUser,
 			Parts: []domain.ContentPart{
-				domain.TextPart{Text: strings.Repeat("a", 8_000)},
+				// 约 10k token：主动压缩只留最近两成，其余要够得上一份摘要的长度。
+				domain.TextPart{Text: strings.Repeat("a", 40_000)},
 			},
 		},
 		{

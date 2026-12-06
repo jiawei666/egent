@@ -508,6 +508,23 @@ func (s *fakeSessionRepository) Create(
 	return nil
 }
 
+// SaveContextAnchor 记录会话的用量锚。
+func (s *fakeSessionRepository) SaveContextAnchor(
+	_ context.Context,
+	sessionID string,
+	anchor domain.ContextAnchor,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[sessionID]
+	if !ok {
+		return errors.New("session not found")
+	}
+	session.ContextAnchor = anchor
+	s.sessions[sessionID] = session
+	return nil
+}
+
 // Get 按标识读取会话。
 func (s *fakeSessionRepository) Get(
 	_ context.Context,

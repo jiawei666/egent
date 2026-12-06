@@ -259,6 +259,7 @@ func (m *Manager) startTurn(
 	if len(input.Messages) == 0 {
 		return nil, fmt.Errorf("runtime: at least one input message is required")
 	}
+	input.ContextAnchor = m.sessionContextAnchor(ctx, request.SessionID)
 
 	inbox := domain.NewMessageInbox()
 	input.Inbox = inbox

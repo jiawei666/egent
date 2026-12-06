@@ -341,6 +341,7 @@ func TestProjectMessagesDropsToolCallAndResultsAsOneGroup(t *testing.T) {
 	projected, stats, err := projectMessages(
 		messages,
 		0,
+		actualUsage{},
 		Budget{
 			InputLimit:        100,
 			TargetInputTokens: 50,

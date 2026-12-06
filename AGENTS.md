@@ -127,10 +127,14 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
   窗口阈值触发（`RetainRatio`），用 Agent 内存里的本轮历史——读取库会丢掉当前轮；触发后
   一次裁到保留水位（`RetainTokens`），不是只裁到刚好低于目标预算，否则上下文会长期贴着
   触发线、每次只腾出几个百分点又要重压；摘要失败时退回只裁到目标预算的确定性投影；
-  `CompactSession` 不看阈值，只要还有值得压缩的更早历史就压，保留最近一半
-  （`compactRetainRatio`），由 Runtime 从仓储加载后传入。手动压缩若按窗口比例保留，只能
+  `CompactSession` 不看阈值，只要还有值得压缩的更早历史就压，保留最近两成
+  （`compactRetainRatio`，手动触发就是要腾空间，只压一半往往还得再按一次），
+  由 Runtime 从仓储加载后传入。手动压缩若按窗口比例保留，只能
   压动一两组消息，摘要比被替换的历史还长，必然失败。可压部分低于 `compactMinDropTokens`
-  时返回 nil，不调摘要模型。两者共用 `retentionStart` 与 `persistCompaction`。
+  （约等于一份摘要的长度）、按比例保留下来只剩最后一条消息，或压缩没有收益
+  （摘要不比被替换的历史小、压完仍超预算）时，一律返回 nil、不报错，界面提示
+  「没有可压缩的历史」；只有摘要模型调用失败才算失败。
+  两者共用 `retentionStart` 与 `persistCompaction`。
 - 恢复模型可见历史用 `domain.BuildVisibleMessages`（应用最新摘要与遮蔽记录），不重复发送
   被摘要替代的原始消息；摘要失败沿用确定性裁剪路径。
 - token 估算只统算真的会进入请求的分段：`ReasoningPart` 只按 `ProviderData` 计，思考正文

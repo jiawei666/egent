@@ -253,21 +253,21 @@ func TestCompactRetainsRecentTurns(t *testing.T) {
 			Sequence:     1,
 			TurnSequence: 1,
 			Role:         domain.RoleUser,
-			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("a", 4_800)}},
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("a", 12_000)}},
 		},
 		{
 			ID:           "turn-2",
 			Sequence:     2,
 			TurnSequence: 2,
 			Role:         domain.RoleUser,
-			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("b", 4_800)}},
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("b", 12_000)}},
 		},
 		{
 			ID:           "turn-3",
 			Sequence:     3,
 			TurnSequence: 3,
 			Role:         domain.RoleUser,
-			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("c", 4_800)}},
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("c", 12_000)}},
 		},
 		{
 			ID:           "turn-4",
@@ -384,14 +384,14 @@ func TestCompactShrinksRetainedTurnsUnderBudget(t *testing.T) {
 			Sequence:     1,
 			TurnSequence: 1,
 			Role:         domain.RoleUser,
-			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("a", 4_800)}},
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("a", 20_000)}},
 		},
 		{
 			ID:           "turn-2",
 			Sequence:     2,
 			TurnSequence: 2,
 			Role:         domain.RoleUser,
-			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("b", 4_800)}},
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("b", 20_000)}},
 		},
 		{
 			ID:           "turn-3",
@@ -459,7 +459,7 @@ func TestCompactSingleTurnKeepsHistory(t *testing.T) {
 
 // TestCompactRetainBudgetCapsRetainedTurns 验证主动压缩的保留量受自动压缩的
 // 保留预算约束，不会因为会话很大就保留过多历史。
-func TestCompactRetainBudgetCapsRetainedTurns(t *testing.T) {
+func TestCompactKeepsOnlyRecentTurns(t *testing.T) {
 	t.Parallel()
 
 	model := &summaryModel{
@@ -473,25 +473,20 @@ func TestCompactRetainBudgetCapsRetainedTurns(t *testing.T) {
 	}
 	summarizer := NewLLMSummarizer(model, "summary-model")
 	manager := newTestManager(t, domain.ModelLimits{
-		ContextWindow:   8_000,
-		MaxOutputTokens: 2_000,
+		ContextWindow:   40_000,
+		MaxOutputTokens: 5_000,
 	})
-	// 保留预算取窗口的 10%，即约 800 tokens。
-	manager.config.TriggerRatio = 0.5
-	manager.config.HeadroomRatio = 0.1
-	manager.config.RetainRatio = 0.1
 
-	// 每轮约 500 tokens，共五轮：目标是一半历史（约 1250）与保留预算
-	// （约 800）中较小的一个，因此只保留最近的轮次。
-	messages := make([]domain.Message, 0, 5)
-	for index := 1; index <= 5; index++ {
+	// 每轮约 4000 tokens，共六轮：按历史两成保留，只留下最近两轮。
+	messages := make([]domain.Message, 0, 6)
+	for index := 1; index <= 6; index++ {
 		messages = append(messages, domain.Message{
 			ID:           "turn",
 			Sequence:     int64(index),
 			TurnSequence: uint64(index),
 			Role:         domain.RoleUser,
 			Parts: []domain.ContentPart{
-				domain.TextPart{Text: strings.Repeat("a", 2_000)},
+				domain.TextPart{Text: strings.Repeat("a", 16_000)},
 			},
 		})
 	}
@@ -508,16 +503,15 @@ func TestCompactRetainBudgetCapsRetainedTurns(t *testing.T) {
 	if preparation.Compaction == nil {
 		t.Fatal("Compaction = nil, want a checkpoint")
 	}
-	if preparation.Compaction.EndSequence >= 5 {
+	if preparation.Compaction.EndSequence >= 6 {
 		t.Fatalf(
-			"compaction end = %d, want the latest turn kept",
+			"compaction end = %d, want the latest turns kept",
 			preparation.Compaction.EndSequence,
 		)
 	}
-	// 保留预算约 800 tokens，单轮约 500 tokens：最多再带上一轮。
-	if preparation.Compaction.StartSequence > 4 {
+	if preparation.Compaction.StartSequence > 5 {
 		t.Fatalf(
-			"compaction start, = %d, want at most two turns kept",
+			"compaction start = %d, want at most two turns kept",
 			preparation.Compaction.StartSequence,
 		)
 	}
@@ -527,7 +521,7 @@ func TestCompactRetainBudgetCapsRetainedTurns(t *testing.T) {
 //
 // 回归：窗口远大于历史时，按窗口比例保留会只压得动最旧的一组消息，摘要反而
 // 比被替换的历史更长，压缩永远失败。
-func TestCompactSessionRetainsHalfOfHistory(t *testing.T) {
+func TestCompactSessionRetainsRecentTail(t *testing.T) {
 	t.Parallel()
 
 	model := &summaryModel{
@@ -574,9 +568,10 @@ func TestCompactSessionRetainsHalfOfHistory(t *testing.T) {
 	if preparation.Compaction == nil {
 		t.Fatal("Compaction = nil, want a checkpoint")
 	}
-	if got := len(preparation.Compaction.ShadowedMessageIDs); got < 4 {
+	// 保留最近两成历史：10 条里留下来 2 条，压掉 8 条。
+	if got := len(preparation.Compaction.ShadowedMessageIDs); got != 8 {
 		t.Fatalf(
-			"shadowed = %d, want about half of the 10 messages",
+			"shadowed = %d, want 8 of the 10 messages",
 			got,
 		)
 	}
@@ -636,5 +631,102 @@ func TestCompactSessionSkipsHistoryTooSmallToCompress(t *testing.T) {
 	}
 	if len(model.requests) != 0 {
 		t.Fatalf("summarizer called %d times, want 0", len(model.requests))
+	}
+}
+
+// TestCompactSessionSkipsWithoutErrorWhenSummaryIsNotSmaller 验证主动压缩没有
+// 收益时静默返回，不把「摘要不比历史小」当成失败抛给用户。
+func TestCompactSessionSkipsWithoutErrorWhenSummaryIsNotSmaller(t *testing.T) {
+	t.Parallel()
+
+	// 摘要比被替换的历史还长：压缩不会让上下文变小。
+	verbose := strings.Repeat("- filler line for the checkpoint\n", 800)
+	model := &summaryModel{
+		response: domain.LLMResponse{
+			Message: domain.Message{
+				Role:  domain.RoleAssistant,
+				Parts: []domain.ContentPart{domain.TextPart{Text: verbose}},
+			},
+			StopReason: domain.LLMStopReasonEndTurn,
+		},
+	}
+	summarizer := NewLLMSummarizer(model, "summary-model")
+	manager := newTestManager(t, domain.ModelLimits{
+		ContextWindow:   1_000_000,
+		MaxOutputTokens: 32_000,
+	})
+
+	messages := make([]domain.Message, 0, 6)
+	for index := 0; index < 6; index++ {
+		messages = append(messages, domain.Message{
+			ID:           fmt.Sprintf("turn-%d", index+1),
+			Sequence:     int64(index + 1),
+			TurnSequence: uint64(index + 1),
+			Role:         domain.RoleUser,
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("x", 4_000)}},
+		})
+	}
+
+	preparation, err := manager.CompactSession(
+		context.Background(),
+		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
+		summarizer,
+	)
+	if err != nil {
+		t.Fatalf("CompactSession() error = %v, want a silent skip", err)
+	}
+	if preparation.Compaction != nil {
+		t.Fatal("Compaction != nil, want no checkpoint")
+	}
+	if preparation.CompactionError != nil {
+		t.Fatalf("CompactionError = %v, want nil so the UI reports no history", preparation.CompactionError)
+	}
+	if len(model.requests) != 1 {
+		t.Fatalf("summarizer calls = %d, want 1", len(model.requests))
+	}
+}
+
+// TestCompactSessionSkipsWhenOnlyLatestMessageWouldRemain 验证按保留比例算下来
+// 只剩最后一条消息时不压缩，也不报错。
+func TestCompactSessionSkipsWhenOnlyLatestMessageWouldRemain(t *testing.T) {
+	t.Parallel()
+
+	model := &summaryModel{}
+	summarizer := NewLLMSummarizer(model, "summary-model")
+	manager := newTestManager(t, domain.ModelLimits{
+		ContextWindow:   1_000_000,
+		MaxOutputTokens: 32_000,
+	})
+
+	// 五条同规模消息：历史的两成正好等于最后一条，压完等于把历史全换成摘要。
+	messages := make([]domain.Message, 0, 5)
+	for index := 0; index < 5; index++ {
+		messages = append(messages, domain.Message{
+			ID:           fmt.Sprintf("turn-%d", index+1),
+			Sequence:     int64(index + 1),
+			TurnSequence: uint64(index + 1),
+			Role:         domain.RoleUser,
+			Parts:        []domain.ContentPart{domain.TextPart{Text: strings.Repeat("x", 16_000)}},
+		})
+	}
+
+	preparation, err := manager.CompactSession(
+		context.Background(),
+		domain.LLMRequest{Messages: messages},
+		domain.ModelLimits{},
+		summarizer,
+	)
+	if err != nil {
+		t.Fatalf("CompactSession() error = %v, want a silent skip", err)
+	}
+	if preparation.Compaction != nil {
+		t.Fatal("Compaction != nil, want no checkpoint")
+	}
+	if preparation.CompactionError != nil {
+		t.Fatalf("CompactionError = %v, want nil", preparation.CompactionError)
+	}
+	if len(model.requests) != 0 {
+		t.Fatalf("summarizer calls = %d, want 0", len(model.requests))
 	}
 }

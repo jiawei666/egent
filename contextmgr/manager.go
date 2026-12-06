@@ -2,11 +2,15 @@ package contextmgr
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
 // Manager 对模型请求和工具结果应用感知模型窗口的 token 预算。
@@ -43,6 +47,10 @@ type Preparation struct {
 	// CompactionError 报告可选的摘要调用失败。此时确定性投影仍然有效，
 	// 调用方可以继续执行轮次。
 	CompactionError error
+	// Anchor 是本次请求对应的新锚候选：覆盖到当前可见历史的最后一条消息，
+	// 用量由调用方在模型响应后用真实 usage 填入。为 nil 表示本次请求不该
+	// 更新锚（例如发生了压缩，可见历史已经改变）。
+	Anchor *domain.ContextAnchor
 }
 
 // ToolAdmission 描述工具结果进入模型历史时的裁剪结果。
@@ -146,7 +154,7 @@ func (m *Manager) CompactSession(
 		request.Messages,
 		budget.ToolResultMaxBytes,
 	)
-	fixedTokens := m.estimator.estimateRequest(
+	promptTokens := m.estimator.estimateRequest(
 		request.InitialInstruction,
 		request.RuntimeContext,
 		nil,
@@ -159,7 +167,7 @@ func (m *Manager) CompactSession(
 	preparation := Preparation{
 		Request:              request,
 		Budget:               budget,
-		EstimatedInputTokens: fixedTokens + m.estimator.estimateMessages(messages),
+		EstimatedInputTokens: promptTokens + m.estimator.estimateMessages(messages),
 		TruncatedResults:     truncation.Results,
 		TruncatedBytes:       truncation.Bytes,
 	}
@@ -179,16 +187,87 @@ func (m *Manager) CompactSession(
 		DroppedEnd:           keepFrom,
 		DroppedTokens:        m.estimator.estimateMessages(dropped),
 	}
-	return m.applyCompaction(
+	prepared, err := m.applyCompaction(
 		ctx,
 		preparation,
 		messages,
 		stats,
-		fixedTokens,
+		promptTokens,
 		budget,
 		limits,
 		summarizer,
 	)
+	if err != nil {
+		return Preparation{}, err
+	}
+	if errors.Is(prepared.CompactionError, apperrors.ErrContextCompactNoGain) {
+		// 主动压缩没有收益时静默跳过：用户按 /compact 得到的应该是「没有可压缩
+		// 的历史」，而不是一条失败。
+		prepared.CompactionError = nil
+		prepared.Compaction = nil
+	}
+	return prepared, nil
+}
+
+// anchorEnvelope 返回请求信封指纹。
+//
+// 模型、系统指令或工具集变化都会让上一次的真实用量锚失去意义：同样的历史
+// 在新信封下的 token 数不再可比，继续使用会低估或高估输入。
+func anchorEnvelope(request domain.LLMRequest) string {
+	hash := sha256.New()
+	hash.Write([]byte(request.Model))
+	hash.Write([]byte{0})
+	hash.Write([]byte(request.InitialInstruction))
+	hash.Write([]byte{0})
+	// 运行时上下文（工作目录、AGENTS.md）会随会话目录变化，也算信封的一部分。
+	hash.Write([]byte(request.RuntimeContext))
+	if request.WebSearch {
+		hash.Write([]byte{0, 1})
+	}
+	for _, tool := range request.Tools {
+		hash.Write([]byte{0})
+		hash.Write([]byte(tool.Name))
+		hash.Write([]byte{0})
+		hash.Write([]byte(tool.Description))
+		hash.Write([]byte{0})
+		hash.Write(tool.InputSchema)
+	}
+	return hex.EncodeToString(hash.Sum(nil)[:8])
+}
+
+// anchorMessageCount 返回锚覆盖的历史消息条数。
+//
+// 锚的用量是提供商返回的真实输入量，已经包含系统指令、工具定义和它覆盖的
+// 那段历史；锚之后的消息才是需要估算的新增部分。锚无效或请求信封变了时返回
+// false，调用方退回全量估算。
+func anchorMessageCount(
+	anchor domain.ContextAnchor,
+	messages []domain.Message,
+	envelope string,
+) (int, bool) {
+	if !anchor.Valid() || anchor.Envelope != envelope {
+		return 0, false
+	}
+	covered := 0
+	for covered < len(messages) && messages[covered].Sequence <= anchor.Sequence {
+		covered++
+	}
+	return covered, true
+}
+
+// anchorCandidate 返回本次请求对应的新锚候选。
+//
+// 只记录覆盖位置和信封指纹；用量必须来自提供商返回的真实 usage，因此由
+// 调用方在响应回来后填入。可见历史末尾没有持久化序号时无法定位增量，返回 nil。
+func anchorCandidate(messages []domain.Message, envelope string) *domain.ContextAnchor {
+	if len(messages) == 0 {
+		return nil
+	}
+	last := messages[len(messages)-1].Sequence
+	if last <= 0 {
+		return nil
+	}
+	return &domain.ContextAnchor{Sequence: last, Envelope: envelope}
 }
 
 // prepareRequest 执行工具结果截断、消息投影和可选的上下文压缩。
@@ -211,16 +290,28 @@ func (m *Manager) prepareRequest(
 		request.Messages,
 		budget.ToolResultMaxBytes,
 	)
-	fixedTokens := m.estimator.estimateRequest(
+	// promptTokens 是系统指令、运行时上下文和工具定义本身的估算量。
+	promptTokens := m.estimator.estimateRequest(
 		request.InitialInstruction,
 		request.RuntimeContext,
 		nil,
 		request.Tools,
 	)
+	envelope := anchorEnvelope(request)
+	// 有真实用量时，系统指令、工具定义和它覆盖的历史都不再估算：只让新增的
+	// 消息参与估算，误差不随历史长度放大。
+	var actual actualUsage
+	if covered, ok := anchorMessageCount(request.ContextAnchor, messages, envelope); ok {
+		actual = actualUsage{
+			tokens:          request.ContextAnchor.Tokens,
+			coveredMessages: covered,
+		}
+	}
 	// 把完整历史投射成预算范围内的历史，返回投射后的历史和投射过程中丢弃的消息数。
 	projected, stats, err := projectMessages(
 		messages,
-		fixedTokens,
+		promptTokens,
+		actual,
 		budget,
 		m.estimator,
 	)
@@ -239,28 +330,36 @@ func (m *Manager) prepareRequest(
 		DroppedMessages:      stats.DroppedMessages,
 		TruncatedResults:     truncation.Results,
 		TruncatedBytes:       truncation.Bytes,
+		Anchor:               anchorCandidate(request.Messages, envelope),
 	}
-	return m.applyCompaction(
+	prepared, err := m.applyCompaction(
 		ctx,
 		preparation,
 		messages,
 		stats,
-		fixedTokens,
+		promptTokens,
 		budget,
 		limits,
 		summarizer,
 	)
+	if prepared.Compaction != nil {
+		// 摘要替换了可见历史，旧锚对应的内容已经不完整。
+		prepared.Anchor = nil
+	}
+	return prepared, nil
 }
 
 // applyCompaction 把 stats 指定的旧消息摘要成检查点，并重建请求视图。
 //
 // 自动裁剪和主动压缩共用这段摘要逻辑，只是“丢掉哪一段”的来源不同。
+// 轮次内自动压缩会一次裁到保留水位（stats.TrimEnd）：只裁到目标预算会让
+// 上下文长期贴着触发线，每次压缩只腾出几个百分点，很快又要重压一次。
 func (m *Manager) applyCompaction(
 	ctx context.Context,
 	preparation Preparation,
 	messages []domain.Message,
 	stats projectionStats,
-	fixedTokens int,
+	promptTokens int,
 	budget Budget,
 	limits domain.ModelLimits,
 	summarizer *LLMSummarizer,
@@ -271,7 +370,13 @@ func (m *Manager) applyCompaction(
 		return preparation, nil
 	}
 
-	dropped := messages[stats.DroppedStart:stats.DroppedEnd]
+	keepFrom := stats.DroppedEnd
+	droppedTokens := stats.DroppedTokens
+	if stats.TrimEnd > keepFrom {
+		keepFrom = stats.TrimEnd
+		droppedTokens = stats.TrimTokens
+	}
+	dropped := messages[stats.DroppedStart:keepFrom]
 	summary, summarizeErr := summarizer.Summarize(ctx, SummaryRequest{
 		Model:              request.Model,
 		InitialInstruction: request.InitialInstruction,
@@ -295,22 +400,26 @@ func (m *Manager) applyCompaction(
 		CreatedAt: time.Now(),
 	}
 	afterTokens := m.estimator.estimateMessages([]domain.Message{summaryMessage})
-	if afterTokens >= stats.DroppedTokens {
+	if afterTokens >= droppedTokens {
+		// 摘要不比被替换的历史小，压缩没有收益。
 		preparation.CompactionError = fmt.Errorf(
-			"context: summary is not smaller than the replaced history (%d >= %d)",
+			"%w: summary (%d) is not smaller than the replaced history (%d)",
+			apperrors.ErrContextCompactNoGain,
 			afterTokens,
-			stats.DroppedTokens,
+			droppedTokens,
 		)
 		return preparation, nil
 	}
 
-	compacted := make([]domain.Message, 0, 1+len(messages)-stats.DroppedEnd)
+	compacted := make([]domain.Message, 0, 1+len(messages)-keepFrom)
 	compacted = append(compacted, summaryMessage)
-	compacted = append(compacted, messages[stats.DroppedEnd:]...)
-	totalTokens := fixedTokens + m.estimator.estimateMessages(compacted)
+	compacted = append(compacted, messages[keepFrom:]...)
+	totalTokens := promptTokens + m.estimator.estimateMessages(compacted)
 	if totalTokens > budget.InputLimit {
+		// 压缩后仍然放不下，这次压缩没有解决问题。
 		preparation.CompactionError = fmt.Errorf(
-			"context: compacted request still exceeds input limit (%d > %d)",
+			"%w: compacted request still exceeds input limit (%d > %d)",
+			apperrors.ErrContextCompactNoGain,
 			totalTokens,
 			budget.InputLimit,
 		)
@@ -334,7 +443,7 @@ func (m *Manager) applyCompaction(
 		ShadowedMessageIDs: shadowedIDs,
 		StartSequence:      startSequence,
 		EndSequence:        endSequence,
-		BeforeTokens:       stats.DroppedTokens,
+		BeforeTokens:       droppedTokens,
 		AfterTokens:        afterTokens,
 		Model:              summary.Model,
 		Usage:              summary.Usage,

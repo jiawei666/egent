@@ -32,6 +32,11 @@ type projectionStats struct {
 	DroppedEnd int
 	// DroppedTokens 是被移除消息的估算 token 数。
 	DroppedTokens int
+	// TrimEnd 是裁到保留水位时的丢弃结束下标；与 DroppedEnd 相同表示
+	// 保留水位之外没有更多可压缩的历史。
+	TrimEnd int
+	// TrimTokens 是裁到保留水位时被移除消息的估算 token 数。
+	TrimTokens int
 }
 
 // messageGroup 表示不可拆分的一组消息，例如助手工具调用及其结果。
@@ -142,10 +147,44 @@ func validSuffix(value string, length int) string {
 	return value[start:]
 }
 
+// actualUsage 是提供商在最近一次响应里上报的真实输入用量。
+//
+// 零值表示还没有真实用量，此时只能估算整个请求。有值时 tokens 已经包含系统
+// 指令、工具定义和 coveredMessages 条历史，剩下的历史才是需要估算的新增部分。
+type actualUsage struct {
+	// tokens 是提供商上报的输入 token 数。
+	tokens int
+	// coveredMessages 是这个数覆盖的历史消息条数。
+	coveredMessages int
+}
+
+// requestInputTokens 返回保留 messages[index:] 时的请求输入 token 数。
+//
+// 有提供商实际用量时只估算它没覆盖到的部分；没有时估算系统指令、工具定义和
+// 全部消息。裁掉的消息如果落在实际用量覆盖的范围内，要从实际用量里减掉。
+func requestInputTokens(
+	estimator *tokenEstimator,
+	messages []domain.Message,
+	index int,
+	promptTokens int,
+	actual actualUsage,
+) int {
+	if actual.tokens <= 0 {
+		return promptTokens + estimator.estimateMessages(messages[index:])
+	}
+	if index < actual.coveredMessages {
+		return actual.tokens -
+			estimator.estimateMessages(messages[:index]) +
+			estimator.estimateMessages(messages[actual.coveredMessages:])
+	}
+	return actual.tokens + estimator.estimateMessages(messages[index:])
+}
+
 // projectMessages 按预算从旧到新丢弃消息组，并计算丢弃范围。
 func projectMessages(
 	messages []domain.Message,
-	fixedTokens int,
+	promptTokens int,
+	actual actualUsage,
 	budget Budget,
 	estimator *tokenEstimator,
 ) ([]domain.Message, projectionStats, error) {
@@ -153,7 +192,13 @@ func projectMessages(
 		InputLimit:        budget.InputLimit,
 		TargetInputTokens: budget.TargetInputTokens,
 	}
-	stats.EstimatedInputTokens = fixedTokens + estimator.estimateMessages(messages)
+	stats.EstimatedInputTokens = requestInputTokens(
+		estimator,
+		messages,
+		0,
+		promptTokens,
+		actual,
+	)
 	if stats.EstimatedInputTokens <= budget.TargetInputTokens {
 		return messages, stats, nil
 	}
@@ -193,9 +238,25 @@ func projectMessages(
 			stats.DroppedTokens += groups[index].tokens
 		}
 	}
+	stats.TrimEnd = stats.DroppedEnd
+	stats.TrimTokens = stats.DroppedTokens
 
-	stats.EstimatedInputTokens = fixedTokens +
-		estimator.estimateMessages(messages[groups[droppedGroups].start:])
+	// 触发压缩时需要一次裁到保留水位
+	if retainStart > droppedGroups {
+		stats.TrimEnd = groups[retainStart].start
+		stats.TrimTokens = 0
+		for index := 0; index < retainStart; index++ {
+			stats.TrimTokens += groups[index].tokens
+		}
+	}
+
+	stats.EstimatedInputTokens = requestInputTokens(
+		estimator,
+		messages,
+		groups[droppedGroups].start,
+		promptTokens,
+		actual,
+	)
 	if stats.EstimatedInputTokens > budget.InputLimit {
 		return nil, stats, fmt.Errorf(
 			"%w: compacted input needs %d tokens, hard limit is %d",
@@ -283,14 +344,24 @@ func compactKeepStart(
 		groups,
 		int(float64(total)*compactRetainRatio),
 	)
+	// 没有可压缩的消息：留下的已经覆盖全部历史。
 	if retainStart <= 0 {
+		return 0
+	}
+	kept := 0
+	for _, group := range groups[retainStart:] {
+		kept += group.tokens
+	}
+	// 按保留比例算下来只剩最后一条消息：历史本来就短，压完等于把整段历史换成
+	// 一份摘要，没有收益。
+	if kept <= groups[len(groups)-1].tokens {
 		return 0
 	}
 	dropped := 0
 	for _, group := range groups[:retainStart] {
 		dropped += group.tokens
 	}
-	// 被替换的历史不到摘要的最小开销时，压缩只会让上下文变长。
+	// 被替换的历史不到一份摘要的开销时，压缩只会让上下文变长。
 	if dropped < compactMinDropTokens {
 		return 0
 	}
