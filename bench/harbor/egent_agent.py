@@ -37,6 +37,24 @@ DEFAULT_WORKDIR = "/app"
 # 否则容器里的 host.docker.internal 连不上。
 DEFAULT_BASE_URL = "http://host.docker.internal:3425/v1"
 
+# ARCHIVE_SCRIPT 在轮次结束后保存现场：工作区打包 + egent 自身日志。
+#
+# 目的有两个：一是 harbor 的 `job regrade` 需要 agent 的产物才能只重跑验证器，
+# 二是复盘时能看到 agent 逐步骤的工具调用轨迹（此前只有验证器的判决书，
+# 没有现场，24 道验证器故障的题只能整题重跑）。
+ARCHIVE_SCRIPT = r"""set +e
+mkdir -p /logs/artifacts /logs/agent 2>/dev/null
+workdir="${EGENT_WORKDIR:-/app}"
+if [ -d "$workdir" ]; then
+  tar czf /logs/artifacts/workspace.tgz \
+    --exclude=node_modules --exclude=.venv --exclude=__pycache__ \
+    --exclude=target/debug --exclude=target/release \
+    -C "$workdir" . 2>/dev/null
+fi
+[ -f /tmp/egent.log ] && cp /tmp/egent.log /logs/agent/egent.log 2>/dev/null
+exit 0
+"""
+
 
 # MIRROR_SCRIPT 把容器内的 apt 与 pip 下载源切到国内镜像。
 #
@@ -54,6 +72,24 @@ for file in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do
   fi
 done
 printf '[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\n' > /etc/pip.conf
+# 题目自带的 tests/test.sh 会用 uv 跑 pytest，而它从 releases.astral.sh 下载
+# 在国内容器里常常 SSL 失败（实测 13 道题因此被判 0 分）。这里预装 uv 并放好
+# PATH，验证器就不必再联网下载。
+if ! command -v uvx >/dev/null 2>&1; then
+  if ! command -v python3 >/dev/null 2>&1 || ! python3 -m pip --version >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null 2>&1 || true
+    apt-get install -y --no-install-recommends python3 python3-pip >/dev/null 2>&1 || true
+  fi
+  python3 -m pip install --quiet --no-cache-dir --break-system-packages \
+    --index-url https://pypi.tuna.tsinghua.edu.cn/simple uv >/dev/null 2>&1 || true
+  uvbin="$(command -v uv 2>/dev/null || true)"
+  if [ -n "$uvbin" ]; then
+    cp "$uvbin" /usr/local/bin/uv 2>/dev/null || true
+    ln -sf /usr/local/bin/uv /usr/local/bin/uvx 2>/dev/null || true
+  fi
+fi
+mkdir -p /root/.local/bin 2>/dev/null || true
+printf 'export PATH="$HOME/.local/bin:$PATH"\n' > /root/.local/bin/env 2>/dev/null || true
 """
 
 
@@ -144,9 +180,14 @@ class EgentAgent(BaseInstalledAgent):
         env = self.agent_env()
         # 原样传递指令（含换行），只做 shell 转义。
         command = f"{BINARY_PATH} -p -v {shlex.quote(instruction)}"
-        await self.exec_as_agent(
-            environment,
-            command=command,
-            env=env,
-            cwd=env["EGENT_WORKDIR"],
-        )
+        # exec_as_agent 在非零退出时会抛异常，归档必须放在 finally 里，
+        # 否则「agent 失败」这种最需要复盘的情况反而没有现场。
+        try:
+            await self.exec_as_agent(
+                environment,
+                command=command,
+                env=env,
+                cwd=env["EGENT_WORKDIR"],
+            )
+        finally:
+            await self.exec_as_root(environment, command=ARCHIVE_SCRIPT)

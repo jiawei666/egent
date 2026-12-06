@@ -22,3 +22,5 @@ egent.db-wal
 # 评测运行产物
 /bench/jobs/
 /bench/stage*.log
+/bench/*.log
+/bench/images/
