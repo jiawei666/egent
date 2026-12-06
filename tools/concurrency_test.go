@@ -21,8 +21,6 @@ func TestBuiltinToolConcurrencySafety(t *testing.T) {
 	}{
 		{name: "read", safe: true},
 		{name: "grep", safe: true},
-		{name: "find", safe: true},
-		{name: "ls", safe: true},
 		{name: "bash", safe: false},
 		{name: "edit", safe: false},
 		{name: "write", safe: false},

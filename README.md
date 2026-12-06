@@ -503,8 +503,6 @@ eval/run.sh --task add-cli-flag --repeat 3
 | 工具 | 作用 | 并发 |
 | --- | --- | --- |
 | `read` | 读取 UTF-8 文本、图片或 PDF；文本支持 `offset`/`limit`，图片和 PDF 作为工具结果附件 | 安全 |
-| `ls` | 列出目录直接内容，目录以 `/` 结尾 | 安全 |
-| `find` | 按 glob 查找文件与目录，遵循根 `.gitignore` | 安全 |
 | `grep` | 按正则搜索文件内容，返回路径、行号与上下文，跳过二进制文件 | 安全 |
 | `bash` | 执行 shell 命令，合并返回 stdout 与 stderr；`parallel: true` 时才允许并发 | 默认独占 |
 | `edit` | 对单个文件做精确文本替换，每处 `oldText` 必须唯一匹配 | 独占 |
@@ -689,7 +687,7 @@ ui/headless/             非交互单轮执行：-p/--print 的实现（正文�
 ├── prompts/            系统提示词模板、运行时上下文和 AGENTS.md 注入
 ├── skills/             Agent Skills 发现、清单渲染与 skill 工具
 ├── mcp/                MCP 客户端、工具命名与结果投影
-├── tools/              read、ls、find、grep、bash、edit、write
+├── tools/              read、grep、bash、edit、write
 ├── storage/sqlite/     SQLite 连接、Goose 迁移、实体仓储
 ├── observability/      OTLP / Langfuse 导出与观测中间件
 ├── ui/tui/             Bubble Tea 终端界面

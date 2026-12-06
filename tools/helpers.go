@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	// defaultMaxLines 是文件读取和列表输出的默认最大行数。
+	// defaultMaxLines 是文件读取的默认最大行数。
 	defaultMaxLines = 2000
 	// defaultMaxBytes 是文件读取和命令输出的默认最大字节数。
 	defaultMaxBytes = 50 * 1024

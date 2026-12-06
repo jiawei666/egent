@@ -23,6 +23,8 @@ func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
 		"approval",
 		"sandbox",
 		"read_image",
+		"`find`",
+		"`ls`",
 	} {
 		if strings.Contains(systemPrompt, unsupported) {
 			t.Fatalf("system prompt contains unsupported feature %q", unsupported)

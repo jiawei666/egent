@@ -170,7 +170,7 @@
 - 工具是否可以并发由 `IsConcurrencySafe(arguments)` 明确声明；判断本身
   必须同步且无副作用。相邻的安全调用可组成有上限的并行批次，独占调用保持顺序，
   返回给模型的结果保持原工具调用顺序。
-- 内置读取、搜索、列表工具允许并发，`edit`、`write` 独占执行；`bash` 默认独占，
+- 内置读取、搜索工具允许并发，`edit`、`write` 独占执行；`bash` 默认独占，
   只有调用方在参数里显式声明 `parallel: true` 时才进入并发批次——shell 命令之间
   常有先后依赖（`git add` 与 `commit`、`mkdir` 与 `cp`、install 与 test），不能
   默认假定独立。`IsConcurrencySafe` 只读参数，判定同步且无副作用。
