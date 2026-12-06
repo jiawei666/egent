@@ -80,9 +80,9 @@ tmux pipe-pane -t tui -o 'cat > /tmp/pane.raw'
 tmux pipe-pane -t tui
 ```
 
-日志与数据库：日志默认 `~/.egent/log/egent.log`，**多进程共用**，按
-`session_id`/`turn_id` 过滤，不要按时间硬对；开发模式数据库是仓库根
-`./egent.db`（`sqlite3 ./egent.db`）。
+日志与数据库：日志在开发模式是仓库根 `./log/egent.log`，用户模式是
+`~/.egent/log/egent.log`，**多进程共用**，按 `session_id`/`turn_id` 过滤，不要按
+时间硬对；开发模式数据库是仓库根 `./egent.db`（`sqlite3 ./egent.db`）。
 
 完成标准：能稳定复现一次，并抓到第 3 步的差异证据。
 

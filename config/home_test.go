@@ -375,6 +375,57 @@ func TestLoadDevModeUsesDotEnvOnly(t *testing.T) {
 	}
 }
 
+// TestLoadDevModeLogsToProjectDirectory 验证开发模式日志默认写进当前目录，不混进用户目录。
+func TestLoadDevModeLogsToProjectDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	work := t.TempDir()
+	t.Chdir(work)
+	// godotenv 不覆盖已存在的变量，所以这里要真的清掉而不是置空。
+	for _, name := range []string{
+		"EGENT_LLM_MODEL",
+		"EGENT_LLM_API_KEY",
+		"EGENT_LOG_PATH",
+	} {
+		value, existed := os.LookupEnv(name)
+		_ = os.Unsetenv(name)
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(name, value)
+				return
+			}
+			_ = os.Unsetenv(name)
+		})
+	}
+	if err := os.WriteFile(
+		filepath.Join(work, ".env"),
+		[]byte("EGENT_LLM_MODEL=dotenv-model\nEGENT_LLM_API_KEY=dotenv-key\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write .env error = %v", err)
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.DevMode {
+		t.Fatal("DevMode = false, want true")
+	}
+	want, err := filepath.Abs(filepath.Join("log", "egent.log"))
+	if err != nil {
+		t.Fatalf("Abs() error = %v", err)
+	}
+	got, err := filepath.Abs(cfg.Logging.Path)
+	if err != nil {
+		t.Fatalf("Abs() error = %v", err)
+	}
+	if got != want {
+		t.Fatalf("Logging.Path = %q, want %q", got, want)
+	}
+}
+
 // TestLoadCreatesConfigFileWhenMissing 验证新用户首次加载会自动创建模板且不覆盖已有文件。
 func TestLoadCreatesConfigFileWhenMissing(t *testing.T) {
 	clearEgentEnvironment(t)

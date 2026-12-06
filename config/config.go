@@ -132,6 +132,12 @@ func Load() (Config, error) {
 		settings.Storage.Database,
 		filepath.Join(configDir, "egent.db"),
 	))
+	// 开发模式的工作目录就是仓库本身，日志默认落在当前目录的 log/ 下；否则 `go run .`
+	// 会和已安装版本往同一个 ~/.egent/log/egent.log 里写，两份进程日志混在一起。
+	defaultLogPath := filepath.Join(configDir, "log", "egent.log")
+	if devMode {
+		defaultLogPath = filepath.Join("log", "egent.log")
+	}
 
 	cfg := Config{
 		Dir:      configDir,
@@ -153,10 +159,7 @@ func Load() (Config, error) {
 		SQLite: SQLite{
 			Path: databasePath,
 		},
-		Logging: loadLoggingConfig(
-			settings.Storage.Log,
-			filepath.Join(configDir, "log", "egent.log"),
-		),
+		Logging: loadLoggingConfig(settings.Storage.Log, defaultLogPath),
 		Tools: Tools{
 			WorkingDirectory: expandUserPath(pickString(
 				env("EGENT_WORKDIR", ""),
