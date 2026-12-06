@@ -1,6 +1,6 @@
 {
   "name": "@jiawei666/egent-darwin-x64",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "license": "MIT",
   "description": "egent 的 darwin-x64 预编译二进制，由 @jiawei666/egent 主包调用。",
   "homepage": "https://github.com/jiawei666/egent",
