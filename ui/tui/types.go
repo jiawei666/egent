@@ -43,12 +43,26 @@ const (
 	textMetaColumn = 100
 	// textToolGroupIndent 是批次内工具行的缩进。
 	textToolGroupIndent = "   "
-	// textToolRowInset 是工具活动行左右各保留的空白列数。
-	textToolRowInset = 1
-	// textToolBodyInset 是工具结果正文左右各保留的空白列数。
+	// textToolRowLeftInset 是工具活动行左侧保留的空白列数。
+	textToolRowLeftInset = 0
+	// textToolRowRightInset 是工具活动行右侧保留的空白列数。
+	textToolRowRightInset = 1
+	// textToolGlyphWidth 是调用行状态字形加一个空格占的列数。
+	textToolGlyphWidth = 2
+	// textToolBodyInset 是工具结果正文左侧保留的空白列数。
 	//
-	// 比工具行多一格，正文因此内缩成一条独立的块，和上面那行调用本身区分开。
-	textToolBodyInset = 2
+	// 除调用行的左留白和字形占位外再让一格，正文因此比签名首字符更靠右；
+	// 只按纯空白列数对齐会让结果反而停在签名左边，看起来没缩进。
+	textToolBodyInset = textToolRowLeftInset + textToolGlyphWidth + 1
+	// textToolBodyRightInset 是工具结果正文右侧保留的空白列数，比调用行多一格。
+	textToolBodyRightInset = textToolRowRightInset + 1
+	// textToolBodyInsetMinWidth 是允许正文额外缩进的最小终端宽度。
+	//
+	// 更窄时退回引入缩进前的两格：44 列终端上多让的几格会明显挤掉 diff 和
+	// 日志的内容宽度，把单词拆到两行。
+	textToolBodyInsetMinWidth = 60
+	// textToolNarrowBodyInset 是窄终端下结果正文左侧的留白列数。
+	textToolNarrowBodyInset = textToolBodyInset - 2
 	// textToolDoneGlyph 是工具成功的状态字形。
 	textToolDoneGlyph = "•"
 	// textToolErrorGlyph 是工具失败的状态字形。

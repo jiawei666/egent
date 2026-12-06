@@ -9,10 +9,10 @@ import (
 	"github.com/jiawei666/egent/domain"
 )
 
-// TestToolBlockInsets 验证工具结果正文比调用行左右各多缩进一格。
+// TestToolBlockInsets 验证结果正文从调用行签名右侧起排，右边界再收一格。
 //
-// 结果正文内缩成独立一块，右边界比调用行再收一格，用户扫读时不会把结果
-// 和调用行看成一整行。
+// 调用行前面有状态字形占位，正文只按空白列数对齐会落在签名左边，看起来
+// 没有缩进；这里固定的是「正文首列在签名首列右侧」这个视觉目标。
 func TestToolBlockInsets(t *testing.T) {
 	t.Parallel()
 
@@ -29,11 +29,11 @@ func TestToolBlockInsets(t *testing.T) {
 		// bodyInset 是结果正文左侧期望的空白列数。
 		bodyInset int
 	}{
-		{name: "single", group: toolGroupSingle(), rowInset: textToolRowInset, bodyInset: textToolBodyInset},
+		{name: "single", group: toolGroupSingle(), rowInset: textToolRowLeftInset, bodyInset: textToolBodyInset},
 		{
 			name:      "grouped",
 			group:     toolGroupInfo{size: 2, index: 1},
-			rowInset:  textToolRowInset + len(textToolGroupIndent),
+			rowInset:  textToolRowLeftInset + len(textToolGroupIndent),
 			bodyInset: textToolBodyInset + len(textToolGroupIndent),
 		},
 	}
@@ -62,7 +62,7 @@ func TestToolBlockInsets(t *testing.T) {
 			if got := leadingSpaces(row); got != test.rowInset {
 				t.Errorf("tool row indent = %d, want %d: %q", got, test.rowInset, row)
 			}
-			if got, want := ansi.StringWidth(row), width-textToolRowInset; got != want {
+			if got, want := ansi.StringWidth(row), width-textToolRowRightInset; got != want {
 				t.Errorf("tool row width = %d, want %d (%d columns of right margin): %q",
 					got, want, width-got, row)
 			}
@@ -71,7 +71,11 @@ func TestToolBlockInsets(t *testing.T) {
 			if got := leadingSpaces(body); got != test.bodyInset {
 				t.Errorf("tool body indent = %d, want %d: %q", got, test.bodyInset, body)
 			}
-			if got, want := ansi.StringWidth(body), width-textToolBodyInset; got != want {
+			signature := leadingSpaces(row) + textToolGlyphWidth
+			if got := leadingSpaces(body); got <= signature {
+				t.Errorf("tool body indent = %d, want > signature column %d", got, signature)
+			}
+			if got, want := ansi.StringWidth(body), width-textToolBodyRightInset; got != want {
 				t.Errorf("tool body width = %d, want %d (%d columns of right margin): %q",
 					got, want, width-got, body)
 			}

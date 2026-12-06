@@ -1,9 +1,9 @@
-     117 −         call := a.model.Generate(ctx)
-     117 +         call, err := a.model.Generate(ctx)
-     118 +         if err != nil {
-     119 +             return err
-     120 +         }
-     121       }
+      117 −         call := a.model.Generate(ctx)
+      117 +         call, err := a.model.Generate(ctx)
+      118 +         if err != nil {
+      119 +             return err
+      120 +         }
+      121       }
 
   • Context compacted
 

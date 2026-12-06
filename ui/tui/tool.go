@@ -104,9 +104,9 @@ func (m *model) renderToolGroupHeader(group toolGroupInfo, width int) string {
 	if group.duration > 0 {
 		duration = m.theme.faint.Render(formatDurationCompact(group.duration))
 	}
-	limit := max(1, width-textToolRowInset)
+	limit := max(1, width-textToolRowRightInset)
 	return alignRight(
-		strings.Repeat(" ", textToolRowInset)+head,
+		strings.Repeat(" ", textToolRowLeftInset)+head,
 		duration,
 		min(m.metaColumn(limit), limit),
 	)
@@ -119,9 +119,10 @@ func (m *model) renderToolRow(current *block, width int, indent string) string {
 	arguments := parseToolViewArguments(current.toolArguments)
 	signature := m.toolSignature(current.toolName, arguments)
 
-	head := indent + strings.Repeat(" ", textToolRowInset) + glyphStyle.Render(glyph) + " " + signature
+	head := indent + strings.Repeat(" ", textToolRowLeftInset) +
+		glyphStyle.Render(glyph) + " " + signature
 	meta := m.toolRowMeta(current)
-	limit := max(1, width-textToolRowInset)
+	limit := max(1, width-textToolRowRightInset)
 	target := min(m.metaColumn(limit), limit)
 	if used := ansi.StringWidth(head) + ansi.StringWidth(meta) + 2; used > target {
 		target = min(limit, used)
@@ -152,15 +153,15 @@ func (m *model) toolSignature(name string, arguments toolViewArguments) string {
 
 // renderToolBody 渲染工具结果正文。
 //
-// 正文比调用行左右各多缩进一格，让结果看起来是挂在调用下面的一块内容，
-// 而不是接着调用行继续往下写。
+// 正文从调用行签名首字符右侧一格起排，右边界再收一格：结果因此比调用行
+// 明显内缩，看起来是挂在调用下面的一块内容，而不是接着调用行继续往下写。
 func (m *model) renderToolBody(current *block, width int, indent string) []string {
 	if current.toolResult == nil {
 		return nil
 	}
 	result := *current.toolResult
-	bodyIndent := indent + strings.Repeat(" ", textToolBodyInset)
-	bodyWidth := max(1, width-textToolBodyInset)
+	bodyIndent := indent + strings.Repeat(" ", toolBodyInset(width))
+	bodyWidth := max(1, width-textToolBodyRightInset)
 	if len(result.FileChanges) > 0 {
 		return m.renderFileChanges(result.FileChanges, bodyWidth, bodyIndent)
 	}
@@ -169,6 +170,17 @@ func (m *model) renderToolBody(current *block, width int, indent string) []strin
 		return nil
 	}
 	return m.renderToolOutput(content, bodyWidth, bodyIndent, result.IsError)
+}
+
+// toolBodyInset 返回结果正文左侧的留白列数。
+//
+// 窄终端退回两格：44 列里多让的几格会挤掉 diff 和日志的内容宽度，把单词
+// 拆成两行，那时内容比缩进重要。
+func toolBodyInset(width int) int {
+	if width < textToolBodyInsetMinWidth {
+		return textToolNarrowBodyInset
+	}
+	return textToolBodyInset
 }
 
 // renderToolOutput 渲染工具输出的首尾预览。
