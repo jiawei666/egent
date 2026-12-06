@@ -4,7 +4,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-**A lightweight coding agent written in Go.**
+**A lightweight Coding Agent written in Go.**
 
 ReAct loop at the core. Small binary, small memory footprint.
 
