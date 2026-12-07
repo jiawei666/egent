@@ -15,16 +15,16 @@ const ToolName = "skill"
 
 // Tool 让模型按名称加载某个技能的完整指令。
 type Tool struct {
-	// catalog 是本会话可用的技能集合。
-	catalog *Catalog
+	// resolver 按会话工作目录解析技能目录。
+	resolver *Resolver
 }
 
 // NewTool 创建技能加载工具。
 //
-// catalog 为 nil 时工具保留，调用会返回“没有可用技能”的错误结果，
+// resolver 为 nil 时工具保留，调用会返回“没有可用技能”的错误结果，
 // 便于调用方不必为可选功能增加分支。
-func NewTool(catalog *Catalog) *Tool {
-	return &Tool{catalog: catalog}
+func NewTool(resolver *Resolver) *Tool {
+	return &Tool{resolver: resolver}
 }
 
 // skillInput 是 skill 工具的参数。
@@ -55,9 +55,11 @@ func (t *Tool) Definition() domain.ToolDefinition {
 }
 
 // Execute 读取技能文件并返回完整指令和资源基准目录。
+//
+// 技能目录按本次会话的工作目录解析：会话不一定在启动目录里创建。
 func (t *Tool) Execute(
 	ctx context.Context,
-	_ domain.ToolExecutionContext,
+	execution domain.ToolExecutionContext,
 	arguments json.RawMessage,
 ) domain.ToolResult {
 	if err := ctx.Err(); err != nil {
@@ -74,9 +76,10 @@ func (t *Tool) Execute(
 		return errorResult(fmt.Errorf("name is required"))
 	}
 
-	skill, ok := t.catalog.Lookup(name)
+	catalog := t.resolver.Catalog(execution.WorkingDirectory)
+	skill, ok := catalog.Lookup(name)
 	if !ok {
-		if available := t.catalog.names(); len(available) > 0 {
+		if available := catalog.names(); len(available) > 0 {
 			return errorResult(fmt.Errorf(
 				"unknown skill %q; available skills: %s",
 				name,

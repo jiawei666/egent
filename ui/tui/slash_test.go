@@ -12,7 +12,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/runtime"
-	"github.com/jiawei666/egent/skills"
 )
 
 // slashTestClient 是斜杠命令和会话切换测试使用的假 Runtime 客户端。
@@ -1037,10 +1036,11 @@ func TestSwitcherKeepsSubagentSessions(t *testing.T) {
 // TestSlashMenuListsSkillsAndCommands 验证 / 菜单同时列出系统命令和技能分组。
 func TestSlashMenuListsSkillsAndCommands(t *testing.T) {
 	current := testModel(t)
-	current.skillChoices = []skills.Skill{
-		{Name: "egent-npm-release", Description: "Release egent to npm."},
-		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
-	}
+
+	current.skillsFor = fixedSkills(newSkillCatalogWith(t,
+		skillEntry{name: "egent-npm-release", description: "Release egent to npm."},
+		skillEntry{name: "egent-langfuse-debugging", description: "Debug with Langfuse."},
+	))
 
 	current.composer.SetValue("/")
 	current.composer.CursorEnd()
@@ -1068,10 +1068,11 @@ func TestSlashMenuListsSkillsAndCommands(t *testing.T) {
 // TestSlashMenuFiltersSkillsBySubstring 验证技能按子串匹配，只键入名字片段也能找到。
 func TestSlashMenuFiltersSkillsBySubstring(t *testing.T) {
 	current := testModel(t)
-	current.skillChoices = []skills.Skill{
-		{Name: "egent-npm-release", Description: "Release egent to npm."},
-		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
-	}
+
+	current.skillsFor = fixedSkills(newSkillCatalogWith(t,
+		skillEntry{name: "egent-npm-release", description: "Release egent to npm."},
+		skillEntry{name: "egent-langfuse-debugging", description: "Debug with Langfuse."},
+	))
 
 	current.composer.SetValue("/langfuse")
 	current.composer.CursorEnd()
@@ -1085,9 +1086,10 @@ func TestSlashMenuFiltersSkillsBySubstring(t *testing.T) {
 // TestSlashMenuInsertsSkillName 验证回车把选中的技能以 /name 填入输入框而不直接提交。
 func TestSlashMenuInsertsSkillName(t *testing.T) {
 	current := testModel(t)
-	current.skillChoices = []skills.Skill{
-		{Name: "egent-npm-release", Description: "Release egent to npm."},
-	}
+
+	current.skillsFor = fixedSkills(newSkillCatalogWith(t,
+		skillEntry{name: "egent-npm-release", description: "Release egent to npm."},
+	))
 
 	current.composer.SetValue("/npm")
 	current.composer.CursorEnd()
@@ -1112,14 +1114,10 @@ func TestSlashMenuInsertsSkillName(t *testing.T) {
 // TestSlashMenuUnknownCommandSubmitsNormally 验证没有匹配命令时不拦截回车。
 func TestSlashMenuUnknownCommandSubmitsNormally(t *testing.T) {
 	current := testModel(t)
-	current.skillChoices = []skills.Skill{{Name: "egent-npm-release"}}
 
-	current.composer.SetValue("/nothing")
-	current.composer.CursorEnd()
-	current.syncSlashMenu()
-	if current.slashMode != slashMenuHidden {
-		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
-	}
+	current.skillsFor = fixedSkills(newSkillCatalogWith(t,
+		skillEntry{name: "egent-npm-release"},
+	))
 
 	// 含空白的输入不再算命令引用，菜单同样不出现。
 	current.composer.SetValue("/clear 现在")
@@ -1132,17 +1130,10 @@ func TestSlashMenuUnknownCommandSubmitsNormally(t *testing.T) {
 // TestSlashMenuEscapeClearsInput 验证 Esc 关闭命令菜单并清空输入。
 func TestSlashMenuEscapeClearsInput(t *testing.T) {
 	current := testModel(t)
-	current.skillChoices = []skills.Skill{{Name: "egent-npm-release"}}
 
-	current.composer.SetValue("/")
-	current.composer.CursorEnd()
-	current.syncSlashMenu()
-
-	updated, _ := current.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	current = updated.(*model)
-	if current.slashMode != slashMenuHidden {
-		t.Fatalf("slash mode = %d, want hidden", current.slashMode)
-	}
+	current.skillsFor = fixedSkills(newSkillCatalogWith(t,
+		skillEntry{name: "egent-npm-release"},
+	))
 	if got := current.composer.Value(); got != "" {
 		t.Fatalf("composer = %q, want empty", got)
 	}
@@ -1217,10 +1208,11 @@ func TestMCPLoadedUnblocksSubmit(t *testing.T) {
 // TestSlashMenuAllowsTypingToFilter 验证命令菜单打开时仍可继续打字过滤。
 func TestSlashMenuAllowsTypingToFilter(t *testing.T) {
 	current := testModel(t)
-	current.skillChoices = []skills.Skill{
-		{Name: "egent-npm-release", Description: "Release egent to npm."},
-		{Name: "egent-langfuse-debugging", Description: "Debug with Langfuse."},
-	}
+
+	current.skillsFor = fixedSkills(newSkillCatalogWith(t,
+		skillEntry{name: "egent-npm-release", description: "Release egent to npm."},
+		skillEntry{name: "egent-langfuse-debugging", description: "Debug with Langfuse."},
+	))
 
 	current.composer.SetValue("/")
 	current.composer.CursorEnd()

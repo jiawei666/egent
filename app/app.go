@@ -75,8 +75,8 @@ type Application struct {
 	summarizer *contextmgr.LLMSummarizer
 	// middlewares 是按注册顺序应用的中间件。
 	middlewares []agent.Middleware
-	// skills 是本次启动可用的技能目录。
-	skills *skills.Catalog
+	// skills 按工作目录解析技能目录，会话目录与启动目录可以不同。
+	skills *skills.Resolver
 	// mcpClient 保存 MCP 服务器连接，未配置或加载中时为空。
 	mcpClient *mcp.Client
 	// mcpMu 保护 mcpClient 的跨 goroutine 读写。
@@ -154,18 +154,15 @@ func New(
 		slog.Warn("resolve home directory for skills", "error", err)
 		homeDirectory = ""
 	}
-	app.skills, err = skills.Load(skills.Options{
+	app.skills = skills.NewResolver(skills.Options{
 		WorkingDirectory: app.workingDirectory,
 		HomeDirectory:    homeDirectory,
 	})
-	if err != nil {
-		return nil, err
-	}
-	slog.Info("skills loaded", "count", len(app.skills.List()))
+	slog.Info("skills loaded", "count", len(app.Skills().List()))
 	app.runtimeContext, err = prompts.BuildRuntimeContext(prompts.RuntimeOptions{
 		WorkingDirectory: app.workingDirectory,
 		Shell:            "bash",
-		SkillsCatalog:    app.skills.PromptSection(),
+		SkillsCatalog:    app.Skills().PromptSection(),
 	})
 	if err != nil {
 		return nil, err
@@ -266,8 +263,9 @@ type agentSpec struct {
 
 // runtimeContextFor 按会话工作目录返回运行时上下文。
 //
-// 同一目录只构建一次并缓存：AGENTS.md 与宿主环境说明在会话生命周期内保持
-// 稳定，避免每个步骤都重复读文件。
+// 同一目录只构建一次并缓存：AGENTS.md、技能清单和宿主环境说明在会话
+// 生命周期内保持稳定，避免每个步骤都重复读盘。技能按会话目录解析，
+// 会话在启动目录之外创建时也能用上该目录的项目技能。
 func (a *Application) runtimeContextFor(workingDirectory string) string {
 	if workingDirectory == "" {
 		return a.runtimeContext
@@ -280,7 +278,7 @@ func (a *Application) runtimeContextFor(workingDirectory string) string {
 	built, err := prompts.BuildRuntimeContext(prompts.RuntimeOptions{
 		WorkingDirectory: workingDirectory,
 		Shell:            "bash",
-		SkillsCatalog:    a.skills.PromptSection(),
+		SkillsCatalog:    a.SkillsFor(workingDirectory).PromptSection(),
 	})
 	if err != nil {
 		slog.Warn(
@@ -362,15 +360,14 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 		return nil, fmt.Errorf("create subagent tools: %w", err)
 	}
 
-	// 没有发现技能时不注册 skill 工具，避免向模型暴露无法使用的入口。
-	if !a.skills.Empty() {
-		skillTool := skills.NewTool(a.skills)
-		if err := mainToolRegistry.Register(skillTool); err != nil {
-			return nil, fmt.Errorf("register skill tool: %w", err)
-		}
-		if err := subagentToolRegistry.Register(skillTool); err != nil {
-			return nil, fmt.Errorf("register subagent skill tool: %w", err)
-		}
+	// skill 工具在注册表里是静态的，但会话目录在运行中可以变，所以总是注册：
+	// 清单按会话目录注入，无技能时调用返回明确的失败结果。
+	skillTool := skills.NewTool(a.skills)
+	if err := mainToolRegistry.Register(skillTool); err != nil {
+		return nil, fmt.Errorf("register skill tool: %w", err)
+	}
+	if err := subagentToolRegistry.Register(skillTool); err != nil {
+		return nil, fmt.Errorf("register subagent skill tool: %w", err)
 	}
 
 	mainContextManager, err := contextmgr.NewManager(a.contextConfig)
@@ -569,9 +566,17 @@ func (a *Application) SystemPrompt() string {
 	return a.systemPrompt
 }
 
-// Skills 返回本次启动可用的技能目录。
+// Skills 返回启动目录下可用的技能目录。
 func (a *Application) Skills() *skills.Catalog {
-	return a.skills
+	return a.SkillsFor(a.workingDirectory)
+}
+
+// SkillsFor 返回该工作目录下可用的技能目录。
+//
+// 会话可以在启动目录之外创建，技能清单、`skill` 工具和界面的技能菜单
+// 都按会话目录查询，不另存一份启动时的快照。
+func (a *Application) SkillsFor(workingDirectory string) *skills.Catalog {
+	return a.skills.Catalog(workingDirectory)
 }
 
 // LogPath 返回进程日志的绝对路径。

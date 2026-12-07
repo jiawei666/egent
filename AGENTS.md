@@ -165,9 +165,9 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
 - Skills 是提示词层：清单（名称 + 一行说明）注入上下文，正文由 `skill` 工具按需加载，不实现
   技能级权限。`/技能名` 的正文在组装 `TurnInput` 时注入（`catalog.MentionedSkillMessages`），
   `runtime` 不感知技能；正文上限 8 KB。隐式匹配仍走 `skill` 工具。
-- 技能根目录是 `~/.agents/skills` 和「仓库根到当前目录」逐层的 `.agents/skills`，越靠近
-  工作目录优先级越高，只扫直接子项。`name` 必须是小写 kebab-case，`description` 必填；
-  单个文件不合法只告警跳过。
+- 技能根目录是 `~/.agents/skills` 和「仓库根到会话目录」逐层的 `.agents/skills`，按会话
+  工作目录解析（会话可在启动目录之外创建），越靠近优先级越高，只扫直接子项。`name`
+  必须是小写 kebab-case，`description` 必填；单个文件不合法只告警跳过。
 - MCP 配置放独立 `mcp.json`（`EGENT_MCP_CONFIG` 可覆盖）：结构化服务器列表塞不进 `.env`。
   `config.MCPServer` 同时是文件条目和运行配置，先写默认值再解码覆盖，不需要指针字段或
   DTO；超时是全局配置，时长字段统一用 `config.Duration`（JSON 里是秒）。不提供逐服务器

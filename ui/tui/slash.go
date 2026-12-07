@@ -158,13 +158,14 @@ func (m *model) matchingSlashCommands() []slashCommand {
 		return nil
 	}
 	query := strings.ToLower(strings.TrimPrefix(value, "/"))
-	matches := make([]slashCommand, 0, len(m.slashCommands)+len(m.skillChoices))
+	commands := m.skillSlashCommands()
+	matches := make([]slashCommand, 0, len(m.slashCommands)+len(commands))
 	for _, command := range m.slashCommands {
 		if strings.HasPrefix(strings.ToLower(command.name), query) {
 			matches = append(matches, command)
 		}
 	}
-	for _, command := range m.skillSlashCommands() {
+	for _, command := range commands {
 		if strings.Contains(strings.ToLower(command.name), query) {
 			matches = append(matches, command)
 		}
@@ -172,12 +173,13 @@ func (m *model) matchingSlashCommands() []slashCommand {
 	return matches
 }
 
-// skillSlashCommands 把已发现的技能转换成菜单中的斜杠命令。
+// skillSlashCommands 把当前会话目录下的技能转换成菜单中的斜杠命令。
 //
 // 技能只是把正文注入下一轮输入，不依赖轮次状态，因此运行中依然可选。
 func (m *model) skillSlashCommands() []slashCommand {
-	commands := make([]slashCommand, 0, len(m.skillChoices))
-	for _, skill := range m.skillChoices {
+	choices := m.skills().List()
+	commands := make([]slashCommand, 0, len(choices))
+	for _, skill := range choices {
 		commands = append(commands, slashCommand{
 			name:         skill.Name,
 			description:  oneLine(skill.Description),

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/skills"
 	"github.com/jiawei666/egent/tools"
 )
 
@@ -333,5 +334,72 @@ func TestRuntimeContextForCachesPerDirectory(t *testing.T) {
 	if len(application.runtimeContexts) != 1 {
 		t.Fatalf("runtime context cache size = %d, want 1",
 			len(application.runtimeContexts))
+	}
+}
+
+// TestRuntimeContextForFollowsSessionDirectory 验证会话在启动目录之外创建时，
+// 技能清单和 AGENTS.md 都按会话目录解析，而不是固定在启动目录。
+func TestRuntimeContextForFollowsSessionDirectory(t *testing.T) {
+	t.Parallel()
+
+	startDirectory := t.TempDir()
+	sessionDirectory := t.TempDir()
+	writeTestFile(t, filepath.Join(
+		startDirectory, ".agents", "skills", "start-release", "SKILL.md",
+	), `---
+name: start-release
+description: Publish from the start directory.
+---
+
+Start steps.
+`)
+	writeTestFile(t, filepath.Join(
+		sessionDirectory, ".agents", "skills", "session-debug", "SKILL.md",
+	), `---
+name: session-debug
+description: Debug from the session directory.
+---
+
+Session steps.
+`)
+	writeTestFile(t, filepath.Join(sessionDirectory, "AGENTS.md"), "会话目录的项目说明。\n")
+
+	application := &Application{
+		workingDirectory: startDirectory,
+		runtimeContexts:  make(map[string]string),
+		skills: skills.NewResolver(skills.Options{
+			WorkingDirectory: startDirectory,
+			HomeDirectory:    t.TempDir(),
+		}),
+	}
+
+	startContext := application.runtimeContextFor(startDirectory)
+	if !strings.Contains(startContext, "start-release") {
+		t.Fatalf("start context is missing the start directory skill:\n%s", startContext)
+	}
+	if strings.Contains(startContext, "session-debug") {
+		t.Fatalf("start context leaked the session directory skill:\n%s", startContext)
+	}
+
+	sessionContext := application.runtimeContextFor(sessionDirectory)
+	if !strings.Contains(sessionContext, "session-debug") {
+		t.Fatalf("session context is missing the session directory skill:\n%s", sessionContext)
+	}
+	if strings.Contains(sessionContext, "start-release") {
+		t.Fatalf("session context leaked the start directory skill:\n%s", sessionContext)
+	}
+	if !strings.Contains(sessionContext, "会话目录的项目说明。") {
+		t.Fatalf("session context is missing the session AGENTS.md:\n%s", sessionContext)
+	}
+}
+
+// writeTestFile 创建父目录并写入内容。
+func writeTestFile(t *testing.T, path string, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create directory for %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
 }

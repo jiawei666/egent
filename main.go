@@ -104,7 +104,7 @@ func runTUI(
 		ModelSwitcher:      application,
 		WorkingDirectory:   application.WorkingDirectory(),
 		LogPath:            application.LogPath(),
-		Skills:             application.Skills(),
+		SkillsFor:          application.SkillsFor,
 		MCPLoading:         application.MCPLoading(),
 		MCPReady:           application.MCPReady(),
 	})

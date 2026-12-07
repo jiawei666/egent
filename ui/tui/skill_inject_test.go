@@ -12,20 +12,37 @@ import (
 	"github.com/jiawei666/egent/skills"
 )
 
-// newSkillCatalog 在临时目录里准备一个技能并加载目录。
-func newSkillCatalog(t *testing.T, name string, body string) *skills.Catalog {
+// skillEntry 描述一个测试里要准备的技能。
+type skillEntry struct {
+	// name 是技能名，必须是小写 kebab-case。
+	name string
+	// description 是技能说明，为空时用默认说明。
+	description string
+	// body 是技能正文。
+	body string
+}
+
+// newSkillCatalogWith 在临时仓库里准备若干个技能并加载为技能目录。
+func newSkillCatalogWith(t *testing.T, entries ...skillEntry) *skills.Catalog {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatalf("create repository marker: %v", err)
 	}
-	directory := filepath.Join(root, ".agents", "skills", name)
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		t.Fatalf("create skill directory: %v", err)
-	}
-	content := "---\nname: " + name + "\ndescription: demo skill\n---\n\n" + body
-	if err := os.WriteFile(filepath.Join(directory, "SKILL.md"), []byte(content), 0o644); err != nil {
-		t.Fatalf("write skill file: %v", err)
+	for _, entry := range entries {
+		directory := filepath.Join(root, ".agents", "skills", entry.name)
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatalf("create skill directory: %v", err)
+		}
+		description := entry.description
+		if description == "" {
+			description = "demo skill"
+		}
+		content := "---\nname: " + entry.name + "\ndescription: " + description +
+			"\n---\n\n" + entry.body
+		if err := os.WriteFile(filepath.Join(directory, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write skill file: %v", err)
+		}
 	}
 	catalog, err := skills.Load(skills.Options{
 		WorkingDirectory: root,
@@ -37,14 +54,24 @@ func newSkillCatalog(t *testing.T, name string, body string) *skills.Catalog {
 	return catalog
 }
 
+// newSkillCatalog 在临时目录里准备一个技能并加载目录。
+func newSkillCatalog(t *testing.T, name string, body string) *skills.Catalog {
+	t.Helper()
+	return newSkillCatalogWith(t, skillEntry{name: name, body: body})
+}
+
+// fixedSkills 返回始终指向同一技能目录的查询函数。
+func fixedSkills(catalog *skills.Catalog) func(string) *skills.Catalog {
+	return func(string) *skills.Catalog { return catalog }
+}
+
 // TestSubmitInjectsMentionedSkill 验证 / 点名的技能随输入一起发给 Runtime。
 func TestSubmitInjectsMentionedSkill(t *testing.T) {
 	client := &slashTestClient{manager: newTUITestManager(t)}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
-	current.skills = newSkillCatalog(t, "demo", "Follow the release steps.")
-	current.skillChoices = current.skills.List()
+	current.skillsFor = fixedSkills(newSkillCatalog(t, "demo", "Follow the release steps."))
 
 	current.composer.SetValue("/demo 发布 0.4.0")
 	current.composer.CursorEnd()
@@ -87,8 +114,7 @@ func TestSubmitWithoutMentionSendsOneMessage(t *testing.T) {
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
-	current.skills = newSkillCatalog(t, "demo", "body")
-	current.skillChoices = current.skills.List()
+	current.skillsFor = fixedSkills(newSkillCatalog(t, "demo", "body"))
 
 	current.composer.SetValue("普通请求")
 	current.composer.CursorEnd()
@@ -138,4 +164,47 @@ func drainCommand(command tea.Cmd) {
 			}
 		}
 	}
+}
+
+// TestSlashMenuFollowsSessionDirectory 验证斜杠菜单按当前会话目录解析技能：
+// 在别的目录新建会话后，菜单列出该目录的项目技能而不是启动目录那一份。
+func TestSlashMenuFollowsSessionDirectory(t *testing.T) {
+	current := testModel(t)
+	startCatalog := newSkillCatalogWith(t, skillEntry{name: "start-release", body: "start"})
+	sessionCatalog := newSkillCatalogWith(t, skillEntry{name: "session-debug", body: "session"})
+	current.skillsFor = func(directory string) *skills.Catalog {
+		if directory == "/tmp/other-project" {
+			return sessionCatalog
+		}
+		return startCatalog
+	}
+
+	current.composer.SetValue("/")
+	current.composer.CursorEnd()
+	current.syncSlashMenu()
+	if !hasSlashCommand(current.matchingSlashCommands(), "start-release") {
+		t.Fatal("menu is missing the start directory skill")
+	}
+	if hasSlashCommand(current.matchingSlashCommands(), "session-debug") {
+		t.Fatal("menu leaked the session directory skill")
+	}
+
+	current.workingDirectory = "/tmp/other-project"
+	current.syncSlashMenu()
+	if !hasSlashCommand(current.matchingSlashCommands(), "session-debug") {
+		t.Fatal("menu is missing the session directory skill")
+	}
+	if hasSlashCommand(current.matchingSlashCommands(), "start-release") {
+		t.Fatal("menu still lists the start directory skill")
+	}
+}
+
+// hasSlashCommand 报告匹配结果里是否有该名字的命令。
+func hasSlashCommand(commands []slashCommand, name string) bool {
+	for _, command := range commands {
+		if command.name == name {
+			return true
+		}
+	}
+	return false
 }

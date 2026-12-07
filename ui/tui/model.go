@@ -196,10 +196,8 @@ type model struct {
 	slashCommands []slashCommand
 	// slashSelection 是斜杠命令菜单的选中项。
 	slashSelection int
-	// skills 是本次启动的技能目录，用于展开 / 点名的技能正文。
-	skills *skills.Catalog
-	// skillChoices 是斜杠菜单“技能”分组中的技能清单。
-	skillChoices []skills.Skill
+	// skillsFor 按工作目录返回技能目录，供菜单与正文展开使用。
+	skillsFor func(workingDirectory string) *skills.Catalog
 	// mcpLoading 表示 MCP 服务器仍在后台连接，完成前禁止启动轮次。
 	mcpLoading bool
 	// mcpStatusDismissed 表示用户已发出首条消息，启动状态不再展示。
@@ -305,8 +303,7 @@ func newModel(
 		thinkingWidth: scrambleIdleColumns,
 
 		slashCommands:      defaultSlashCommands(),
-		skills:             options.Skills,
-		skillChoices:       options.Skills.List(),
+		skillsFor:          options.SkillsFor,
 		mcpLoading:         options.MCPLoading,
 		mcpReady:           options.MCPReady,
 		writeClipboard:     clipboard.WriteAll,
@@ -889,7 +886,18 @@ func (m *model) turnInputMessages(
 	images []domain.ImagePart,
 ) []domain.Message {
 	messages := []domain.Message{userMessage(text, images)}
-	return append(messages, m.skills.MentionedSkillMessages(text)...)
+	return append(messages, m.skills().MentionedSkillMessages(text)...)
+}
+
+// skills 返回当前会话目录下的技能目录。
+//
+// 界面不缓存清单：新建或切换会话后目录变了，斜杠菜单和正文展开
+// 都跟着目录走。
+func (m *model) skills() *skills.Catalog {
+	if m.skillsFor == nil {
+		return nil
+	}
+	return m.skillsFor(m.workingDirectory)
 }
 
 // handleMCPLoaded 应用后台 MCP 加载结果并解除启动限制。

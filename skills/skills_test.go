@@ -210,11 +210,7 @@ description: Publish the project.
 Run the release script.
 `)
 
-	catalog, err := Load(Options{WorkingDirectory: workingDirectory})
-	if err != nil {
-		t.Fatalf("load skills: %v", err)
-	}
-	tool := NewTool(catalog)
+	tool := NewTool(NewResolver(Options{WorkingDirectory: workingDirectory}))
 	if tool.Definition().Name != ToolName {
 		t.Fatalf("unexpected tool name: %s", tool.Definition().Name)
 	}
@@ -248,11 +244,7 @@ description: Publish the project.
 Body.
 `)
 
-	catalog, err := Load(Options{WorkingDirectory: workingDirectory})
-	if err != nil {
-		t.Fatalf("load skills: %v", err)
-	}
-	result := NewTool(catalog).Execute(
+	result := NewTool(NewResolver(Options{WorkingDirectory: workingDirectory})).Execute(
 		context.Background(),
 		domain.ToolExecutionContext{},
 		json.RawMessage(`{"name":"missing"}`),
