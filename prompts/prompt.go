@@ -11,14 +11,8 @@ import (
 	"strings"
 	"text/template"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jiawei666/egent/pkg/workspace"
-)
-
-const (
-	// maxAgentInstructionsBytes 是注入模型的 AGENTS.md 内容总量上限。
-	maxAgentInstructionsBytes = 32 * 1024
 )
 
 // systemPromptTemplate 是嵌入的稳定系统指令模板正文。
@@ -34,14 +28,6 @@ type RuntimeOptions struct {
 	Shell string
 	// SkillsCatalog 是已渲染的技能清单小节；为空时不注入技能说明。
 	SkillsCatalog string
-}
-
-// instructionFile 保存一个待注入模型的 AGENTS.md 文件。
-type instructionFile struct {
-	// Path 是文件的绝对路径。
-	Path string
-	// Content 是保留后的文件内容。
-	Content string
 }
 
 // BuildSystemPrompt 渲染稳定的系统指令。
@@ -60,7 +46,7 @@ func BuildSystemPrompt() (string, error) {
 	return strings.TrimRight(builder.String(), "\n") + "\n", nil
 }
 
-// BuildRuntimeContext 构建作为独立 user 消息发送的宿主环境和 AGENTS.md 上下文。
+// BuildRuntimeContext 构建作为独立 user 消息发送的宿主环境和 AGENTS.md 路径上下文。
 func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 	workingDirectory := strings.TrimSpace(options.WorkingDirectory)
 	if workingDirectory == "" {
@@ -121,25 +107,29 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 		builder.WriteString("\n## AGENTS.md instructions\n\n")
 		builder.WriteString(
 			"The files below are ordered from the repository root to the " +
-				"current working directory. Later files have more specific " +
-				"scope and take precedence on conflicts.\n\n",
+				"current working directory and are not included here. Read the " +
+				"relevant ones with the `read` tool before changing code: later " +
+				"files have more specific scope and take precedence on conflicts.\n\n",
 		)
-		for _, file := range instructions {
-			fmt.Fprintf(&builder, "### `%s`\n\n%s\n\n", file.Path, file.Content)
+		for _, path := range instructions {
+			fmt.Fprintf(&builder, "- `%s`\n", path)
 		}
+		builder.WriteString("\n")
 	}
 	return strings.TrimRight(builder.String(), "\n") + "\n", nil
 }
 
-// loadAgentInstructions 按仓库根目录到工作目录的顺序读取 AGENTS.md。
-func loadAgentInstructions(root, workingDirectory string) ([]instructionFile, error) {
+// loadAgentInstructions 按仓库根目录到工作目录的顺序收集 AGENTS.md 路径。
+//
+// 只收集路径、不读正文：正文一旦拼进上下文，模型就没有理由再打开它，规则是被
+// 遵守还是被忽略都看不出来；给出路径让模型按需读取，读到的也总是磁盘上的当前版本。
+func loadAgentInstructions(root, workingDirectory string) ([]string, error) {
 	directories, err := workspace.Directories(root, workingDirectory)
 	if err != nil {
 		return nil, err
 	}
 
-	files := make([]instructionFile, 0)
-	remaining := maxAgentInstructionsBytes
+	paths := make([]string, 0, len(directories))
 	for _, directory := range directories {
 		path := filepath.Join(directory, "AGENTS.md")
 		info, err := os.Stat(path)
@@ -148,57 +138,12 @@ func loadAgentInstructions(root, workingDirectory string) ([]instructionFile, er
 			continue
 		case err != nil:
 			return nil, fmt.Errorf("prompts: stat %s: %w", path, err)
-		case info.IsDir():
+		case info.IsDir(), info.Size() == 0:
 			continue
 		}
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("prompts: read %s: %w", path, err)
-		}
-		content := strings.TrimSpace(string(data))
-		if content == "" {
-			continue
-		}
-		if remaining <= 0 {
-			files = append(files, instructionFile{
-				Path: path,
-				Content: "[Remaining AGENTS.md content was not loaded " +
-					"because of the size limit]",
-			})
-			break
-		}
-
-		truncated := false
-		if len(content) > remaining {
-			content = truncateUTF8(content, remaining)
-			truncated = true
-		}
-		if truncated {
-			content += "\n\n[Content truncated because of the size limit]"
-		}
-		files = append(files, instructionFile{Path: path, Content: content})
-		remaining -= min(len(content), remaining)
-		if truncated {
-			break
-		}
+		paths = append(paths, path)
 	}
-	return files, nil
-}
-
-// truncateUTF8 在字节上限内截断文本并保持 UTF-8 边界。
-func truncateUTF8(value string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(value) <= limit {
-		return value
-	}
-	value = value[:limit]
-	for !utf8.ValidString(value) {
-		value = value[:len(value)-1]
-	}
-	return value
+	return paths, nil
 }
 
 // formatUTCOffset 把秒偏移格式化为 UTC+08:00 形式的文本。

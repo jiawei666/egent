@@ -6,7 +6,6 @@ import (
 	goruntime "runtime"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 // TestBuildSystemPromptDescribesSupportedTools 验证系统指令只描述已支持的工具，
@@ -35,9 +34,9 @@ func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
 	}
 }
 
-// TestBuildRuntimeContextIncludesOrderedAgentInstructions 验证运行时上下文包含宿主环境
-// 和从仓库根目录到当前目录的 AGENTS.md。
-func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
+// TestBuildRuntimeContextListsAgentInstructions 验证运行时上下文包含宿主环境，
+// 并且只列出从仓库根目录到当前目录的 AGENTS.md 路径，不拼接正文。
+func TestBuildRuntimeContextListsAgentInstructions(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatalf("create .git: %v", err)
@@ -97,9 +96,12 @@ func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
 		t.Fatalf("runtime context must not embed a session timestamp:\n%s", context)
 	}
 
-	rootIndex := strings.Index(context, "root rule")
-	serviceIndex := strings.Index(context, "service rule")
-	packageIndex := strings.Index(context, "package rule")
+	rootIndex := strings.Index(context, filepath.Join(root, "AGENTS.md"))
+	serviceIndex := strings.Index(context, filepath.Join(service, "AGENTS.md"))
+	packageIndex := strings.Index(
+		context,
+		filepath.Join(workingDirectory, "AGENTS.md"),
+	)
 	if rootIndex < 0 || serviceIndex <= rootIndex || packageIndex <= serviceIndex {
 		t.Fatalf(
 			"AGENTS.md order root/service/package = %d/%d/%d",
@@ -107,6 +109,12 @@ func TestBuildRuntimeContextIncludesOrderedAgentInstructions(t *testing.T) {
 			serviceIndex,
 			packageIndex,
 		)
+	}
+	// 正文拼进上下文后模型就不会再打开文件，规则是否被读到也无从判断。
+	for _, content := range []string{"root rule", "service rule", "package rule"} {
+		if strings.Contains(context, content) {
+			t.Fatalf("runtime context must not embed AGENTS.md content %q:\n%s", content, context)
+		}
 	}
 }
 
@@ -158,20 +166,14 @@ func TestBuildRuntimeContextOmitsEmptySkillsCatalog(t *testing.T) {
 	}
 }
 
-// TestBuildRuntimeContextTruncatesLargeAgentInstructions 验证超大 AGENTS.md 会按
-// 字节上限截断且保持 UTF-8。
-func TestBuildRuntimeContextTruncatesLargeAgentInstructions(t *testing.T) {
+// TestBuildRuntimeContextSkipsEmptyAgentInstructions 验证空 AGENTS.md 不进路径清单。
+func TestBuildRuntimeContextSkipsEmptyAgentInstructions(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatalf("create .git: %v", err)
 	}
-	content := strings.Repeat("界", maxAgentInstructionsBytes)
-	if err := os.WriteFile(
-		filepath.Join(root, "AGENTS.md"),
-		[]byte(content),
-		0o644,
-	); err != nil {
-		t.Fatalf("write large AGENTS.md: %v", err)
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), nil, 0o644); err != nil {
+		t.Fatalf("write empty AGENTS.md: %v", err)
 	}
 
 	context, err := BuildRuntimeContext(RuntimeOptions{
@@ -180,11 +182,8 @@ func TestBuildRuntimeContextTruncatesLargeAgentInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntimeContext() error = %v", err)
 	}
-	if !strings.Contains(context, "[Content truncated because of the size limit]") {
-		t.Fatal("runtime context does not report AGENTS.md truncation")
-	}
-	if !utf8.ValidString(context) {
-		t.Fatal("runtime context is not valid UTF-8")
+	if strings.Contains(context, "## AGENTS.md instructions") {
+		t.Fatalf("runtime context lists an empty AGENTS.md:\n%s", context)
 	}
 }
 

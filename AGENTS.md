@@ -2,9 +2,8 @@
 
 egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动化检查挡不住的判断**；
 能用测试表达的规则已经写成 `guardrail/`，`go test ./guardrail` 就是它们的执行版本：
-中文注释、依赖方向、Goose 迁移、外键禁令、跨包错误哨兵归属、gofmt、AGENTS.md 注入预算。
-要改这些规则请改测试，不要在这里补一段说明；本文件超过注入预算会被整段截断，
-新增一条就删掉一条等量的旧内容。
+中文注释、依赖方向、Goose 迁移、外键禁令、跨包错误哨兵归属、gofmt。
+要改这些规则请改测试，不要在这里补一段说明。
 
 ## 沟通与实施
 
@@ -185,7 +184,7 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
 CGO_ENABLED=0 go test ./...
 go vet ./...
 go build ./...
-go test ./guardrail    # 注释、分层、迁移、错误哨兵、gofmt、文档注入预算
+go test ./guardrail    # 注释、分层、迁移、错误哨兵、gofmt
 ```
 
 - 行为变更补测试，覆盖正常行为和相关失败路径；模型测试用假模型或本地 HTTP 服务，存储测试

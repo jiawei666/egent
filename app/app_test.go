@@ -388,8 +388,8 @@ Session steps.
 	if strings.Contains(sessionContext, "start-release") {
 		t.Fatalf("session context leaked the start directory skill:\n%s", sessionContext)
 	}
-	if !strings.Contains(sessionContext, "会话目录的项目说明。") {
-		t.Fatalf("session context is missing the session AGENTS.md:\n%s", sessionContext)
+	if !strings.Contains(sessionContext, filepath.Join(sessionDirectory, "AGENTS.md")) {
+		t.Fatalf("session context is missing the session AGENTS.md path:\n%s", sessionContext)
 	}
 }
 
