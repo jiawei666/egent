@@ -700,7 +700,7 @@ func TestDirectoryInputUsesSpecialStyle(t *testing.T) {
 	if current.composer.FocusedStyle.Text.GetForeground() == normal.GetForeground() {
 		t.Fatal("目录输入应使用区别于普通正文的颜色")
 	}
-	if got := current.composerHeight(); got != 2 {
+	if got := composerBodyRows(current); got != 2 {
 		t.Fatalf("composer height = %d, want label + one input line", got)
 	}
 

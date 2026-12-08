@@ -802,8 +802,8 @@ func (m *model) composerFrame() string {
 		return m.composerCompactFrame(width)
 	}
 
-	height := m.composerHeight()
 	body := m.composerContentLines(contentWidth)
+	height := len(body)
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
@@ -867,8 +867,8 @@ func (m *model) composerCardLine(line string, contentWidth int) string {
 
 // composerCompactFrame 在极窄终端中降级为无边框输入行。
 func (m *model) composerCompactFrame(width int) string {
-	height := m.composerHeight()
 	body := m.composerContentLines(width)
+	height := len(body)
 	lines := make([]string, 0, height)
 	for index := 0; index < height; index++ {
 		line := ""
@@ -902,32 +902,17 @@ func (m *model) composerContentLines(width int) []string {
 	return lines
 }
 
-// composerHeight 返回当前输入框固定占用的行数。
-func (m *model) composerHeight() int {
-	if m.inputLocked() {
-		return 1
-	}
-	textHeight := min(max(1, composerDisplayLineCount(
-		m.composer.Value(),
-		m.composer.Width(),
-	)), maxComposerLines)
-	height := m.composerAttachmentRows() + textHeight
-	if m.switcherCreating {
-		// 目录输入上方多一行「工作目录」标签。
-		height++
-	}
-	return height
-}
-
 // composerBodyLines 渲染输入框正文的可见行，包含反色光标。
 //
-// 正文超过 maxComposerLines 时只保留结尾的窗口，并在顶部用省略行提示；
-// 光标被移动到窗口上方时窗口跟随光标，避免光标落在看不见的行上。
+// 输入框高度随内容增长，到 maxComposerLines 就停住；更多的行不额外插入省略
+// 提示行，只把窗口移到结尾。光标被移动到窗口上方时窗口跟随光标，避免光标
+// 落在看不见的行上。
 func (m *model) composerBodyLines() []string {
-	if m.composer.Value() == "" {
+	value := m.composer.Value()
+	if value == "" {
 		return m.composerPlaceholderLines()
 	}
-	visualLines := composerVisualLines(m.composer.Value(), m.composer.Width())
+	visualLines := composerVisualLines(value, m.composer.Width())
 	total := 0
 	for _, wrapped := range visualLines {
 		total += len(wrapped)
@@ -953,16 +938,14 @@ func (m *model) composerBodyLines() []string {
 		return rows
 	}
 
-	visible := max(1, maxComposerLines-1)
-	start := total - visible
+	start := total - maxComposerLines
 	if cursorRow >= 0 {
 		start = min(start, cursorRow)
-		if cursorRow > start+visible-1 {
-			start = cursorRow - visible + 1
+		if cursorRow > start+maxComposerLines-1 {
+			start = cursorRow - maxComposerLines + 1
 		}
 	}
-	lines := []string{m.theme.faint.Render("...")}
-	return append(lines, rows[start:start+visible]...)
+	return rows[start : start+maxComposerLines]
 }
 
 // composerPlaceholderLines 渲染空输入框中的占位提示，光标停在首字符上。
@@ -1030,6 +1013,11 @@ func composerVisualLines(value string, width int) [][]string {
 //
 // 该函数复刻 bubbles/textarea 的内部换行：按空白断词，单词超宽时独占一行，
 // 每个软换行行尾保留用于定位光标的空格。输入框的行数、光标列号都由它决定。
+//
+// 宽度分两笔记账，不在循环里重测累积内容：粘贴长文本时输入框每帧要重建好几次，
+// 逐字符把整行、整词重新量一遍的成本按内容长度乘行宽上涨（实测 100 KB 单次重建
+// 约 89 ms、16 万次分配，粘贴期间累积成秒级卡顿）。行宽只是累加；词宽按 grapheme
+// cluster 分解，只有末尾那个可能还在成形的 cluster 需要重测。
 func composerWrap(runes []rune, width int) [][]rune {
 	width = max(1, width)
 	var (
@@ -1039,73 +1027,129 @@ func composerWrap(runes []rune, width int) [][]rune {
 		word = make([]rune, 0, len(runes))
 		// row 是当前写入的显示行下标。
 		row int
+		// rowWidth 是当前显示行已有的显示宽度。
+		rowWidth int
 		// spaces 是当前累积的空白数量。
 		spaces int
+		// wordWidth 是当前单词已定稿部分的显示宽度。
+		wordWidth int
+		// wordSettled 是当前单词中已经定稿的 rune 数。
+		wordSettled int
 	)
 
 	for _, current := range runes {
 		if unicode.IsSpace(current) {
 			spaces++
 		} else {
+			if len(word) == 0 {
+				wordWidth, wordSettled = 0, 0
+			}
 			word = append(word, current)
+			wordWidth, wordSettled = settleWordClusters(word, wordWidth, wordSettled)
 		}
+		wordDisplay := wordDisplayWidth(word, wordWidth, wordSettled)
 
 		if spaces == 0 {
 			// 单词超过整行宽度时另起一行，避免出现超宽行。
-			lastWidth := runewidth.RuneWidth(word[len(word)-1])
-			if uniseg.StringWidth(string(word))+lastWidth > width {
+			last := word[len(word)-1]
+			lastWidth := 1
+			if last < 0x20 || last >= 0x7F {
+				lastWidth = runewidth.RuneWidth(last)
+			}
+			if wordDisplay+lastWidth > width {
 				if len(lines[row]) > 0 {
 					row++
 					lines = append(lines, []rune{})
+					rowWidth = 0
 				}
 				lines[row] = append(lines[row], word...)
+				rowWidth += wordDisplay
 				word = nil
 			}
 			continue
 		}
 
-		if uniseg.StringWidth(string(lines[row]))+uniseg.StringWidth(string(word))+spaces > width {
+		if rowWidth+wordDisplay+spaces > width {
 			row++
 			lines = append(lines, []rune{})
 			lines[row] = append(lines[row], word...)
-			lines[row] = append(lines[row], composerSpaces(spaces)...)
+			rowWidth = wordDisplay + spaces
+			lines[row] = appendComposerSpaces(lines[row], spaces)
 			spaces = 0
 			word = nil
 			continue
 		}
 		lines[row] = append(lines[row], word...)
-		lines[row] = append(lines[row], composerSpaces(spaces)...)
+		rowWidth += wordDisplay + spaces
+		lines[row] = appendComposerSpaces(lines[row], spaces)
 		spaces = 0
 		word = nil
 	}
 
-	if uniseg.StringWidth(string(lines[row]))+uniseg.StringWidth(string(word))+spaces >= width {
+	wordDisplay := wordDisplayWidth(word, wordWidth, wordSettled)
+	if rowWidth+wordDisplay+spaces >= width {
 		lines = append(lines, []rune{})
-		lines[row+1] = append(lines[row+1], word...)
+		row++
+		lines[row] = append(lines[row], word...)
 		// 行尾补一个空格，让光标可以停在软换行行的末尾。
 		spaces++
-		lines[row+1] = append(lines[row+1], composerSpaces(spaces)...)
+		lines[row] = appendComposerSpaces(lines[row], spaces)
 	} else {
 		lines[row] = append(lines[row], word...)
 		spaces++
-		lines[row] = append(lines[row], composerSpaces(spaces)...)
+		lines[row] = appendComposerSpaces(lines[row], spaces)
 	}
 
 	return lines
 }
 
-// composerSpaces 返回指定数量的空格。
-func composerSpaces(count int) []rune {
-	return []rune(strings.Repeat(" ", max(0, count)))
+// wordDisplayWidth 返回当前单词的完整显示宽度。
+func wordDisplayWidth(word []rune, settledWidth int, settled int) int {
+	if len(word) == 0 {
+		return 0
+	}
+	tail := word[min(settled, len(word)):]
+	if len(tail) == 0 {
+		return settledWidth
+	}
+	if len(tail) == 1 && tail[0] >= 0x20 && tail[0] < 0x7F {
+		// 纯 ASCII 尾部不必进 uniseg，也省掉一次转字符串的分配。
+		return settledWidth + 1
+	}
+	return settledWidth + uniseg.StringWidth(string(tail))
 }
 
-// composerDisplayLineCount 统计包含自动换行在内的输入显示行数。
-func composerDisplayLineCount(value string, width int) int {
-	total := 0
-	for _, wrapped := range composerVisualLines(value, width) {
-		total += len(wrapped)
+// settleWordClusters 把 word 末尾之前已成形的 cluster 计入宽度。
+//
+// 返回新的定稿宽度和定稿长度；剩下的尾部最多一个 cluster，由调用方连同后续
+// rune 一起重测。追加到词尾的 rune 可能并入上一个 cluster（组合字符、ZWJ
+// 序列），所以只有后面还有内容的 cluster 才能定稿。
+func settleWordClusters(word []rune, width int, settled int) (int, int) {
+	last := word[len(word)-1]
+	if settled == len(word)-1 && last >= 0x20 && last < 0x7F {
+		// 刚追加的可见 ASCII 字符自成 cluster 且宽度为 1，可以直接定稿：
+		// 后续追加的组合字符宽度为 0，不会改变已经算好的这一段。
+		return width + 1, settled + 1
 	}
-	return max(1, total)
+	rest := string(word[settled:])
+	for len(rest) > 0 {
+		cluster, next, clusterWidth, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		if len(next) == 0 {
+			break
+		}
+		width += clusterWidth
+		settled += utf8.RuneCountInString(cluster)
+		rest = next
+	}
+	return width, settled
+}
+
+// appendComposerSpaces 在行尾追加指定数量的空格。
+func appendComposerSpaces(line []rune, count int) []rune {
+	for range max(0, count) {
+		line = append(line, ' ')
+	}
+	return line
 }
 
 // footerView 渲染输入框下方的模型信息、目录和上下文占用。

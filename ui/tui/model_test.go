@@ -1574,9 +1574,9 @@ func TestComposerGroupsInputAndFooter(t *testing.T) {
 	}
 }
 
-// TestComposerShowsOverflowMarkerAndLatestLines 验证输入超过十行时，
-// 顶部使用省略提示，底部仍显示最新内容。
-func TestComposerShowsOverflowMarkerAndLatestLines(t *testing.T) {
+// TestComposerShowsLatestLinesAtHeightLimit 验证输入超过十行时高度停在上限，
+// 窗口移到结尾显示最新内容，且不插入省略提示行。
+func TestComposerShowsLatestLinesAtHeightLimit(t *testing.T) {
 	current := testModel(t)
 	values := make([]string, 0, maxComposerLines+2)
 	for index := 1; index <= maxComposerLines+2; index++ {
@@ -1592,11 +1592,11 @@ func TestComposerShowsOverflowMarkerAndLatestLines(t *testing.T) {
 	current = updated.(*model)
 	rendered := ansi.Strip(current.composerFrame())
 
-	if got := current.composerHeight(); got != maxComposerLines {
+	if got := composerBodyRows(current); got != maxComposerLines {
 		t.Fatalf("composer height = %d, want %d", got, maxComposerLines)
 	}
-	if !strings.Contains(rendered, "...") {
-		t.Fatalf("composer frame = %q, want overflow marker", rendered)
+	if strings.Contains(rendered, "...") {
+		t.Fatalf("composer frame = %q, want no overflow marker", rendered)
 	}
 	if !strings.Contains(rendered, "line-12!") {
 		t.Fatalf("composer frame = %q, want latest input line", rendered)
@@ -1656,8 +1656,8 @@ func TestComposerOverflowCursorBlinksAtEndOfText(t *testing.T) {
 	}
 }
 
-// TestComposerShowsTenLinesWithoutOverflowMarker 验证十行以内完整显示，
-// 不会提前出现省略提示。
+// TestComposerShowsTenLinesWithoutOverflowMarker 验证刚好十行时完整显示，
+// 不会被窗口截掉。
 func TestComposerShowsTenLinesWithoutOverflowMarker(t *testing.T) {
 	current := testModel(t)
 	values := make([]string, 0, maxComposerLines)
@@ -1691,8 +1691,32 @@ func TestComposerHeightCountsSoftWrappedLines(t *testing.T) {
 	current.composer.SetValue(strings.Repeat("a", width*2+1))
 	current.relayout()
 
-	if got := current.composerHeight(); got != 3 {
+	if got := composerBodyRows(current); got != 3 {
 		t.Fatalf("composer height = %d, want 3 wrapped lines", got)
+	}
+}
+
+// TestComposerGrowsWithContentOnly 验证空输入框只占一行，高度随内容增长，
+// 到 maxComposerLines 就停住。
+func TestComposerGrowsWithContentOnly(t *testing.T) {
+	current := testModel(t)
+	if got := composerBodyRows(current); got != 1 {
+		t.Fatalf("empty composer rows = %d, want 1", got)
+	}
+
+	values := make([]string, 0, maxComposerLines+4)
+	for index := 1; index <= maxComposerLines+4; index++ {
+		values = append(values, fmt.Sprintf("line-%02d", index))
+		if index == 3 {
+			current.composer.SetValue(strings.Join(values, "\n"))
+			if got := composerBodyRows(current); got != 3 {
+				t.Fatalf("three lines rows = %d, want 3", got)
+			}
+		}
+	}
+	current.composer.SetValue(strings.Join(values, "\n"))
+	if got := composerBodyRows(current); got != maxComposerLines {
+		t.Fatalf("overflow rows = %d, want %d", got, maxComposerLines)
 	}
 }
 
@@ -1710,12 +1734,57 @@ func TestComposerWrapMatchesTextarea(t *testing.T) {
 		"word " + strings.Repeat("超宽单词", width) + " tail",
 		"a  b\tc\n\nd\n",
 		strings.Repeat("wrapped line words ", 20),
+		"emoji 👨\u200d👩\u200d👧 family",
+		"heart ❤️ and 👨\u200d👩\u200d👧\u200d👦",
+		"combining e\u0301 a\u0308",
+		"flag 🇨🇳🇯🇵 tail",
 	}
 	for _, value := range cases {
-		if got, want := composerDisplayLineCount(value, width), textareaRowCount(t, current, value); got != want {
+		if got, want := composerWrapRows(value, width), textareaRowCount(t, current, value); got != want {
 			t.Fatalf("display rows for %q = %d, want %d (textarea)", value, got, want)
 		}
 	}
+}
+
+// TestComposerWrapMatchesTextareaAtNarrowWidths 验证窄宽度下逐字符断行的结果
+// 仍与 textarea 一致。
+//
+// 超宽单词、grapheme cluster 在窄宽度下会被切到 cluster 内部，测量方式一旦
+// 从「逐 rune 前缀」改成「整 cluster」，显示的换行位置就会和光标对不上。
+func TestComposerWrapMatchesTextareaAtNarrowWidths(t *testing.T) {
+	current := testModel(t)
+	cases := []string{
+		strings.Repeat("👨\u200d👩\u200d👧", 6),
+		strings.Repeat("❤️ 👍🏽 ", 4),
+		"mixed 中文 and 👍🏽 ascii words here",
+		"combining e\u0301 a\u0308 o\u0308",
+	}
+	for _, width := range []int{2, 3, 4, 5, 12} {
+		for _, value := range cases {
+			got := composerWrapRows(value, width)
+			want := textareaRowCountAtWidth(t, current, value, width)
+			if got != want {
+				t.Errorf("width=%d rows for %q = %d, want %d (textarea)", width, value, got, want)
+			}
+		}
+	}
+}
+
+// composerWrapRows 统计一段文本按显示宽度换行后的行数。
+func composerWrapRows(value string, width int) int {
+	total := 0
+	for _, wrapped := range composerVisualLines(value, width) {
+		total += len(wrapped)
+	}
+	return max(1, total)
+}
+
+// composerBodyRows 返回输入卡片正文实际渲染出的行数。
+//
+// 卡片高度只有这一个来源：先渲染正文，再按它的行数画框。
+func composerBodyRows(current *model) int {
+	_, _, contentWidth := composerLayout(max(1, current.width))
+	return len(current.composerContentLines(contentWidth))
 }
 
 // textareaRowCount 用 textarea 自己的渲染结果统计内容行数。
@@ -1723,8 +1792,15 @@ func TestComposerWrapMatchesTextarea(t *testing.T) {
 // 空行补齐写在每行行首的哨兵字符上，遇到第一个哨兵即说明内容已经结束。
 func textareaRowCount(t *testing.T, current *model, value string) int {
 	t.Helper()
+	return textareaRowCountAtWidth(t, current, value, current.composer.Width())
+}
+
+// textareaRowCountAtWidth 用指定宽度统计 textarea 自己渲染出的内容行数。
+func textareaRowCountAtWidth(t *testing.T, current *model, value string, width int) int {
+	t.Helper()
 	probe := current.composer
 	probe.EndOfBufferCharacter = 0
+	probe.SetWidth(width)
 	probe.SetValue(value)
 	probe.SetHeight(maxTranscriptBlocks)
 	rows := 0
@@ -1770,7 +1846,7 @@ func TestComposerKeepsCursorVisibleAfterWrappedPaste(t *testing.T) {
 	if !strings.Contains(plain, "tail") {
 		t.Fatalf("composer frame = %q, want last wrapped row shown", plain)
 	}
-	if got, want := lipgloss.Height(frame), current.composerHeight()+2; got != want {
+	if got, want := lipgloss.Height(frame), composerBodyRows(current)+2; got != want {
 		t.Fatalf("composer frame height = %d, want %d", got, want)
 	}
 }
@@ -1798,8 +1874,8 @@ func TestComposerOverflowCursorStaysVisibleWhileDeleting(t *testing.T) {
 		if !strings.Contains(frame, "\x1b[7") {
 			t.Fatalf("step %d: composer frame = %q, want visible cursor", step, plain)
 		}
-		if !strings.Contains(plain, "...") {
-			t.Fatalf("step %d: composer frame = %q, want overflow marker", step, plain)
+		if strings.Contains(plain, "...") {
+			t.Fatalf("step %d: composer frame = %q, want no overflow marker", step, plain)
 		}
 		if got, want := lipgloss.Height(frame), maxComposerLines+2; got != want {
 			t.Fatalf("step %d: composer frame height = %d, want %d", step, got, want)
