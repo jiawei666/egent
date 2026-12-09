@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
 	runewidth "github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
@@ -247,6 +248,11 @@ func (m *model) scrollContentView() string {
 // 面板；开头留一行空白，保持和 transcript 之间的间隔。
 func (m *model) chromeView() string {
 	parts := []string{""}
+	if header := m.headerView(); header != "" {
+		// 目标和清单是常驻状态，合成一块放在最上面：运行状态行只说明"在跑"，
+		// 目标说明"为了什么"，清单说明"这一轮在做什么、做到哪了"。
+		parts = append(parts, header, "")
+	}
 	if pending := m.pendingSteerView(); pending != "" {
 		// 待插入输入和运行状态行之间留一行空白，避免两段元信息粘在一起。
 		parts = append(parts, pending, "")
@@ -262,6 +268,270 @@ func (m *model) chromeView() string {
 	}
 	parts = append(parts, m.composerDock())
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// headerView 渲染固定栏最上面那块：目标与清单合在一起。
+//
+// 目标是这一块内容的标题，清单是它下面的条目；两块本来就在回答同一个问题
+// （为了什么、做到哪了），分开画只会多出一行标签和一行空行。
+func (m *model) headerView() string {
+	if m.helpVisible {
+		return ""
+	}
+	leftInset, rightInset := composerContentInsets(m.width)
+	width := max(1, m.width-leftInset-rightInset)
+	lines := make([]string, 0, maxPlanLines+4)
+	if m.goal != nil {
+		lines = append(lines, m.goalLines(width)...)
+	}
+	lines = append(lines, m.planLines(width)...)
+	if len(lines) == 0 {
+		return ""
+	}
+	prefix := strings.Repeat(" ", leftInset)
+	for index := range lines {
+		lines[index] = prefix + lines[index]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// maxPlanLines 是固定栏最多展示的清单行数，超出部分滚动查看。
+//
+// 清单是"本轮做什么"，不是项目档案：窗口固定 5 行，长清单让位给上下指示行。
+const maxPlanLines = 5
+
+// goalBarView 渲染输入框上方的目标条：完成标准和结束状态。
+//
+// 目标条只回答"要达成什么、还在不在推进"：计划与进度在下面的清单块里，
+// 两块各自独立，谁也撑不大谁。
+func (m *model) goalBarView() string {
+	if m.goal == nil || m.helpVisible {
+		return ""
+	}
+	leftInset, rightInset := composerContentInsets(m.width)
+	width := max(1, m.width-leftInset-rightInset)
+	lines := m.goalLines(width)
+	if len(lines) == 0 {
+		return ""
+	}
+	prefix := strings.Repeat(" ", leftInset)
+	for index := range lines {
+		lines[index] = prefix + lines[index]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// goalPanelHeight 返回目标条在固定栏里占的行数。
+func (m *model) goalPanelHeight() int {
+	view := m.goalBarView()
+	if view == "" {
+		return 0
+	}
+	return strings.Count(view, "\n") + 1
+}
+
+// goalLines 构造目标条的显示行：主行、阻塞原因、轮次。
+func (m *model) goalLines(width int) []string {
+	goal := m.goal
+	lines := []string{m.goalHeaderLine(width)}
+	if goal.BlockedReason != "" {
+		// 原因行不挂警示图标：状态已经在主行的标签里，再加一个符号只是噪音。
+		reason := ansi.Truncate(goal.BlockedReason, max(8, width-4), "…")
+		lines = append(lines, "  "+m.theme.muted.Render(reason))
+	}
+	return lines
+}
+
+// goalHeaderLine 渲染目标主行：完成标准和结束状态说明。
+//
+// 主行不画状态图标：状态由行尾标签的颜色表达，少一个符号就少一处抢视线
+// 的地方。
+func (m *model) goalHeaderLine(width int) string {
+	goal := m.goal
+	label := goalStatusLabel(goal.Status)
+	labelText := ""
+	labelWidth := 0
+	if label != "" {
+		labelStyle := m.theme.faint
+		if goal.Status == domain.GoalPaused || goal.Status == domain.GoalBlocked {
+			labelStyle = m.theme.warning
+		}
+		labelText = " " + labelStyle.Render("· "+label)
+		labelWidth = ansi.StringWidth(label) + 2
+	}
+	// 标题前挂一个 goal 标识：固定栏里还有清单、运行状态行和输入卡片，
+	// 一眼能看出这一块是目标而不是别的提示。
+	badge := m.theme.faint.Render(textGoalPanelTitle + " · ")
+	badgeWidth := ansi.StringWidth(textGoalPanelTitle) + 3
+	// 轮次跟着主行，用括号收在判据后面：它是这个目标的进度注脚，单独占一行
+	// 会把目标条撑成两行，而固定栏里每多一行都要从 transcript 里扣。
+	turnsText := ""
+	turnsWidth := 0
+	if turns := goalTurnsText(goal); turns != "" {
+		turnsText = " " + m.theme.faint.Render("("+turns+")")
+		turnsWidth = ansi.StringWidth(turns) + 3
+	}
+	objectiveWidth := max(8, width-labelWidth-badgeWidth-turnsWidth)
+	objective := ansi.Truncate(goal.Objective, objectiveWidth, "…")
+	objectiveStyle := m.theme.text.Bold(true)
+	if goal.Status == domain.GoalCompleted {
+		objectiveStyle = m.theme.faint
+	}
+	return badge + objectiveStyle.Render(objective) + turnsText + labelText
+}
+
+// goalTurnsText 返回主行展示的轮次文案；还停在第一轮时不展示。
+func goalTurnsText(goal *domain.Goal) string {
+	if goal == nil || goal.TurnsStarted <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d turns", goal.TurnsStarted, goal.MaxTurns)
+}
+
+// planView 渲染输入框上方的清单块：本轮要做的事和进行到哪一条。
+//
+// 清单不依赖目标：没有目标也能有清单（普通多步任务同样适用），所以它自己
+// 判断显隐，只在真的有内容时出现。
+func (m *model) planView() string {
+	if len(m.todos) == 0 || m.helpVisible {
+		return ""
+	}
+	leftInset, rightInset := composerContentInsets(m.width)
+	width := max(1, m.width-leftInset-rightInset)
+	lines := m.planLines(width)
+	if len(lines) == 0 {
+		return ""
+	}
+	prefix := strings.Repeat(" ", leftInset)
+	for index := range lines {
+		lines[index] = prefix + lines[index]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// planPanelHeight 返回清单块在固定栏里占的行数。
+func (m *model) planPanelHeight() int {
+	view := m.planView()
+	if view == "" {
+		return 0
+	}
+	return strings.Count(view, "\n") + 1
+}
+
+// planLines 构造清单的显示行：窗口内的条目。
+//
+// 不画"还有几条"的指示行：窗口默认贴住进行中的那条，条目一多就整窗跟着
+// 往下走，多出来的一行留给条目本身更值。
+func (m *model) planLines(width int) []string {
+	if len(m.todos) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, maxPlanLines+1)
+	if m.goal == nil {
+		lines = append(lines, m.theme.faint.Render(textPlanPanelTitle))
+	}
+	start := m.planWindow()
+	end := min(len(m.todos), start+maxPlanLines)
+	for _, item := range m.todos[start:end] {
+		lines = append(lines, m.renderPlanItem(item, width))
+	}
+	return lines
+}
+
+// planWindow 返回清单窗口的起始下标。
+//
+// 默认把进行中的那条放在窗口第一行：模型每完成一条，窗口就跟着往下走一条，
+// 一路跟到清单末尾。用户滚过之后切成手动模式，直到换轮或清单清空。
+func (m *model) planWindow() int {
+	total := len(m.todos)
+	if total <= maxPlanLines {
+		return 0
+	}
+	maxStart := total - maxPlanLines
+	if m.planManual {
+		return clamp(m.planOffset, 0, maxStart)
+	}
+	// 进行中的那条贴近末尾时贴住末尾，窗口里不留空行。
+	return min(planFocusIndex(m.todos), maxStart)
+}
+
+// planFocusIndex 返回窗口应当对焦的条目：优先进行中，其次第一个待办。
+func planFocusIndex(items []domain.TodoItem) int {
+	pending := -1
+	for index, item := range items {
+		if item.Status == domain.StepDone {
+			continue
+		}
+		if item.Status == domain.StepDoing {
+			return index
+		}
+		if pending < 0 {
+			pending = index
+		}
+	}
+	if pending < 0 {
+		return max(0, len(items)-1)
+	}
+	return pending
+}
+
+// resetPlanWindow 让清单窗口回到自动跟随。
+func (m *model) resetPlanWindow() {
+	m.planOffset = 0
+	m.planManual = false
+}
+
+// planScroll 按方向滚动清单窗口，返回是否真的滚动了。
+func (m *model) planScroll(delta int) bool {
+	total := len(m.todos)
+	if total <= maxPlanLines {
+		return false
+	}
+	start := m.planWindow()
+	next := clamp(start+delta, 0, total-maxPlanLines)
+	if next == start && m.planManual {
+		return false
+	}
+	m.planManual = true
+	m.planOffset = next
+	return true
+}
+
+// renderPlanItem 渲染一条清单行。
+//
+// 状态用方括号里的一个字符表示：`[ ]` 待办、`[~]` 进行中、`[x]` 已完成。
+// 清单不转圈：它说明的是这一轮要做的事，不是"正在跑"，动画留给状态行。
+func (m *model) renderPlanItem(item domain.TodoItem, width int) string {
+	marker := "[ ]"
+	markerStyle := m.theme.faint
+	textStyle := m.theme.muted
+	switch item.Status {
+	case domain.StepDone:
+		marker = "[x]"
+		textStyle = m.theme.faint.Strikethrough(true)
+	case domain.StepDoing:
+		marker = "[~]"
+		markerStyle = m.theme.running
+		textStyle = m.theme.text
+	}
+	indent := "  "
+	available := max(8, width-ansi.StringWidth(indent)-ansi.StringWidth(marker)-1)
+	text := ansi.Truncate(item.Text, available, "…")
+	return indent + markerStyle.Render(marker) + " " + textStyle.Render(text)
+}
+
+// goalStatusLabel 返回目标条上的状态说明；进行中的目标不额外标注。
+func goalStatusLabel(status domain.GoalStatus) string {
+	switch status {
+	case domain.GoalCompleted:
+		return textGoalBarCompleted
+	case domain.GoalBlocked:
+		return textGoalBarBlocked
+	case domain.GoalPaused:
+		return textGoalBarPaused
+	default:
+		return ""
+	}
 }
 
 // statusLineView 渲染输入框上方的运行状态行。
@@ -496,6 +766,7 @@ func (m *model) helpView() string {
 		truncate(keyHelpLine("tab", textHelpTab)),
 		truncate(keyHelpLine("home / end", textHelpJump)),
 		truncate(keyHelpLine("pgup / pgdown / wheel", textHelpScroll)),
+		truncate(keyHelpLine("wheel on plan", textHelpPlan)),
 		truncate(keyHelpLine("drag", textHelpCopy)),
 		truncate(keyHelpLine("ctrl+c", textHelpQuit)),
 	}
@@ -640,7 +911,7 @@ func (m *model) turnSummaryLine(width int, finishedAt time.Time) string {
 		return right
 	}
 	left := m.theme.muted.Render(strings.Join(facts, m.theme.faint.Render(" · ")))
-	return alignRight(left, right, m.metaColumn(width))
+	return alignRight(left, right, width)
 }
 
 // turnToolCount 统计最近一个轮次里的工具调用次数。
@@ -678,6 +949,12 @@ func (m *model) turnFailureCount() int {
 
 // mcpStatusLingerTime 是 MCP 启动状态在加载完成后的停留时间。
 const mcpStatusLingerTime = 5 * time.Second
+
+// goalCompletedLingerTime 是完成态目标在面板上的停留时间。
+//
+// 目标做完值得看一眼结果和最后的步骤，但停久了会一直占着固定栏，所以到点
+// 自动收起；需要回看时可以再敲 /goal。
+const goalCompletedLingerTime = 8 * time.Second
 
 // mcpStatusVisible 报告是否需要展示 MCP 启动状态。
 func (m *model) mcpStatusVisible() bool {

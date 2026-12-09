@@ -14,10 +14,21 @@ func defaultStepBudgetWarnings() []int {
 	return []int{100, 250, 450, 700, 1024}
 }
 
+// goalStepBudgetWarnings 返回目标续行轮次使用的固定阈值。
+//
+// 目标轮次是"进展单元"而不是整个任务：下一轮会自动接上，所以只保留硬停
+// 前的一次提醒，硬停也比普通轮次更早——切早了几乎没有代价，切晚了会让
+// 用户长时间看不到进度，也让控制权回不来。
+func goalStepBudgetWarnings() []int {
+	return []int{300, 400}
+}
+
 // stepBudget 保存一次轮次的步数提醒阈值，末项同时是硬停点。
 type stepBudget struct {
 	// warnings 是严格递增的提醒阈值。
 	warnings []int
+	// goal 表示这是目标续行轮次，提醒语义是"收口本轮"而不是"结束任务"。
+	goal bool
 }
 
 // newStepBudget 校验并复制阈值列表。
@@ -74,6 +85,27 @@ func (b stepBudget) isFinalWarning(step int) bool {
 func (b stepBudget) notice(step int) string {
 	if !b.isWarning(step) {
 		return ""
+	}
+	if b.goal {
+		if b.isFinalWarning(step) {
+			return fmt.Sprintf(
+				"Runtime notice: this is the last step of this goal turn; the "+
+					"turn budget ends at %d and tools are now disabled. Do not "+
+					"request tools. Write a short handoff: what this turn "+
+					"completed, what remains, and the concrete next action. The "+
+					"goal stays active and the next turn continues automatically.",
+				b.hardStop(),
+			)
+		}
+		return fmt.Sprintf(
+			"Runtime notice: this goal turn has used %d of %d steps, %d left. "+
+				"Wrap up the work block in flight and note what remains and the "+
+				"next concrete action. Do not start work that cannot finish "+
+				"within the remaining steps.",
+			step,
+			b.hardStop(),
+			b.hardStop()-step,
+		)
 	}
 	if b.isFinalWarning(step) {
 		return fmt.Sprintf(

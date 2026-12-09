@@ -139,9 +139,6 @@ func DefaultTemplate() string {
 		Tools: fileToolsSettings{
 			WorkDir: ptr("."),
 		},
-		Agent: fileAgentSettings{
-			StepBudgetWarnings: ptr(defaultStepBudgetWarnings()),
-		},
 		Context: fileContextSettings{
 			TriggerRatio:       ptr(0.80),
 			HeadroomRatio:      ptr(0.05),
@@ -173,8 +170,6 @@ type fileSettings struct {
 	Storage fileStorageSettings `json:"storage"`
 	// Tools 是工具执行配置。
 	Tools fileToolsSettings `json:"tools"`
-	// Agent 是 ReAct 循环的步数预算策略。
-	Agent fileAgentSettings `json:"agent"`
 	// Context 是上下文管理策略。
 	Context fileContextSettings `json:"context"`
 	// Observability 是链路追踪配置。
@@ -212,12 +207,6 @@ type fileStorageSettings struct {
 type fileToolsSettings struct {
 	// WorkDir 是工具的默认工作目录。
 	WorkDir *string `json:"workdir"`
-}
-
-// fileAgentSettings 保存 [agent] 段的循环策略。
-type fileAgentSettings struct {
-	// StepBudgetWarnings 是触发步数提醒的阈值列表，末项是硬停点。
-	StepBudgetWarnings *[]int `json:"step_budget_warnings"`
 }
 
 // fileContextSettings 保存 [context] 段的上下文策略。
@@ -332,39 +321,6 @@ func pickInt(
 		return *fileValue, nil
 	}
 	return fallback, nil
-}
-
-// pickIntList 按环境变量、配置文件、默认值的顺序取整数列表配置。
-func pickIntList(
-	name string,
-	envValue string,
-	fileValue *[]int,
-	fallback []int,
-) ([]int, error) {
-	if envValue != "" {
-		return parseIntList(name, envValue)
-	}
-	if fileValue != nil && len(*fileValue) > 0 {
-		return append([]int(nil), (*fileValue)...), nil
-	}
-	return append([]int(nil), fallback...), nil
-}
-
-// parseIntList 解析逗号分隔的整数列表，任一项不是整数时整条配置非法。
-func parseIntList(name string, raw string) ([]int, error) {
-	fields := strings.Split(raw, ",")
-	values := make([]int, 0, len(fields))
-	for _, field := range fields {
-		value, err := strconv.Atoi(strings.TrimSpace(field))
-		if err != nil {
-			return nil, fmt.Errorf(
-				"%s must be a comma-separated list of integers",
-				name,
-			)
-		}
-		values = append(values, value)
-	}
-	return values, nil
 }
 
 // pickRatio 按环境变量、配置文件、默认值的顺序取比例配置。

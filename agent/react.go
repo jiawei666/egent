@@ -163,6 +163,8 @@ func (a *ReActAgent) Turn(
 			ParentTurnID:     input.ParentTurnID,
 			TurnSequence:     input.TurnSequence,
 			WorkingDirectory: input.WorkingDirectory,
+			GoalTurn:         input.GoalTurn,
+			DirectHuman:      hasDirectHumanInput(input.NewMessages),
 		}
 		turn := wrapTurn(a.config.Middlewares, a.reActTurn(writer))
 		result, err := turn(turnCtx, turnContext, input)
@@ -192,7 +194,10 @@ func (a *ReActAgent) reActTurn(writer *eventWriter) TurnFunc {
 		if a.config.Tools != nil {
 			allTools = a.config.Tools.Definitions()
 		}
-		budget := stepBudget{warnings: a.config.StepBudgetWarnings}
+		budget := stepBudget{
+			warnings: a.stepBudgetWarnings(turnContext),
+			goal:     turnContext != nil && turnContext.GoalTurn > 0,
+		}
 		repeatTool := repeatToolGuard{}
 
 		modelCall := wrapModel(a.config.Middlewares, a.modelCall(writer))
@@ -704,6 +709,14 @@ func waitModelRetry(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+// stepBudgetWarnings 选择本轮使用的步数提醒阈值。
+func (a *ReActAgent) stepBudgetWarnings(turnContext *TurnContext) []int {
+	if turnContext != nil && turnContext.GoalTurn > 0 {
+		return goalStepBudgetWarnings()
+	}
+	return a.config.StepBudgetWarnings
+}
+
 // toolCall 构造带 Runtime 身份和 panic 隔离的工具执行函数。
 func (a *ReActAgent) toolCall(turnContext *TurnContext) ToolFunc {
 	execution := domain.ToolExecutionContext{}
@@ -714,6 +727,8 @@ func (a *ReActAgent) toolCall(turnContext *TurnContext) ToolFunc {
 			AgentType:        turnContext.AgentType,
 			ParentTurnID:     turnContext.ParentTurnID,
 			WorkingDirectory: turnContext.WorkingDirectory,
+			DirectHuman:      turnContext.DirectHuman,
+			GoalTurn:         turnContext.GoalTurn,
 		}
 	}
 
@@ -739,6 +754,19 @@ func (a *ReActAgent) toolCall(turnContext *TurnContext) ToolFunc {
 		}
 		return a.config.Tools.Execute(ctx, execution, call.Name, call.Arguments)
 	}
+}
+
+// hasDirectHumanInput 报告本轮新增输入里是否有直接人类消息。
+//
+// 只认 source.kind 为 user 的消息：goal 续行、子 Agent 结果和压缩摘要即使
+// 采用 user 角色，也不代表有人在本轮做过决定。
+func hasDirectHumanInput(messages []domain.Message) bool {
+	for _, message := range messages {
+		if message.Source.Kind == domain.MessageSourceUser {
+			return true
+		}
+	}
+	return false
 }
 
 // toolCalls 按顺序提取助手消息中的全部工具调用。

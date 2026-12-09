@@ -108,7 +108,7 @@ func (m *model) renderToolGroupHeader(group toolGroupInfo, width int) string {
 	return alignRight(
 		strings.Repeat(" ", textToolRowLeftInset)+head,
 		duration,
-		min(m.metaColumn(limit), limit),
+		limit,
 	)
 }
 
@@ -122,12 +122,8 @@ func (m *model) renderToolRow(current *block, width int, indent string) string {
 	head := indent + strings.Repeat(" ", textToolRowLeftInset) +
 		glyphStyle.Render(glyph) + " " + signature
 	meta := m.toolRowMeta(current)
-	limit := max(1, width-textToolRowRightInset)
-	target := min(m.metaColumn(limit), limit)
-	if used := ansi.StringWidth(head) + ansi.StringWidth(meta) + 2; used > target {
-		target = min(limit, used)
-	}
-	return alignRight(head, meta, target)
+	// 右对齐到这一行可用的右边缘：行宽由终端宽度决定，不再有固定列上限。
+	return alignRight(head, meta, max(1, width-textToolRowRightInset))
 }
 
 // toolSignature 渲染调用签名：工具名最亮、参数值次之、语法符号最暗。
@@ -361,13 +357,6 @@ func formatDurationCompact(duration time.Duration) string {
 	default:
 		return fmt.Sprintf("%dh%02dm", int(duration.Hours()), int(duration.Minutes())%60)
 	}
-}
-
-// metaColumn 返回右对齐元信息的目标列。
-//
-// 宽终端下封顶，避免耗时被推到屏幕最右侧，扫读时眼睛不需要横跳。
-func (m *model) metaColumn(width int) int {
-	return min(width, textMetaColumn)
 }
 
 // alignRight 把右侧元信息推到同一列，左侧过长时先截断。

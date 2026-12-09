@@ -1,5 +1,4 @@
 
- ╭────────────────────────────────────────╮
  │ Keyboard                               │
  │                                        │
  │   session          session-test        │
@@ -14,6 +13,7 @@
  │   tab              switch sessions or… │
  │   home / end       jump to the transc… │
  │   pgup / pgdown / wheel scroll the tr… │
+ │   wheel on plan    scroll the plan     │
  │   drag             select interface t… │
  │   ctrl+c           clear the draft, t… │
  ╰────────────────────────────────────────╯

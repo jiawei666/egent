@@ -16,7 +16,7 @@ import (
 func TestCloseSubagentRefusesRunningChild(t *testing.T) {
 	t.Parallel()
 
-	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil)
+	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil, nil, nil)
 	parentModel := &blockingLLM{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
@@ -186,7 +186,7 @@ func TestCloseSubagentBySessionIDAfterRestart(t *testing.T) {
 func TestCloseSubagentsAllClosesOpenChildren(t *testing.T) {
 	t.Parallel()
 
-	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil)
+	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil, nil, nil)
 	registerFakeAgentPair(t, manager)
 	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
 	for _, childSessionID := range []string{"child-a", "child-b"} {
@@ -234,7 +234,7 @@ func TestCloseSubagentsAllClosesOpenChildren(t *testing.T) {
 func TestCloseSubagentRejectsForeignSession(t *testing.T) {
 	t.Parallel()
 
-	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil)
+	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil, nil, nil)
 	registerFakeAgentPair(t, manager)
 	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
 	createRuntimeTestSession(t, manager, "other-parent", domain.AgentTypeMain)
@@ -275,7 +275,7 @@ func TestCloseSubagentRejectsForeignSession(t *testing.T) {
 func TestListSubagentsReportsOpenChildren(t *testing.T) {
 	t.Parallel()
 
-	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil)
+	manager := NewManagerWithRepositories(&fakeSessionRepository{}, nil, nil, nil, nil, nil)
 	registerFakeAgentPair(t, manager)
 	createRuntimeTestSession(t, manager, "parent", domain.AgentTypeMain)
 	parentTurnID := runSubagentTestTurn(t, manager, "parent", "parent-input", "parent task")

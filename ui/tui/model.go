@@ -17,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/jiawei666/egent/domain"
+	apperrors "github.com/jiawei666/egent/pkg/errors"
 	"github.com/jiawei666/egent/runtime"
 	"github.com/jiawei666/egent/skills"
 )
@@ -41,6 +42,16 @@ type model struct {
 	sessionReady bool
 	// modelName 是状态栏展示的模型名称。
 	modelName string
+	// goal 是当前会话的持久目标；没有目标时为空。
+	goal *domain.Goal
+	// todos 是当前会话的本轮清单；没有清单时为空。
+	todos []domain.TodoItem
+	// planOffset 是清单窗口的起始下标，仅在手动滚动时生效。
+	planOffset int
+	// planManual 为真表示用户滚过清单窗口，不再自动跟随当前条目。
+	planManual bool
+	// goalDismissedRevision 是已经展示过并收起的完成态目标版本。
+	goalDismissedRevision int64
 	// modelSwitcher 提供可切换模型列表并执行切换，为空时不支持 /model。
 	modelSwitcher ModelSwitcher
 	// modelChoices 是 /model 面板中的模型列表。
@@ -151,6 +162,8 @@ type model struct {
 	quitPendingSeq uint64
 	// runStep 是运行中状态点的呼吸相位。
 	runStep int
+	// runStepAt 是上一次推进相位的时间，用来让动画按真实时间走而不是按心跳条数走。
+	runStepAt time.Time
 	// startedAt 是当前轮次开始时间。
 	startedAt time.Time
 	// completedElapsed 是最近一次成功轮次的耗时，0 表示不展示完成状态。
@@ -323,6 +336,9 @@ func newModel(
 // Init 启动输入框、spinner 和会话事件监听。
 func (m *model) Init() tea.Cmd {
 	commands := []tea.Cmd{m.composer.Focus(), tea.SetWindowTitle(m.windowTitle())}
+	// 打开已有会话时先读一次目标和清单：清单可能是上一轮结束时留下的，
+	// 等下一步结束才刷会让人以为这一轮没有计划。
+	commands = append(commands, m.loadGoalCommand(), m.loadTodoCommand())
 	if wait := waitForSessionEvents(m.events, m.eventGeneration); wait != nil {
 		commands = append(commands, wait)
 	}
@@ -388,11 +404,18 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if message.generation != m.eventGeneration {
 			return m, nil
 		}
-		commands := make([]tea.Cmd, 0, len(message.events)+1)
+		live := m.running || m.compacting
+		commands := make([]tea.Cmd, 0, len(message.events)+2)
 		for _, event := range message.events {
 			if command := m.handleSessionEvent(event); command != nil {
 				commands = append(commands, command)
 			}
+		}
+		// 轮次可能由 Runtime 自己开出（目标续行），前端没参与 StartTurn，心跳
+		// 不会被别处接上；从空闲转成运行时要在这里补一次，否则状态行的乱码区
+		// 会永远停在入场占位下划线上。
+		if !live && (m.running || m.compacting) {
+			commands = append(commands, m.spinner.Tick)
 		}
 		m.relayout()
 		commands = append(commands, waitForSessionEvents(m.events, m.eventGeneration))
@@ -403,6 +426,57 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.handleSessionClosed()
+		m.relayout()
+		return m, nil
+
+	case goalSessionReadyMessage:
+		command := m.handleGoalSessionReady(message)
+		m.relayout()
+		return m, command
+
+	case todoLoadedMessage:
+		if message.generation != m.eventGeneration {
+			return m, nil
+		}
+		if message.err == nil {
+			m.todos = message.todos
+		}
+		m.relayout()
+		return m, nil
+
+	case goalLoadedMessage:
+		if message.generation != m.eventGeneration {
+			return m, nil
+		}
+		if message.err != nil {
+			if errors.Is(message.err, apperrors.ErrStorageNotFound) {
+				m.addNotice(textGoalMissingNotice, "goal:missing")
+			} else {
+				m.addNotice(message.err.Error(), "goal:error")
+			}
+			m.scrollTranscriptToBottom()
+			return m, nil
+		}
+		linger := m.applyGoal(message.goal)
+		// 用户敲 /goal 查看时没有目标要给一句说明，避免看起来毫无反应；
+		// 后台刷新（步末、轮末、打开会话）读不到目标就静默。
+		if message.goal == nil && message.notice == "" && message.report {
+			m.addNotice(textGoalMissingNotice, "goal:missing")
+		}
+		if message.notice != "" {
+			m.addNotice(message.notice, "goal:notice")
+		}
+		m.relayout()
+		return m, linger
+
+	case goalCompletedMessage:
+		if m.goal == nil || m.goal.Status != domain.GoalCompleted ||
+			m.goal.Revision != message.revision {
+			return m, nil
+		}
+		m.goalDismissedRevision = message.revision
+		m.goal = nil
+		m.resetPlanWindow()
 		m.relayout()
 		return m, nil
 
@@ -505,9 +579,20 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 	case spinner.TickMsg:
 		var command tea.Cmd
-		m.runStep++
-		m.advanceThinking()
+		// 心跳可能不止一条链（前端发起和 Runtime 发起的轮次各 arm 一次），相位
+		// 按真实时间推进：每满一个 FPS 才走一帧，链多了也不会变快。
+		now := time.Now()
+		if elapsed := now.Sub(m.runStepAt); m.runStepAt.IsZero() || elapsed >= scrambleFPS {
+			m.runStep++
+			m.runStepAt = now
+			m.advanceThinking()
+		}
 		m.spinner, command = m.spinner.Update(message)
+		if command == nil && (m.running || m.compacting) {
+			// 心跳标识对不上时 Update 不再返回下一条 tick，链就断了：状态行
+			// 乱码和进行中步骤的 spinner 会永久停在某一帧。这里接上。
+			command = m.spinner.Tick
+		}
 		m.relayout()
 		if m.running || m.compacting {
 			return m, command
@@ -825,6 +910,14 @@ func (m *model) submit() tea.Cmd {
 	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return nil
 	}
+	// 带参数的系统命令不在斜杠菜单里（菜单要求输入不含空格），提交前先按
+	// 命令行解析，否则 “/goal pause” 会当成聊天内容发给模型。纯图片输入
+	// 不可能是命令，直接跳过。
+	if len(images) == 0 {
+		if command, handled := m.runSlashCommandLine(display); handled {
+			return command
+		}
+	}
 	if m.mcpLoading {
 		m.addNotice(textMCPLoadingNotice, "notice:mcp-loading")
 		return nil
@@ -1071,6 +1164,9 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 
 	switch event.Type {
 	case domain.EventTurnStarted:
+		// 新一轮开始时 Runtime 已经清空清单，窗口回到自动跟随。
+		m.todos = nil
+		m.resetPlanWindow()
 		m.running = true
 		m.starting = false
 		m.activeTurnID = turnID
@@ -1182,6 +1278,14 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 		}
 		toolBlock.toolResult = &result
 		toolBlock.revision++
+		// 目标与清单工具一写完仓储就同步一次：它们可能在这一步里刚建好，
+		// 等步骤或轮次结束才刷，面板会晚出现几秒甚至几分钟。
+		switch {
+		case isGoalTool(call.Name):
+			return m.loadGoalCommand()
+		case isTodoTool(call.Name):
+			return m.loadTodoCommand()
+		}
 
 	case domain.EventContextCompacted:
 		m.addNotice(textContextCompacted, fmt.Sprintf(
@@ -1201,6 +1305,9 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 
 	case domain.EventStepCompleted:
 		m.finishStepBlocks(turnID, stepIndex)
+		// 模型可能在刚结束的这一步里建立或更新了目标和清单；不在这里同步
+		// 一次，面板就要等到整轮结束才出现（长任务里可能几十分钟看不到它）。
+		return tea.Batch(m.loadGoalCommand(), m.loadTodoCommand())
 
 	case domain.EventStepFailed:
 		if event.Err != nil {
@@ -1213,6 +1320,8 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 			m.completeAssistantMessage(turnID, event.Result.Message, true)
 		}
 		m.turnOutcome = programStateDone
+		// 最后一轮可能刚刚完成或阻塞了目标，轮次结束后刷新一次。
+		return tea.Batch(m.loadGoalCommand(), m.loadTodoCommand())
 
 	case domain.EventTurnFailed:
 		m.finishTurn(turnID, event.OccurredAt, false)
@@ -1425,6 +1534,85 @@ func (m *model) finishTurn(
 		}
 		m.resetReasoning()
 	}
+}
+
+// isGoalTool 报告这个工具会改动会话目标。
+func isGoalTool(name string) bool {
+	return name == "create_goal" || name == "update_goal"
+}
+
+// isTodoTool 报告这个工具会改动会话清单。
+func isTodoTool(name string) bool {
+	return name == "todo_write"
+}
+
+// applyGoal 更新面板上的目标，并返回完成态需要延时收起的命令。
+//
+// 完成态先留在界面上展示一段时间再消失：目标做完的那一刻正是用户想看结果
+// 的时候，但停久了会一直占着固定栏。已经展示过的版本不再重新弹出。
+func (m *model) applyGoal(goal *domain.Goal) tea.Cmd {
+	if goal != nil && goal.Status == domain.GoalCompleted &&
+		goal.Revision == m.goalDismissedRevision {
+		m.goal = nil
+		return nil
+	}
+	m.goal = goal
+	if goal == nil || goal.Status != domain.GoalCompleted {
+		m.goalDismissedRevision = 0
+		return nil
+	}
+	revision := goal.Revision
+	return tea.Tick(goalCompletedLingerTime, func(time.Time) tea.Msg {
+		return goalCompletedMessage{revision: revision}
+	})
+}
+
+// handleGoalSessionReady 应用“为建立目标而懒创建会话”的结果。
+//
+// 这里只接管会话和订阅，不把界面切成运行态：建目标之后是否真的在跑，
+// 由 Runtime 开出的目标轮次事件决定。
+func (m *model) handleGoalSessionReady(message goalSessionReadyMessage) tea.Cmd {
+	oldSubscription := m.subscription
+	if message.subscription != nil {
+		m.subscription = message.subscription
+		m.events = message.subscription.Events()
+		m.eventGeneration++
+		m.sessionClosed = false
+	}
+	if message.session.ID != "" {
+		m.sessionID = message.session.ID
+		m.sessionTitle = message.session.Title
+		m.sessionReady = message.subscription != nil
+	}
+	if oldSubscription != nil && oldSubscription != m.subscription {
+		oldSubscription.Close()
+	}
+
+	var wait tea.Cmd
+	if m.subscription != nil {
+		wait = waitForSessionEvents(m.events, m.eventGeneration)
+	}
+	if message.err != nil {
+		m.addNotice(message.err.Error(), "goal:error")
+		m.scrollTranscriptToBottom()
+		return wait
+	}
+	linger := m.applyGoal(message.goal)
+	if message.notice != "" {
+		m.addNotice(message.notice, "goal:notice")
+	}
+	m.scrollTranscriptToBottom()
+	commands := make([]tea.Cmd, 0, 3)
+	if wait != nil {
+		commands = append(commands, wait)
+	}
+	if linger != nil {
+		commands = append(commands, linger)
+	}
+	if m.sessionID != "" {
+		commands = append(commands, m.holdSessionCommand(m.sessionID))
+	}
+	return tea.Batch(commands...)
 }
 
 // handleSessionReady 应用懒创建会话的结果，并开始监听首轮事件。

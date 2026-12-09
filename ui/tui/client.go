@@ -51,6 +51,20 @@ type Client interface {
 	Interject(ctx context.Context, request runtime.InterjectRequest) error
 	// CancelTurn 取消运行中的轮次。
 	CancelTurn(ctx context.Context, turnID string) error
+	// Goal 返回会话当前的持久目标；没有目标时返回 nil。
+	Goal(ctx context.Context, sessionID string) (*domain.Goal, error)
+	// Todos 返回会话当前的本轮清单；没有清单时返回空列表。
+	Todos(ctx context.Context, sessionID string) ([]domain.TodoItem, error)
+	// PauseGoal 停止会话的自动续行。
+	PauseGoal(ctx context.Context, sessionID string) (*domain.Goal, error)
+	// ResumeGoal 重新开始自动续行。
+	ResumeGoal(ctx context.Context, sessionID string) (*domain.Goal, error)
+	// ClearGoal 删除会话的目标。
+	ClearGoal(ctx context.Context, sessionID string) error
+	// CreateGoal 为会话建立目标；Runtime 在会话空闲时立即开始第一轮。
+	CreateGoal(ctx context.Context, sessionID string, objective string) (*domain.Goal, error)
+	// UpdateGoalObjective 替换已有目标的完成标准，其余状态保持不变。
+	UpdateGoalObjective(ctx context.Context, sessionID string, objective string) (*domain.Goal, error)
 	// CompactSession 主动压缩会话的模型可见历史。
 	CompactSession(
 		ctx context.Context,

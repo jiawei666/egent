@@ -17,6 +17,8 @@ const (
 	MessageSourceCompaction MessageSourceKind = "compaction"
 	// MessageSourceSkill 表示消息是按 / 点名加载的技能正文。
 	MessageSourceSkill MessageSourceKind = "skill"
+	// MessageSourceGoal 表示消息是目标自动续行的轮次提示。
+	MessageSourceGoal MessageSourceKind = "goal"
 )
 
 // MessageSource 记录只存在于宿主机侧的来源信息，不会进入提供商请求的线格式。

@@ -51,7 +51,7 @@ func TestTurnPersistsContextAnchor(t *testing.T) {
 	repository := &fakeSessionRepository{}
 	messages := &fakeMessageRepository{}
 	model := &usageLLM{inputTokens: 4321}
-	manager := NewManagerWithRepositories(repository, messages, nil, nil)
+	manager := NewManagerWithRepositories(repository, messages, nil, nil, nil, nil)
 	testAgent := newRuntimeTestAgent(t, model)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,

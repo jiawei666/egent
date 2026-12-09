@@ -43,8 +43,41 @@ func (m *model) restoreHistory(messages []domain.Message) {
 	m.trimBlocks()
 }
 
+// goalTurnNotice 把 goal 轮次消息压成一行提示。
+//
+// 消息正文是 Runtime 生成的 <goal_turn> 文本，直接铺开会把原始标记推到
+// 屏幕上；这里只取轮次号和目标，步骤进度交给底部目标条。
+func goalTurnNotice(message domain.Message) (string, bool) {
+	if message.Source.Kind != domain.MessageSourceGoal {
+		return "", false
+	}
+	var objective, turn string
+	for _, line := range strings.Split(messageText(message), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "Objective: "); ok && objective == "" {
+			objective = oneLine(rest)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "Turn: "); ok && turn == "" {
+			turn = rest
+		}
+	}
+	switch {
+	case turn != "" && objective != "":
+		return fmt.Sprintf(textGoalTurnInjected, turn, objective), true
+	case objective != "":
+		return fmt.Sprintf(textGoalTurnObjective, objective), true
+	default:
+		return textGoalTurnPlain, true
+	}
+}
+
 // restoreUserMessage 把历史用户消息、技能注入或压缩摘要恢复为对应显示块。
 func (m *model) restoreUserMessage(message domain.Message) {
+	if notice, ok := goalTurnNotice(message); ok {
+		m.addNotice(notice, "history:goal:"+message.ID)
+		return
+	}
 	if message.Source.Kind == domain.MessageSourceSkill {
 		name := message.Source.SkillName
 		if name == "" {
@@ -86,6 +119,10 @@ func (m *model) restoreUserMessage(message domain.Message) {
 //
 // 直接用户输入已经在提交时显示，这里只处理运行中才送达的非用户来源消息。
 func (m *model) addInjectedMessage(message domain.Message) {
+	if notice, ok := goalTurnNotice(message); ok {
+		m.addNotice(notice, "goal:turn:"+message.ID)
+		return
+	}
 	switch message.Source.Kind {
 	case domain.MessageSourceSubagent, domain.MessageSourceAgent:
 	default:

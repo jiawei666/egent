@@ -20,6 +20,10 @@ type TurnContext struct {
 	TurnSequence uint64
 	// WorkingDirectory 是当前会话的工作目录，供工具解析相对路径。
 	WorkingDirectory string
+	// GoalTurn 是当前轮次属于第几轮目标续行；0 表示普通轮次。
+	GoalTurn int
+	// DirectHuman 表示本轮新增输入里有直接人类消息。
+	DirectHuman bool
 }
 
 // TurnFunc 是一层中间件可包装的轮次执行函数。

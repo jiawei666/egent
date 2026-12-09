@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/spinner"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
 )
 
 // TestThinkingWidthGrowsAndShrinks 验证乱码区宽度随思考逐列展开和收回。
@@ -178,5 +181,65 @@ func TestScrambleKeepsColumnsAcrossWidthChange(t *testing.T) {
 			}
 			offset += index + len(glyph)
 		}
+	}
+}
+
+// TestRuntimeTurnArmsHeartbeat 验证 Runtime 自己开出的轮次也接上状态行动画。
+//
+// 目标续行由 Runtime 在服务端开轮，前端没参与 StartTurn，心跳不会有别处接上；
+// 少了这一次补发，乱码区会永远停在入场占位下划线上。
+func TestRuntimeTurnArmsHeartbeat(t *testing.T) {
+	current := testModel(t)
+	current.eventGeneration = 1
+	updated, command := current.Update(sessionEventMessage{
+		generation: 1,
+		events: []runtime.SessionEvent{
+			sessionEvent("turn-1", 0, domain.TurnEvent{Type: domain.EventTurnStarted}),
+		},
+	})
+	current = updated.(*model)
+	if !current.running {
+		t.Fatal("轮次开始事件没有把界面切成运行态")
+	}
+	if command == nil {
+		t.Fatal("轮次开始没有接上心跳")
+	}
+	ticking := false
+	switch message := command().(type) {
+	case spinner.TickMsg:
+		ticking = true
+	case tea.BatchMsg:
+		for _, item := range message {
+			if item == nil {
+				continue
+			}
+			if _, ok := item().(spinner.TickMsg); ok {
+				ticking = true
+			}
+		}
+	default:
+		t.Fatalf("轮次开始的命令类型 = %T", message)
+	}
+	if !ticking {
+		t.Fatal("轮次开始后没有接上心跳")
+	}
+}
+
+// TestExtraTickChainsDoNotSpeedUpPhase 验证多条心跳链不会让动画变快。
+//
+// 相位按真实时间推进：同一瞬间涌入多个 TickMsg 只算一帧。
+func TestExtraTickChainsDoNotSpeedUpPhase(t *testing.T) {
+	current := testModel(t)
+	current.running = true
+	before := current.runStep
+	for range 10 {
+		updated, _ := current.Update(spinner.TickMsg{
+			ID:   current.spinner.ID(),
+			Time: time.Now(),
+		})
+		current = updated.(*model)
+	}
+	if advanced := current.runStep - before; advanced > 1 {
+		t.Fatalf("runStep 一次连发推进了 %d 帧，want 至多 1 帧", advanced)
 	}
 }

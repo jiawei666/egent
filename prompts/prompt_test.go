@@ -11,7 +11,7 @@ import (
 // TestBuildSystemPromptDescribesSupportedTools 验证系统指令只描述已支持的工具，
 // 不会提及已移除的计划工具。
 func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
-	systemPrompt, err := BuildSystemPrompt()
+	systemPrompt, err := BuildSystemPrompt(SystemPromptOptions{})
 	if err != nil {
 		t.Fatalf("BuildSystemPrompt() error = %v", err)
 	}
@@ -31,6 +31,62 @@ func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
 	}
 	if !strings.Contains(systemPrompt, "## Tool use") {
 		t.Fatal("system prompt lost the stable tool guidance")
+	}
+}
+
+// TestBuildSystemPromptGatesGoalSection 验证 goal 章节只出现在具备 goal 工具的 Agent 中。
+func TestBuildSystemPromptGatesGoalSection(t *testing.T) {
+	withoutGoals, err := BuildSystemPrompt(SystemPromptOptions{})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt() error = %v", err)
+	}
+	if strings.Contains(withoutGoals, "## Goals") {
+		t.Fatalf("subagent prompt must not mention goals:\n%s", withoutGoals)
+	}
+
+	withGoals, err := BuildSystemPrompt(SystemPromptOptions{Goals: true})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt(Goals) error = %v", err)
+	}
+	for _, want := range []string{
+		"## Goals",
+		"`create_goal`",
+		"`<goal_turn>`",
+		"`update_goal`",
+	} {
+		if !strings.Contains(withGoals, want) {
+			t.Fatalf("main agent prompt is missing %q:\n%s", want, withGoals)
+		}
+	}
+}
+
+// TestBuildSystemPromptGatesPlanSection 验证清单章节只出现在具备 todo_write 的 Agent 中。
+func TestBuildSystemPromptGatesPlanSection(t *testing.T) {
+	withoutPlan, err := BuildSystemPrompt(SystemPromptOptions{Goals: true})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt() error = %v", err)
+	}
+	if strings.Contains(withoutPlan, "## Plan") || strings.Contains(withoutPlan, "todo_write") {
+		t.Fatalf("prompt without the tool must not mention the plan:\n%s", withoutPlan)
+	}
+
+	withPlan, err := BuildSystemPrompt(SystemPromptOptions{Goals: true, Plan: true})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt(Plan) error = %v", err)
+	}
+	for _, want := range []string{
+		"## Plan",
+		"`todo_write`",
+		"cleared when the next turn starts",
+	} {
+		if !strings.Contains(withPlan, want) {
+			t.Fatalf("main agent prompt is missing %q:\n%s", want, withPlan)
+		}
+	}
+	// 计划不再挂在 goal 章节下：两段各自说自己的事。
+	goalsSection := withPlan[strings.Index(withPlan, "## Goals"):strings.Index(withPlan, "## Plan")]
+	if strings.Contains(goalsSection, "todo_write") {
+		t.Fatalf("goals section still carries the plan:\n%s", goalsSection)
 	}
 }
 

@@ -220,6 +220,61 @@ func (c *slashTestClient) CancelTurn(context.Context, string) error {
 	return fmt.Errorf("not used")
 }
 
+// PauseGoal 是测试用客户端的固定实现，默认不支持目标操作。
+func (c *slashTestClient) PauseGoal(
+	context.Context,
+	string,
+) (*domain.Goal, error) {
+	return nil, fmt.Errorf("not used")
+}
+
+// ResumeGoal 是测试用客户端的固定实现，默认不支持目标操作。
+func (c *slashTestClient) ResumeGoal(
+	context.Context,
+	string,
+) (*domain.Goal, error) {
+	return nil, fmt.Errorf("not used")
+}
+
+// CreateGoal 是测试用客户端的固定实现，直接返回按参数构造的目标。
+func (c *slashTestClient) CreateGoal(
+	_ context.Context,
+	_ string,
+	objective string,
+) (*domain.Goal, error) {
+	return &domain.Goal{Objective: objective, Status: domain.GoalActive}, nil
+}
+
+// UpdateGoalObjective 是测试用客户端的固定实现，直接回写新的完成标准。
+func (c *slashTestClient) UpdateGoalObjective(
+	_ context.Context,
+	_ string,
+	objective string,
+) (*domain.Goal, error) {
+	return &domain.Goal{Objective: objective, Status: domain.GoalActive}, nil
+}
+
+// ClearGoal 是测试用客户端的固定实现，默认不支持目标操作。
+func (c *slashTestClient) ClearGoal(context.Context, string) error {
+	return fmt.Errorf("not used")
+}
+
+// Goal 是测试用客户端的固定实现，默认没有目标。
+func (c *slashTestClient) Goal(
+	context.Context,
+	string,
+) (*domain.Goal, error) {
+	return nil, nil
+}
+
+// Todos 是测试用客户端的固定实现，默认没有清单。
+func (c *slashTestClient) Todos(
+	context.Context,
+	string,
+) ([]domain.TodoItem, error) {
+	return nil, nil
+}
+
 // CompactSession 是测试用客户端的固定实现，默认不支持压缩。
 func (c *slashTestClient) CompactSession(
 	context.Context,
@@ -386,8 +441,8 @@ func TestSlashMenuArrowSelectionSupportsMultipleCommands(t *testing.T) {
 	}
 }
 
-// TestSlashMenuTabCompletesSelectedCommand 验证 Tab 补全当前高亮命令，
-// 保留菜单供回车确认，不直接执行命令。
+// TestSlashMenuTabCompletesSelectedCommand 验证 Tab 补全当前高亮命令并在命令后
+// 留一个空格，随后收起菜单，让用户直接接着写参数。
 func TestSlashMenuTabCompletesSelectedCommand(t *testing.T) {
 	current := testModel(t)
 	current.slashCommands = []slashCommand{
@@ -408,21 +463,12 @@ func TestSlashMenuTabCompletesSelectedCommand(t *testing.T) {
 	if command != nil {
 		t.Fatal("Tab completion executed a command")
 	}
-	if value := current.composer.Value(); value != "/clear" {
-		t.Fatalf("composer value = %q, want completed /clear", value)
+	if value := current.composer.Value(); value != "/clear " {
+		t.Fatalf("composer value = %q, want %q", value, "/clear ")
 	}
-	if current.slashMode != slashMenuCommands {
-		t.Fatalf("slash mode = %d, want command menu after completion", current.slashMode)
-	}
-	if current.slashSelection != 0 {
-		t.Fatalf(
-			"slash selection = %d, want reselected completed command",
-			current.slashSelection,
-		)
-	}
-	menu := ansi.Strip(current.slashMenuView(current.width))
-	if !strings.Contains(menu, "› /clear") {
-		t.Fatalf("slash menu = %q, want highlighted completed command", menu)
+	// 没有子命令的命令补全后不再有候选，菜单收起。
+	if current.slashMode != slashMenuHidden {
+		t.Fatalf("slash mode = %d, want hidden menu after completion", current.slashMode)
 	}
 }
 

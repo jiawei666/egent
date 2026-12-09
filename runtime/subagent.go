@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -201,71 +200,6 @@ func subagentSessionTitle(prompt string) string {
 		return title
 	}
 	return string(runes[:maxRunes]) + "…"
-}
-
-// handleTurnFinished 在轮次成功后更新缓存，并把遗留输入升级为后续轮次。
-func (m *Manager) handleTurnFinished(handle *TurnHandle, outcome TurnOutcome) {
-	if outcome.Status != TurnCompleted {
-		return
-	}
-	if outcome.Result != nil {
-		m.saveContextAnchor(outcome.Info.SessionID, outcome.Result.ContextAnchor)
-		m.recordTurnResult(
-			outcome.Info.SessionID,
-			outcome.Info.TurnID,
-			outcome.Info.TurnSequence,
-			outcome.Result.Message,
-		)
-	}
-	if handle.inbox == nil {
-		return
-	}
-	nextStep := handle.inbox.DrainNextStep()
-	nextTurn := handle.inbox.DrainNextTurn()
-	pending := append(nextStep, nextTurn...)
-	if len(pending) == 0 {
-		return
-	}
-	_ = m.startFollowupWithMessages(handle, pending)
-}
-
-// saveContextAnchor 保存本轮最后一条真实请求的用量锚。
-//
-// 锚只在轮次终态写一次，不跟进每一步：轮次内用内存锚，跨进程才需要持久化。
-func (m *Manager) saveContextAnchor(sessionID string, anchor *domain.ContextAnchor) {
-	if anchor == nil || m.sessionRepo == nil {
-		return
-	}
-	if sessionID == "" {
-		return
-	}
-	if err := m.sessionRepo.SaveContextAnchor(context.Background(), sessionID, *anchor); err != nil {
-		slog.Warn(
-			"save context anchor",
-			"session_id", sessionID,
-			"error", err,
-		)
-	}
-}
-
-// startFollowupWithMessages 使用已经记录的输入消息启动同一 Agent 的后续轮次。
-func (m *Manager) startFollowupWithMessages(
-	handle *TurnHandle,
-	messages []domain.Message,
-) error {
-	info := handle.Info()
-	_, err := m.startTurn(
-		context.Background(),
-		StartTurnRequest{
-			SessionID:    info.SessionID,
-			ParentTurnID: info.ParentTurnID,
-			Input: domain.TurnInput{
-				Messages: messages,
-			},
-		},
-		true,
-	)
-	return err
 }
 
 // WaitChildren 等待一个轮次的直接子轮次，并递归等待其所有后代。

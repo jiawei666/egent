@@ -214,6 +214,8 @@ func TestManagerRejectsUnknownAgent(t *testing.T) {
 		},
 	}, nil, nil,
 		nil,
+		nil,
+		nil,
 	)
 	_, err := manager.StartTurn(context.Background(), StartTurnRequest{
 		SessionID: "session-1",
@@ -346,7 +348,7 @@ func TestManagerLoadsAndPersistsMessages(t *testing.T) {
 		},
 	}
 	compactions := &fakeCompactionRepository{}
-	manager := NewManagerWithRepositories(sessions, messages, compactions, nil)
+	manager := NewManagerWithRepositories(sessions, messages, compactions, nil, nil, nil)
 	testAgent := newTestAgentWithMessages(t, messages)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
@@ -407,6 +409,8 @@ func TestManagerRequiresCreatedSessionWithRepositories(t *testing.T) {
 		&fakeMessageRepository{},
 		&fakeCompactionRepository{},
 		nil,
+		nil,
+		nil,
 	)
 	testAgent := newTestAgent(t)
 	if err := manager.RegisterAgent(AgentRegistration{
@@ -459,6 +463,8 @@ func TestManagerListsAndLoadsSessions(t *testing.T) {
 		sessions,
 		messages,
 		&fakeCompactionRepository{},
+		nil,
+		nil,
 		nil,
 	)
 
@@ -623,6 +629,8 @@ func (s *fakeSessionRepository) NextTurnSequence(
 
 // fakeMessageRepository 是内存消息仓储。
 type fakeMessageRepository struct {
+	// mu 保护并发轮次对消息表的读写。
+	mu sync.Mutex
 	// messages 是已保存的全部消息。
 	messages []domain.Message
 	// appended 记录每次追加的消息。
@@ -634,6 +642,8 @@ func (s *fakeMessageRepository) Append(
 	_ context.Context,
 	messages []domain.Message,
 ) ([]domain.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	assigned := cloneTestMessages(messages)
 	for index := range assigned {
 		if assigned[index].ID == "" {
@@ -651,6 +661,8 @@ func (s *fakeMessageRepository) List(
 	_ context.Context,
 	_ string,
 ) ([]domain.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return cloneTestMessages(s.messages), nil
 }
 

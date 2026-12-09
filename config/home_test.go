@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -281,14 +280,6 @@ func TestLoadUsesConfigDirectoryDefaults(t *testing.T) {
 	if cfg.Tools.WorkingDirectory != "." {
 		t.Fatalf("WorkingDirectory = %q, want .", cfg.Tools.WorkingDirectory)
 	}
-	wantWarnings := []int{100, 250, 450, 700, 1024}
-	if !reflect.DeepEqual(cfg.Agent.StepBudgetWarnings, wantWarnings) {
-		t.Fatalf(
-			"StepBudgetWarnings = %v, want %v",
-			cfg.Agent.StepBudgetWarnings,
-			wantWarnings,
-		)
-	}
 }
 
 // TestLoadRejectsUnknownConfigKeys 验证拼写错误的配置项直接报错。
@@ -540,7 +531,7 @@ func TestInitFileWritesTemplate(t *testing.T) {
 		t.Fatalf("template is not valid JSON: %v", err)
 	}
 	for _, key := range []string{
-		"timezone", "llm", "storage", "tools", "agent", "context",
+		"timezone", "llm", "storage", "tools", "context",
 	} {
 		if _, ok := decoded[key]; !ok {
 			t.Fatalf("template missing key %q", key)

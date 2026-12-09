@@ -57,26 +57,36 @@ type Manager struct {
 	// leaseRepo 是跨进程会话占用仓储；为空时只在本进程内协调。
 	// 它在构造时注入，之后不再变更，因此读取不需要加锁。
 	leaseRepo domain.SessionLeaseRepository
+	// goalRepo 是 goal 自动续行使用的仓储；为空时关闭续行。
+	goalRepo domain.GoalRepository
+	// todoRepo 是会话清单仓储；为空时轮次开始不清空清单。
+	todoRepo domain.TodoRepository
 	// ownerID 是本进程实例标识，用于标记并区分会话占用。
 	ownerID string
 	// pid 是当前进程号，写进会话占用供其他进程提示。
 	pid int
+
+	// stopping 表示进程已经进入退出流程：整个 Runtime 不再自动开新轮次。
+	stopping bool
 }
 
 // NewManager 创建一个仅使用内存状态的 Runtime。
 func NewManager() *Manager {
-	return NewManagerWithRepositories(nil, nil, nil, nil)
+	return NewManagerWithRepositories(nil, nil, nil, nil, nil, nil)
 }
 
 // NewManagerWithRepositories 创建由显式仓储支持的 Runtime。
 //
 // 仓储传 nil 时保持仅使用内存的行为，便于测试或无持久化运行；会话占用仓储
-// 为空时只做本进程内的轮次协调，不做跨进程避让。
+// 为空时只做本进程内的轮次协调，不做跨进程避让；goal 仓储为空时关闭自动
+// 续行，多轮全部由人驱动。
 func NewManagerWithRepositories(
 	sessions domain.SessionRepository,
 	messages domain.MessageRepository,
 	compactions domain.CompactionRepository,
 	leases domain.SessionLeaseRepository,
+	goals domain.GoalRepository,
+	todos domain.TodoRepository,
 ) *Manager {
 	return &Manager{
 		agents:         make(map[domain.AgentType]AgentRegistration),
@@ -90,6 +100,8 @@ func NewManagerWithRepositories(
 		messageRepo:    messages,
 		compactionRepo: compactions,
 		leaseRepo:      leases,
+		goalRepo:       goals,
+		todoRepo:       todos,
 		ownerID:        newLeaseOwner(),
 		pid:            currentProcessID(),
 	}
@@ -227,6 +239,8 @@ func (m *Manager) startTurn(
 		"agent_type", agentType,
 		"parent_turn_id", request.ParentTurnID,
 	)
+	// 清单只描述本轮要做什么：新一轮开始就先清空，模型自己重写。
+	m.clearSessionTodos(ctx, request.SessionID)
 
 	// 公共调用方只传本轮新增输入；后续轮次复用入队时已经记录的消息。
 	input := request.Input
@@ -236,6 +250,7 @@ func (m *Manager) startTurn(
 	input.ParentTurnID = request.ParentTurnID
 	input.TurnSequence = turnSequence
 	input.WorkingDirectory = m.sessionWorkingDirectory(request.SessionID)
+	input.GoalTurn = request.Input.GoalTurn
 	if recordInput {
 		messages, added, err := m.sessionMessagesWith(
 			ctx,

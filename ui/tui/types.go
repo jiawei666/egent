@@ -39,8 +39,6 @@ const (
 	diffPreviewTotalLines = 20
 	// diffRightGap 是 diff 色块右侧保留的空白列数。
 	diffRightGap = 8
-	// textMetaColumn 是右对齐元信息的最大目标列。
-	textMetaColumn = 100
 	// textToolGroupIndent 是批次内工具行的缩进。
 	textToolGroupIndent = "   "
 	// textToolRowLeftInset 是工具活动行左侧保留的空白列数。
@@ -163,6 +161,54 @@ type sessionEventMessage struct {
 	generation uint64
 	// events 是本次批量消费的会话事件，保持 Runtime 投递顺序。
 	events []runtime.SessionEvent
+}
+
+// goalLoadedMessage 是当前会话目标的异步查询结果。
+type goalLoadedMessage struct {
+	// generation 是发起查询时的会话代次，用于丢弃切换会话前的旧结果。
+	generation uint64
+	// goal 是查询到的目标，没有目标时为 nil。
+	goal *domain.Goal
+	// err 是查询失败原因；失败时保留上一次已知的目标。
+	err error
+	// notice 是操作成功后要追加的提示；为空表示这次读取没有附带提示。
+	notice string
+	// report 表示这次读取由用户显式发起（/goal），没有目标时要回一句说明；
+	// 后台刷新读不到目标则静默，否则每一步结束都会往 transcript 里塞一行。
+	report bool
+}
+
+// todoLoadedMessage 是当前会话清单的异步查询结果。
+type todoLoadedMessage struct {
+	// generation 是发起查询时的会话代次，用于丢弃切换会话前的旧结果。
+	generation uint64
+	// todos 是查询到的清单条目。
+	todos []domain.TodoItem
+	// err 是查询失败原因；失败时保留上一次已知的清单。
+	err error
+}
+
+// goalCompletedMessage 表示完成态的目标已经展示够久，可以收起面板。
+type goalCompletedMessage struct {
+	// revision 是触发收起的那个目标版本，新目标出现时不受影响。
+	revision int64
+}
+
+// goalSessionReadyMessage 是 /goal 为建立目标而懒创建会话时的结果。
+//
+// 目标挂在会话上，所以还没有会话时这条命令必须先建一个；其余 goal 动作
+// 都针对已有目标，没有会话就是没有目标。
+type goalSessionReadyMessage struct {
+	// session 是新建的会话。
+	session domain.Session
+	// subscription 是新会话的事件订阅，用于接收目标轮次的事件。
+	subscription *runtime.SessionSubscription
+	// goal 是命令产生的目标，失败时为 nil。
+	goal *domain.Goal
+	// notice 是操作成功后要追加的提示。
+	notice string
+	// err 是建会话、订阅或建目标失败的原因。
+	err error
 }
 
 // sessionClosedMessage 表示会话事件订阅已经关闭。

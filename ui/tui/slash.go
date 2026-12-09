@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +17,9 @@ const (
 	// maxVisibleCommandChoices 是斜杠菜单同时显示的命令行数。
 	maxVisibleCommandChoices = 10
 )
+
+// errGoalEditUsage 是 /goal edit 缺少新判据时的用法提示。
+var errGoalEditUsage = errors.New("usage: /goal edit <new objective>")
 
 // slashMenuMode 标识输入框斜杠命令系统的当前状态。
 type slashMenuMode int
@@ -52,6 +57,19 @@ type slashCommand struct {
 	allowRunning bool
 	// busyNotice 是轮次运行中执行该命令时的提示文案。
 	busyNotice string
+	// subcommands 是命令名后面可接的子命令；为空表示该命令不收参数。
+	subcommands []slashSubcommand
+}
+
+// slashSubcommand 是系统命令后面可以接的子命令。
+//
+// 子命令只在菜单里参与补全和说明，不引入新的命令层级：整行输入仍然由
+// 「命令名 + 空格 + 子命令」构成，交付给同一套执行路径。
+type slashSubcommand struct {
+	// name 是子命令名称，不包含斜杠。
+	name string
+	// description 是菜单中的说明。
+	description string
 }
 
 // defaultSlashCommands 返回当前支持的斜杠命令。
@@ -77,6 +95,18 @@ func defaultSlashCommands() []slashCommand {
 			description:  textSlashCommandModel,
 			group:        slashGroupSystem,
 			allowRunning: true,
+		},
+		{
+			name:         "goal",
+			description:  textSlashCommandGoal,
+			group:        slashGroupSystem,
+			allowRunning: true,
+			subcommands: []slashSubcommand{
+				{name: "clear", description: textSlashGoalSubcommandClear},
+				{name: "edit", description: textSlashGoalSubcommandEdit},
+				{name: "pause", description: textSlashGoalSubcommandPause},
+				{name: "resume", description: textSlashGoalSubcommandResume},
+			},
 		},
 		{
 			name:         "exit",
@@ -147,17 +177,50 @@ func (m *model) syncSlashMenu() {
 	m.alignSlashSelection(matches)
 }
 
-// matchingSlashCommands 返回输入内容匹配的斜杠命令。
+// slashInput 是一段斜杠输入拆出的命令名和参数。
+type slashInput struct {
+	// name 是命令名，不含开头的斜杠。
+	name string
+	// args 是命令名之后的原始文本。
+	args string
+	// hasArgs 表示命令名后面已经出现过空格。
+	hasArgs bool
+	// ok 表示这是一段可以参与补全的斜杠输入。
+	ok bool
+}
+
+// parseSlashInput 拆解输入框里的斜杠输入。
+//
+// 只有命令名后面那一个空格是分隔符：出现换行或制表符说明用户在写正文，
+// 不再当作命令补全。
+func (m *model) parseSlashInput() slashInput {
+	value := m.composer.Value()
+	if !strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\r\n\t") {
+		return slashInput{}
+	}
+	name, args, hasArgs := strings.Cut(strings.TrimPrefix(value, "/"), " ")
+	// 只键入一个斜杠时 name 为空，此时按空前缀列出全部候选；
+	// 而 “/ ” 已经是参数位置，没有父命令就不算有效输入。
+	if strings.TrimSpace(name) == "" && hasArgs {
+		return slashInput{}
+	}
+	return slashInput{name: name, args: args, hasArgs: hasArgs, ok: true}
+}
+
+// matchingSlashCommands 返回输入内容匹配的斜杠命令或子命令。
 //
 // 系统命令按前缀匹配，技能按子串匹配：技能名常带项目前缀（如
-// egent-npm-release），只键入 release 也要能找到它。
+// egent-npm-release），只键入 release 也要能找到它。命令名后面已经出现
+// 空格时，敲的就不是命令名而是这条命令的参数，候选换成它的子命令。
 func (m *model) matchingSlashCommands() []slashCommand {
-	value := m.composer.Value()
-	if !strings.HasPrefix(value, "/") ||
-		strings.ContainsAny(value, "\r\n \t") {
+	input := m.parseSlashInput()
+	if !input.ok {
 		return nil
 	}
-	query := strings.ToLower(strings.TrimPrefix(value, "/"))
+	if input.hasArgs {
+		return m.matchingSubcommands(input)
+	}
+	query := strings.ToLower(input.name)
 	commands := m.skillSlashCommands()
 	matches := make([]slashCommand, 0, len(m.slashCommands)+len(commands))
 	for _, command := range m.slashCommands {
@@ -171,6 +234,60 @@ func (m *model) matchingSlashCommands() []slashCommand {
 		}
 	}
 	return matches
+}
+
+// matchingSubcommands 返回当前输入位置对应的子命令候选。
+//
+// 只在一层参数上给建议：参数自己又出现空格，说明用户在写自由文本，
+// 这时候继续挂候选只会干扰输入。
+func (m *model) matchingSubcommands(input slashInput) []slashCommand {
+	if strings.ContainsAny(input.args, " \t") {
+		return nil
+	}
+	parent, ok := m.findSlashCommand(input.name)
+	if !ok || len(parent.subcommands) == 0 {
+		return nil
+	}
+	query := strings.ToLower(input.args)
+	matches := make([]slashCommand, 0, len(parent.subcommands))
+	for _, subcommand := range parent.subcommands {
+		if !strings.HasPrefix(strings.ToLower(subcommand.name), query) {
+			continue
+		}
+		matches = append(matches, slashCommand{
+			name:         subcommand.name,
+			description:  subcommand.description,
+			group:        slashGroupSystem,
+			allowRunning: parent.allowRunning,
+		})
+	}
+	return matches
+}
+
+// findSlashCommand 按名字找一条系统命令。
+func (m *model) findSlashCommand(name string) (slashCommand, bool) {
+	for _, command := range m.slashCommands {
+		if command.group == slashGroupSkill {
+			continue
+		}
+		if strings.EqualFold(command.name, name) {
+			return command, true
+		}
+	}
+	return slashCommand{}, false
+}
+
+// slashArgumentParent 返回当前输入正在补全哪条命令的参数。
+func (m *model) slashArgumentParent() (slashCommand, bool) {
+	input := m.parseSlashInput()
+	if !input.ok || !input.hasArgs {
+		return slashCommand{}, false
+	}
+	parent, ok := m.findSlashCommand(input.name)
+	if !ok || len(parent.subcommands) == 0 {
+		return slashCommand{}, false
+	}
+	return parent, true
 }
 
 // skillSlashCommands 把当前会话目录下的技能转换成菜单中的斜杠命令。
@@ -234,7 +351,10 @@ func (m *model) moveSlashSelection(delta int) bool {
 	}
 }
 
-// completeSlashSelection 把当前选中的斜杠命令补全到输入框。
+// completeSlashSelection 把当前选中的命令或子命令补全到输入框。
+//
+// 补全后自动留一个空格，用户可以接着写参数；菜单是否继续显示交给补全后
+// 的输入决定——有子命令的命令切到子命令候选，其余命令收起菜单。
 func (m *model) completeSlashSelection() bool {
 	if m.slashMode != slashMenuCommands {
 		return false
@@ -243,8 +363,12 @@ func (m *model) completeSlashSelection() bool {
 	if len(matches) == 0 {
 		return false
 	}
-	m.setComposerValue("/" + matches[m.slashSelection].name)
-	m.syncSlashMenu()
+	candidate := matches[m.slashSelection]
+	if parent, ok := m.slashArgumentParent(); ok {
+		m.fillCommand(parent.name, candidate.name)
+		return true
+	}
+	m.fillCommand(candidate.name)
 	return true
 }
 
@@ -290,39 +414,73 @@ func (m *model) acceptSlashSelection() tea.Cmd {
 			return nil
 		}
 		command := matches[m.slashSelection]
-		if !m.slashCommandReady(command) {
-			m.closeSlashMenu(true)
-			if command.busyNotice != "" {
-				m.addNotice(
-					command.busyNotice,
-					"slash:"+command.name+"-busy",
-				)
-			}
-			m.scrollTranscriptToBottom()
-			return nil
+		// 子命令：父命令和选中的子命令一起执行。
+		if parent, ok := m.slashArgumentParent(); ok {
+			return m.runSlashCommand(parent, command.name)
 		}
+		// 技能不走命令执行，只把 /name 补进输入框，由用户继续补任务描述。
 		if command.group == slashGroupSkill {
-			m.insertSkillCommand(command.name)
+			m.fillCommand(command.name)
 			return nil
 		}
-		switch command.name {
-		case "clear":
-			return m.startNewSession()
-		case "compact":
-			m.closeSlashMenu(true)
-			m.scrollTranscriptToBottom()
-			return m.compactCommand()
-		case "model":
-			return m.openModelMenu()
-		case "exit":
-			return tea.Quit
-		default:
-			m.closeSlashMenu(true)
-		}
+		return m.runSlashCommand(command, "")
 	case slashMenuModels:
 		return m.acceptModelSelection()
 	}
 	return nil
+}
+
+// runSlashCommand 执行一条系统命令。
+//
+// args 是命令名之后的原始参数，目前只有 goal 使用；其余命令忽略参数，
+// 让补全出来的 “/clear ” 这类带尾随空格的输入也能照常执行。
+func (m *model) runSlashCommand(command slashCommand, args string) tea.Cmd {
+	if !m.slashCommandReady(command) {
+		m.closeSlashMenu(true)
+		if command.busyNotice != "" {
+			m.addNotice(
+				command.busyNotice,
+				"slash:"+command.name+"-busy",
+			)
+		}
+		m.scrollTranscriptToBottom()
+		return nil
+	}
+	switch command.name {
+	case "clear":
+		return m.startNewSession()
+	case "compact":
+		m.closeSlashMenu(true)
+		m.scrollTranscriptToBottom()
+		return m.compactCommand()
+	case "goal":
+		m.closeSlashMenu(true)
+		m.scrollTranscriptToBottom()
+		return m.goalCommand(args)
+	case "model":
+		return m.openModelMenu()
+	case "exit":
+		return tea.Quit
+	}
+	m.closeSlashMenu(true)
+	return nil
+}
+
+// runSlashCommandLine 把一整行输入当系统命令执行。
+//
+// 补全只负责把命令名和空格放进输入框，参数始终是用户自己敲的，所以
+// “/goal pause” 这类带参数的写法不会经过菜单，必须在提交前按命令行解析；
+// 不是系统命令的输入返回 false，继续按普通对话或技能注入处理。
+func (m *model) runSlashCommandLine(text string) (tea.Cmd, bool) {
+	if !strings.HasPrefix(text, "/") {
+		return nil, false
+	}
+	name, args, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
+	command, ok := m.findSlashCommand(strings.TrimSpace(name))
+	if !ok {
+		return nil, false
+	}
+	return m.runSlashCommand(command, args), true
 }
 
 // openModelMenu 打开模型选择面板。
@@ -388,12 +546,14 @@ func (m *model) acceptModelSelection() tea.Cmd {
 	return nil
 }
 
-// insertSkillCommand 把选中的技能以 /name 形式填入输入框。
+// fillCommand 把 /name 或 /name sub 填进输入框，光标移到末尾。
 //
-// 只做补全不直接提交，用户可以继续补充任务描述再发送。
-func (m *model) insertSkillCommand(name string) {
-	m.setComposerValue("/" + name + " ")
-	m.closeSlashMenu(false)
+// 无论补的是哪一层，末尾都留一个空格，并把菜单重新同步一次：下一层还有
+// 候选就继续显示，没有了就自然收起。
+func (m *model) fillCommand(parts ...string) {
+	m.setComposerValue("/" + strings.Join(parts, " ") + " ")
+	m.slashSelection = 0
+	m.syncSlashMenu()
 }
 
 // startNewSession 关闭当前会话，回到等待懒创建的新会话状态。
@@ -498,6 +658,127 @@ func (m *model) handleCompactionDone(message compactionDoneMessage) {
 	m.scrollTranscriptToBottom()
 }
 
+// goalCommand 查看、控制或建立会话目标；args 是命令名之后的部分。
+//
+// 完全等于 pause、resume、clear 的参数算控制动作；edit 后面跟的就是新判据；
+// 其余非空文本都当作目标本身：/goal <一句话> 就是“照这个目标干”。
+func (m *model) goalCommand(args string) tea.Cmd {
+	client := m.client
+	generation := m.eventGeneration
+	action := strings.TrimSpace(args)
+	if client == nil {
+		return nil
+	}
+	ctx := m.ctx
+	sessionID := m.sessionID
+	if sessionID == "" {
+		// 还没有会话时，只有“建立目标”要先建一个：目标挂在会话上，
+		// 其余动作都针对已有目标，没有会话就等于没有目标。
+		if goalActionCreates(action) {
+			return m.startGoalSessionCommand(action)
+		}
+		return func() tea.Msg {
+			return goalLoadedMessage{generation: generation, report: true}
+		}
+	}
+	return func() tea.Msg {
+		message := goalLoadedMessage{generation: generation, report: true}
+		message.goal, message.notice, message.err = runGoalAction(
+			ctx,
+			client,
+			sessionID,
+			action,
+		)
+		if message.err != nil {
+			message.notice = ""
+		}
+		return message
+	}
+}
+
+// goalActionCreates 报告 /goal 的参数是不是一个新的目标文本。
+func goalActionCreates(action string) bool {
+	switch action {
+	case "", "pause", "resume", "clear":
+		return false
+	}
+	keyword, _, _ := strings.Cut(action, " ")
+	return keyword != "edit"
+}
+
+// runGoalAction 按参数执行查看、控制或建立目标，返回目标与要显示的提示。
+func runGoalAction(
+	ctx context.Context,
+	client Client,
+	sessionID string,
+	action string,
+) (*domain.Goal, string, error) {
+	keyword, rest, _ := strings.Cut(action, " ")
+	switch {
+	case action == "":
+		goal, err := client.Goal(ctx, sessionID)
+		return goal, "", err
+	case action == "pause":
+		goal, err := client.PauseGoal(ctx, sessionID)
+		return goal, textGoalPausedNotice, err
+	case action == "resume":
+		goal, err := client.ResumeGoal(ctx, sessionID)
+		return goal, textGoalResumedNotice, err
+	case action == "clear":
+		return nil, textGoalClearedNotice, client.ClearGoal(ctx, sessionID)
+	case keyword == "edit" && strings.TrimSpace(rest) != "":
+		goal, err := client.UpdateGoalObjective(ctx, sessionID, rest)
+		return goal, textGoalUpdatedNotice, err
+	case keyword == "edit":
+		return nil, "", errGoalEditUsage
+	default:
+		// 整段文本都是目标本身，所以这里传 action 而不是关键字。
+		goal, err := client.CreateGoal(ctx, sessionID, action)
+		return goal, textGoalCreatedNotice, err
+	}
+}
+
+// startGoalSessionCommand 为建立目标懒创建一个会话。
+//
+// 会话建好并订阅事件之后才建目标：Runtime 在空闲会话上会立刻开一轮，
+// 订阅晚于建目标就可能漏掉这一轮的开始事件。
+func (m *model) startGoalSessionCommand(action string) tea.Cmd {
+	ctx := m.ctx
+	client := m.client
+	title := sessionTitleFromInput(m.sessionTitle, action)
+	initialInstruction := m.initialInstruction
+	workingDirectory := m.workingDirectory
+	agentType := m.agentType
+	return func() tea.Msg {
+		created, err := client.CreateSession(ctx, runtime.CreateSessionRequest{
+			Title:              title,
+			WorkingDir:         workingDirectory,
+			AgentType:          agentType,
+			InitialInstruction: initialInstruction,
+		})
+		if err != nil {
+			return goalSessionReadyMessage{
+				err: fmt.Errorf("create session: %w", err),
+			}
+		}
+		subscription, err := client.SubscribeSession(ctx, created.ID)
+		if err != nil {
+			return goalSessionReadyMessage{
+				session: created,
+				err:     fmt.Errorf("subscribe session: %w", err),
+			}
+		}
+		goal, notice, err := runGoalAction(ctx, client, created.ID, action)
+		return goalSessionReadyMessage{
+			session:      created,
+			subscription: subscription,
+			goal:         goal,
+			notice:       notice,
+			err:          err,
+		}
+	}
+}
+
 // switchSessionCommand 异步加载历史消息并订阅要切换到的会话。
 func (m *model) switchSessionCommand(entry runtime.SessionEntry) tea.Cmd {
 	client := m.client
@@ -597,6 +878,7 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	// 切过去就持有这个会话：其他进程此时打开会看到占用提示。切走的会话
 	// 不释放，持有一直持续到本进程退出。
 	commands = append(commands, m.holdSessionCommand(m.sessionID))
+	commands = append(commands, m.loadGoalCommand(), m.loadTodoCommand())
 	return tea.Batch(commands...)
 }
 
@@ -617,6 +899,30 @@ func (m *model) slashMenuView(width int) string {
 		matches := m.matchingSlashCommands()
 		runnable := m.hasRunnableSlashCommand(matches)
 		start, end := commandChoiceWindow(m.slashSelection, len(matches))
+		// 参数位置的候选是子命令：标题写父命令，候选行不重复斜杠，
+		// 让人一眼看出这是在给 /goal 补参数而不是新命令。
+		if parent, ok := m.slashArgumentParent(); ok {
+			lines = append(lines, prefix+m.theme.tool.Render(
+				ansi.Truncate("/"+parent.name, menuWidth, "…"),
+			))
+			for index := start; index < end; index++ {
+				candidate := matches[index]
+				line := "  " + candidate.name + "  " + candidate.description
+				if index == m.slashSelection {
+					line = "› " + candidate.name + "  " + candidate.description
+					lines = append(lines, m.slashSelectedLine(prefix, line, menuWidth))
+					continue
+				}
+				lines = append(
+					lines,
+					prefix+m.theme.muted.Render(ansi.Truncate(line, menuWidth, "…")),
+				)
+			}
+			lines = append(lines, prefix+m.theme.faint.Render(
+				ansi.Truncate(textSlashCommandsHint, menuWidth, "…"),
+			))
+			break
+		}
 		previousGroup := slashCommandGroup(-1)
 		for index := start; index < end; index++ {
 			command := matches[index]

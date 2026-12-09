@@ -27,6 +27,10 @@ type Database struct {
 	Compactions *repository.CompactionStore
 	// Leases 是跨进程会话占用仓储。
 	Leases *repository.SessionLeaseStore
+	// Goals 是跨轮次完成目标仓储。
+	Goals *repository.GoalStore
+	// Todos 是会话清单仓储。
+	Todos *repository.TodoStore
 }
 
 // Open 读取全局配置，打开 SQLite，执行迁移并返回仓储集合。
@@ -71,12 +75,16 @@ func Open(ctx context.Context) (*Database, error) {
 	compactions := repository.NewCompactionStore(db, location)
 	sessions := repository.NewSessionStore(db, location)
 	leases := repository.NewSessionLeaseStore(db, location)
+	goals := repository.NewGoalStore(db, location)
+	todos := repository.NewTodoStore(db, location)
 	return &Database{
 		db:          db,
 		Sessions:    sessions,
 		Messages:    messages,
 		Compactions: compactions,
 		Leases:      leases,
+		Goals:       goals,
+		Todos:       todos,
 	}, nil
 }
 

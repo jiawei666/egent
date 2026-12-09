@@ -19,7 +19,7 @@ func newLeaseTestManager(
 	model domain.LLM,
 ) *Manager {
 	t.Helper()
-	manager := NewManagerWithRepositories(sessions, nil, nil, leases)
+	manager := NewManagerWithRepositories(sessions, nil, nil, leases, nil, nil)
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
 		Agent: newRuntimeTestAgent(t, model),
@@ -133,7 +133,7 @@ func TestSessionOccupancyIgnoresStaleLease(t *testing.T) {
 	db := openRuntimePersistenceDB(t)
 	location := time.UTC
 	leases := repository.NewSessionLeaseStore(db, location)
-	manager := NewManagerWithRepositories(nil, nil, nil, leases)
+	manager := NewManagerWithRepositories(nil, nil, nil, leases, nil, nil)
 
 	staleAt := time.Now().Add(-2 * leaseStaleAfter)
 	if err := leases.Acquire(context.Background(), domain.SessionLease{

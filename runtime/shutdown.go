@@ -29,6 +29,7 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
+	m.beginShutdown()
 	handles := m.runningTurnHandles()
 	for _, handle := range handles {
 		if err := handle.cancel(); err != nil {

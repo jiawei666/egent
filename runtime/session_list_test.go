@@ -13,7 +13,7 @@ import (
 func newSessionListTestManager(t *testing.T) (*Manager, *fakeSessionRepository) {
 	t.Helper()
 	repository := &fakeSessionRepository{}
-	manager := NewManagerWithRepositories(repository, nil, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil, nil, nil)
 	tools := newSessionTestRegistry(t, "read")
 	if err := manager.RegisterAgent(AgentRegistration{
 		Type:  domain.AgentTypeMain,
@@ -81,7 +81,7 @@ func TestListSessionEntriesReportsRunningTurn(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeSessionRepository{}
-	manager := NewManagerWithRepositories(repository, nil, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil, nil, nil)
 	model := &blockingLLM{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
@@ -187,7 +187,7 @@ func TestCloseSessionHidesItFromList(t *testing.T) {
 // TestCloseSessionCancelsRunningTurn 验证关闭会话会停掉它的运行中轮次。
 func TestCloseSessionCancelsRunningTurn(t *testing.T) {
 	repository := &fakeSessionRepository{}
-	manager := NewManagerWithRepositories(repository, nil, nil, nil)
+	manager := NewManagerWithRepositories(repository, nil, nil, nil, nil, nil)
 	model := &blockingLLM{
 		started: make(chan struct{}),
 		release: make(chan struct{}),

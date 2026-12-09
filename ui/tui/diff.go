@@ -207,7 +207,8 @@ func (m *model) renderDiffRow(
 	}
 
 	// 色块不铺到终端最右，留出右边距，和工具行的右对齐列形成同一条视觉边界。
-	paintWidth := max(20, min(width, textMetaColumn)-diffRightGap)
+	// 色块铺满可用宽度，只在右侧留出固定视觉留白。
+	paintWidth := max(20, width-diffRightGap)
 	prefixWidth := ansi.StringWidth(indent) + gutter + 3
 	available := max(1, paintWidth-prefixWidth)
 	text := strings.ReplaceAll(ansi.Strip(row.text), "\t", "    ")

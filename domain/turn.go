@@ -22,6 +22,8 @@ type TurnInput struct {
 	NewMessages []Message
 	// ContextAnchor 是会话上一次真实请求的用量锚，轮次内只对锚之后的新增消息估算。
 	ContextAnchor ContextAnchor
+	// GoalTurn 是当前轮次属于第几轮目标续行；0 表示普通轮次。
+	GoalTurn int
 	// Inbox 接收轮次执行期间注入的跨步骤消息。
 	Inbox *MessageInbox
 }

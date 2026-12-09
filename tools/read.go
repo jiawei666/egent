@@ -133,12 +133,32 @@ func detectReadFile(file *os.File) (readFileKind, string, error) {
 	if strings.HasPrefix(mediaType, "image/") {
 		return readFileImage, mediaType, nil
 	}
-	if bytes.IndexByte(header, 0) >= 0 || !utf8.Valid(header) {
+	if bytes.IndexByte(header, 0) >= 0 || !utf8.Valid(trimIncompleteRune(header)) {
 		return 0, "", fmt.Errorf(
 			"file is binary; only UTF-8 text, supported images, and PDF are readable",
 		)
 	}
 	return readFileText, mediaType, nil
+}
+
+// trimIncompleteRune 去掉尾部不足一个完整字符的字节。
+//
+// 文件头是固定长度切片，中文这类多字节字符很容易正好被切在第 512 字节中间；
+// 直接校验整个切片会把这样的文档误判成二进制。尾部最多只有 3 个字节属于
+// 那个被切开的字符，认出来去掉即可，判定仍按严格 UTF-8 做。
+func trimIncompleteRune(header []byte) []byte {
+	for back := 1; back <= utf8.UTFMax && back <= len(header); back++ {
+		start := len(header) - back
+		if !utf8.RuneStart(header[start]) {
+			continue
+		}
+		r, size := utf8.DecodeRune(header[start:])
+		if r == utf8.RuneError && size <= 1 {
+			return header[:start]
+		}
+		return header
+	}
+	return header
 }
 
 // readText 逐行读取文本范围，并限制总行数与总字节数。

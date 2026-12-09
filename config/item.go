@@ -32,8 +32,6 @@ type Config struct {
 	Logging Logging
 	// Tools 是工具执行配置。
 	Tools Tools
-	// Agent 是 ReAct 循环的步数预算策略。
-	Agent Agent
 	// Context 是上下文管理策略。
 	Context Context
 	// Observability 是 Langfuse/OTLP 链路追踪配置。
@@ -95,21 +93,6 @@ type Logging struct {
 type Tools struct {
 	// WorkingDirectory 是文件工具和命令工具使用的默认工作目录。
 	WorkingDirectory string
-}
-
-// Agent 保存单个轮次的步数预算策略。
-type Agent struct {
-	// StepBudgetWarnings 是轮次内触发步数提醒的阈值，按升序排列，
-	// 末项是本轮的硬停点。
-	StepBudgetWarnings []int
-}
-
-// defaultStepBudgetWarnings 返回步数提醒阈值的默认值副本。
-//
-// 首项与旧的硬停步数一致，保证原本能跑完的轮次不会收到提醒；末项 1024
-// 是硬停点，留出足够余量让模型自行收尾。
-func defaultStepBudgetWarnings() []int {
-	return []int{100, 250, 450, 700, 1024}
 }
 
 // Context 包含与具体模型无关的历史管理策略。

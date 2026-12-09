@@ -304,7 +304,9 @@ func TestSessionStoreListsMostRecentSessions(t *testing.T) {
 // openPersistenceTestDB 创建并迁移仓储测试数据库。
 func openPersistenceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlitegorm.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlitegorm.Open(":memory:"), &gorm.Config{
+		TranslateError: true,
+	})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

@@ -58,8 +58,8 @@ func TestTabCompletesSlashCommandBeforeSwitching(t *testing.T) {
 	if current.switcherOpen {
 		t.Fatal("斜杠命令补全时 Tab 不应打开会话切换器")
 	}
-	if got := current.composer.Value(); got != "/compact" {
-		t.Fatalf("composer = %q, want completed command", got)
+	if got := current.composer.Value(); got != "/compact " {
+		t.Fatalf("composer = %q, want completed command with trailing space", got)
 	}
 }
 

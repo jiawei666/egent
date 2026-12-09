@@ -1,5 +1,4 @@
 
-
   Show the diff for the retry path.
 
 
@@ -20,6 +19,7 @@
  │   tab              switch sessions or complete a slash command                             │
  │   home / end       jump to the transcript start or end                                     │
  │   pgup / pgdown / wheel scroll the transcript                                              │
+ │   wheel on plan    scroll the plan                                                         │
  │   drag             select interface text and copy on release                               │
  │   ctrl+c           clear the draft, then press twice to quit                               │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯

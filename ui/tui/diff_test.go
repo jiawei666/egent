@@ -192,8 +192,8 @@ func TestRenderDiffRowUsesFullWidthBackground(t *testing.T) {
 		t.Fatalf("removed diff = %q, want red background %q", removed, removedStyle)
 	}
 
-	// 色块不铺到终端最右，右侧固定留出 diffRightGap 列。
-	want := min(width, textMetaColumn) - diffRightGap
+	// 色块铺满可用宽度，右侧固定留出 diffRightGap 列。
+	want := width - diffRightGap
 	for _, line := range strings.Split(added+"\n"+removed, "\n") {
 		if got := ansi.StringWidth(line); got != want {
 			t.Fatalf("diff line width = %d, want %d: %q", got, want, line)

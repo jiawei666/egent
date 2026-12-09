@@ -61,8 +61,10 @@ type Application struct {
 	model domain.LLM
 	// models 是当前选中的模型、能力限制和可切换列表。
 	models *modelChoice
-	// systemPrompt 是稳定的系统提示词。
+	// systemPrompt 是主 Agent 的稳定系统指令，包含 goal 章节。
 	systemPrompt string
+	// subagentPrompt 是子 Agent 的系统指令，不包含 goal 章节。
+	subagentPrompt string
 	// runtimeContext 是宿主环境和 AGENTS.md 上下文。
 	runtimeContext string
 	// runtimeContexts 按工作目录缓存运行时上下文，供多目录会话复用。
@@ -145,10 +147,15 @@ func New(
 	if err := app.initModelSelection(ctx); err != nil {
 		return nil, err
 	}
-	app.systemPrompt, err = prompts.BuildSystemPrompt()
+	app.systemPrompt, err = prompts.BuildSystemPrompt(prompts.SystemPromptOptions{Goals: true, Plan: true})
 	if err != nil {
 		return nil, err
 	}
+	subagentBase, err := prompts.BuildSystemPrompt(prompts.SystemPromptOptions{})
+	if err != nil {
+		return nil, err
+	}
+	app.subagentPrompt = prompts.BuildSubagentInstruction(subagentBase)
 	homeDirectory, err := os.UserHomeDir()
 	if err != nil {
 		slog.Warn("resolve home directory for skills", "error", err)
@@ -316,7 +323,6 @@ func (a *Application) newAgent(spec agentSpec) (*agent.ReActAgent, error) {
 		Streaming:            true,
 		WebSearch:            a.cfg.LLM.WebSearch,
 		MaxParallelToolCalls: maxParallelToolCalls,
-		StepBudgetWarnings:   a.cfg.Agent.StepBudgetWarnings,
 	})
 }
 
@@ -370,6 +376,28 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 		return nil, fmt.Errorf("register subagent skill tool: %w", err)
 	}
 
+	// goal 工具只注册给主 Agent：子 Agent 接的是被委派的单轮任务，
+	// 跨轮目标属于会话级别的决定。
+	goalTools, err := tools.NewGoalTools(a.db.Goals)
+	if err != nil {
+		return nil, fmt.Errorf("create goal tools: %w", err)
+	}
+	for _, tool := range goalTools {
+		if err := mainToolRegistry.Register(tool); err != nil {
+			return nil, fmt.Errorf("register goal tools: %w", err)
+		}
+	}
+
+	// 清单也只在主 Agent：子 Agent 接的是被委派的单轮任务，界面上的"本轮计划"
+	// 属于正在和人对齐的那个会话。
+	todoTool, err := tools.NewTodoTool(a.db.Todos)
+	if err != nil {
+		return nil, fmt.Errorf("create todo tool: %w", err)
+	}
+	if err := mainToolRegistry.Register(todoTool); err != nil {
+		return nil, fmt.Errorf("register todo tool: %w", err)
+	}
+
 	mainContextManager, err := contextmgr.NewManager(a.contextConfig)
 	if err != nil {
 		return nil, fmt.Errorf("create context manager: %w", err)
@@ -391,7 +419,7 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 	subagentAgent, err := a.newAgent(agentSpec{
 		description: "egent subagent",
 		subagent:    true,
-		instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
+		instruction: a.subagentPrompt,
 		tools:       subagentToolRegistry,
 		context:     subagentContextManager,
 	})
@@ -405,6 +433,8 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 		a.db.Messages,
 		a.db.Compactions,
 		a.db.Leases,
+		a.db.Goals,
+		a.db.Todos,
 	)
 	for _, registration := range []runtime.AgentRegistration{
 		{
@@ -424,7 +454,7 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 			NewAgent: a.newAgentFactory(agentSpec{
 				description: "egent subagent",
 				subagent:    true,
-				instruction: prompts.BuildSubagentInstruction(a.systemPrompt),
+				instruction: a.subagentPrompt,
 				context:     subagentContextManager,
 			}),
 		},

@@ -57,6 +57,44 @@ func waitForSessionEvents(
 	}
 }
 
+// loadGoalCommand 异步查询当前会话的持久目标。
+func (m *model) loadGoalCommand() tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	sessionID := m.sessionID
+	generation := m.eventGeneration
+	if client == nil || sessionID == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		goal, err := client.Goal(ctx, sessionID)
+		return goalLoadedMessage{
+			generation: generation,
+			goal:       goal,
+			err:        err,
+		}
+	}
+}
+
+// loadTodoCommand 异步查询当前会话的清单。
+func (m *model) loadTodoCommand() tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	sessionID := m.sessionID
+	generation := m.eventGeneration
+	if client == nil || sessionID == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		todos, err := client.Todos(ctx, sessionID)
+		return todoLoadedMessage{
+			generation: generation,
+			todos:      todos,
+			err:        err,
+		}
+	}
+}
+
 // waitForMCPLoad 等待后台 MCP 加载结果。
 func waitForMCPLoad(ready <-chan MCPLoadResult) tea.Cmd {
 	if ready == nil {

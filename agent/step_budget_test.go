@@ -352,3 +352,44 @@ func (t observingTool) Execute(
 func (observingTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return false
 }
+
+// TestStepBudgetWarningsByRoundKind 验证普通轮次和 goal 轮次使用不同阈值。
+func TestStepBudgetWarningsByRoundKind(t *testing.T) {
+	reActAgent := &ReActAgent{config: ReActConfig{
+		StepBudgetWarnings: []int{10, 20},
+	}}
+	if got := reActAgent.stepBudgetWarnings(&TurnContext{}); len(got) != 2 ||
+		got[0] != 10 || got[1] != 20 {
+		t.Fatalf("normal warnings = %v, want configured thresholds", got)
+	}
+	got := reActAgent.stepBudgetWarnings(&TurnContext{GoalTurn: 3})
+	if len(got) != 2 || got[0] != 300 || got[1] != 400 {
+		t.Fatalf("goal warnings = %v, want goal thresholds", got)
+	}
+	if goalStepBudgetWarnings()[1] >= defaultStepBudgetWarnings()[4] {
+		t.Fatal("goal hard stop must be earlier than the normal one")
+	}
+}
+
+// TestStepBudgetGoalNotices 验证 goal 轮次的提醒不说"结束任务"。
+func TestStepBudgetGoalNotices(t *testing.T) {
+	budget := stepBudget{warnings: goalStepBudgetWarnings(), goal: true}
+	progress := budget.notice(300)
+	for _, want := range []string{"goal turn", "next concrete action"} {
+		if !strings.Contains(progress, want) {
+			t.Fatalf("progress notice = %q, want %q", progress, want)
+		}
+	}
+	final := budget.notice(400)
+	for _, want := range []string{
+		"last step of this goal turn",
+		"next turn continues automatically",
+	} {
+		if !strings.Contains(final, want) {
+			t.Fatalf("final notice = %q, want %q", final, want)
+		}
+	}
+	if strings.Contains(final, "final response") {
+		t.Fatalf("goal turn notice must not ask for a final response: %q", final)
+	}
+}

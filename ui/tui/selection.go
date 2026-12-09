@@ -72,6 +72,11 @@ func (m *model) handleMouse(message tea.MouseMsg) tea.Cmd {
 		tea.MouseButtonWheelDown,
 		tea.MouseButtonWheelLeft,
 		tea.MouseButtonWheelRight:
+		// 指针停在目标面板上时，滚轮先交给步骤窗口：面板高度固定，
+		// 步骤多出来的部分只能靠它翻看。
+		if m.scrollPlanPanelOnWheel(message) {
+			return nil
+		}
 		var command tea.Cmd
 		m.viewport, command = m.viewport.Update(message)
 		return command
@@ -138,6 +143,43 @@ func (m *model) handleMouse(message tea.MouseMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// scrollPlanPanelOnWheel 把落在清单块上的滚轮事件交给条目窗口。
+//
+// 只要指针停在清单上就吃掉这个滚轮，哪怕清单已经滚到头：否则滚到边界之后
+// 再滚一下，滚的就是身后的 transcript，读清单的手感会突然跳到别处。
+func (m *model) scrollPlanPanelOnWheel(message tea.MouseMsg) bool {
+	if len(m.todos) == 0 || !m.mouseOnPlanPanel(message.Y) {
+		return false
+	}
+	delta := 1
+	switch message.Button {
+	case tea.MouseButtonWheelUp:
+		delta = -1
+	case tea.MouseButtonWheelDown:
+	default:
+		return false
+	}
+	if m.planScroll(delta) {
+		m.relayout()
+	}
+	return true
+}
+
+// mouseOnPlanPanel 报告屏幕行是否落在清单块上。
+//
+// 固定栏自上而下是：分隔空行，然后是目标行和紧随其后的清单条目——有目标时
+// 清单不单独起标题，所以清单紧接在目标行下面。
+func (m *model) mouseOnPlanPanel(y int) bool {
+	planHeight := m.planPanelHeight()
+	if planHeight == 0 {
+		return false
+	}
+	// 固定栏第一行是分隔空行，清单从目标行数之后开始。
+	start := 1 + m.goalPanelHeight()
+	offset := y - m.viewportRows()
+	return offset >= start && offset < start+planHeight
 }
 
 // mouseSelectionPoint 把终端坐标转换为滚动内容中的文本位置。

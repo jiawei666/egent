@@ -157,3 +157,29 @@ func TestReadToolRejectsUnsupportedBinary(t *testing.T) {
 		t.Fatalf("Execute() = %+v, want binary error", result)
 	}
 }
+
+// TestReadToolAcceptsUTF8CutMidRune 验证文件头切片切在多字节字符中间时仍按文本读取。
+//
+// 512 字节的嗅探窗口对中文文档是常态：单个汉字 3 字节，很容易正好被切开。
+// 截断在字符中间不代表文件是二进制。
+func TestReadToolAcceptsUTF8CutMidRune(t *testing.T) {
+	root := t.TempDir()
+	// 511 个 ASCII 之后接中文：第 512 字节落在「中」的中间。
+	content := strings.Repeat("a", 511) + strings.Repeat("中文测试\n", 40)
+	if err := os.WriteFile(filepath.Join(root, "notes.md"), []byte(content), 0o644); err != nil {
+		t.Fatalf("write text: %v", err)
+	}
+
+	tool := &readTool{baseTool: baseTool{root: root}}
+	result := tool.Execute(
+		context.Background(),
+		domain.ToolExecutionContext{},
+		json.RawMessage(`{"path":"notes.md","limit":1}`),
+	)
+	if result.IsError {
+		t.Fatalf("read(notes.md) = %q, want text", result.Content)
+	}
+	if !strings.Contains(result.Content, "中") {
+		t.Fatalf("read(notes.md) = %q, want the Chinese content", result.Content)
+	}
+}

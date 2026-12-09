@@ -20,6 +20,11 @@ import (
 //go:embed system_prompt.md
 var systemPromptTemplate string
 
+// runtimeContextTemplate 是嵌入的运行时上下文模板正文。
+//
+//go:embed runtime_context.md
+var runtimeContextTemplate string
+
 // RuntimeOptions 描述构建运行时上下文所需的宿主环境。
 type RuntimeOptions struct {
 	// WorkingDirectory 是工具的绝对工作目录。
@@ -30,8 +35,16 @@ type RuntimeOptions struct {
 	SkillsCatalog string
 }
 
+// SystemPromptOptions 控制只有部分 Agent 具备的指令章节。
+type SystemPromptOptions struct {
+	// Goals 表示包含 goal 工具章节；只有主 Agent 注册了这三个工具。
+	Goals bool
+	// Plan 表示包含清单工具章节；同样只有主 Agent 注册了 todo_write。
+	Plan bool
+}
+
 // BuildSystemPrompt 渲染稳定的系统指令。
-func BuildSystemPrompt() (string, error) {
+func BuildSystemPrompt(options SystemPromptOptions) (string, error) {
 	parsed, err := template.New("system_prompt").
 		Option("missingkey=error").
 		Parse(systemPromptTemplate)
@@ -40,7 +53,7 @@ func BuildSystemPrompt() (string, error) {
 	}
 
 	var builder strings.Builder
-	if err := parsed.Execute(&builder, nil); err != nil {
+	if err := parsed.Execute(&builder, options); err != nil {
 		return "", fmt.Errorf("prompts: render system template: %w", err)
 	}
 	return strings.TrimRight(builder.String(), "\n") + "\n", nil
@@ -77,46 +90,51 @@ func BuildRuntimeContext(options RuntimeOptions) (string, error) {
 		zone = "Local"
 	}
 
+	data := runtimeContextData{
+		WorkingDirectory:  absoluteDirectory,
+		GOOS:              goruntime.GOOS,
+		GOARCH:            goruntime.GOARCH,
+		Shell:             shell,
+		TimeZone:          zone,
+		UTCOffset:         formatUTCOffset(offset),
+		GitRoot:           root,
+		SkillsCatalog:     strings.TrimSpace(options.SkillsCatalog),
+		AgentInstructions: instructions,
+	}
+	parsed, err := template.New("runtime_context").
+		Option("missingkey=error").
+		Parse(runtimeContextTemplate)
+	if err != nil {
+		return "", fmt.Errorf("prompts: parse runtime context template: %w", err)
+	}
+
 	var builder strings.Builder
-	builder.WriteString("# Runtime context\n\n")
-	fmt.Fprintf(&builder, "- Working directory: `%s`\n", absoluteDirectory)
-	fmt.Fprintf(&builder, "- Operating system: `%s`\n", goruntime.GOOS)
-	fmt.Fprintf(&builder, "- CPU architecture: `%s`\n", goruntime.GOARCH)
-	fmt.Fprintf(
-		&builder,
-		"- Shell: `%s` (the bash tool executes commands with `bash -lc`)\n",
-		shell,
-	)
-	fmt.Fprintf(
-		&builder,
-		"- Time zone: `%s` (UTC%s)\n",
-		zone,
-		formatUTCOffset(offset),
-	)
-	if root != "" {
-		fmt.Fprintf(&builder, "- Git repository root: `%s`\n", root)
-	}
-
-	if catalog := strings.TrimSpace(options.SkillsCatalog); catalog != "" {
-		builder.WriteString("\n")
-		builder.WriteString(catalog)
-		builder.WriteString("\n")
-	}
-
-	if len(instructions) > 0 {
-		builder.WriteString("\n## AGENTS.md instructions\n\n")
-		builder.WriteString(
-			"The files below are ordered from the repository root to the " +
-				"current working directory and are not included here. Read the " +
-				"relevant ones with the `read` tool before changing code: later " +
-				"files have more specific scope and take precedence on conflicts.\n\n",
-		)
-		for _, path := range instructions {
-			fmt.Fprintf(&builder, "- `%s`\n", path)
-		}
-		builder.WriteString("\n")
+	if err := parsed.Execute(&builder, data); err != nil {
+		return "", fmt.Errorf("prompts: render runtime context template: %w", err)
 	}
 	return strings.TrimRight(builder.String(), "\n") + "\n", nil
+}
+
+// runtimeContextData 是运行时上下文模板的渲染数据。
+type runtimeContextData struct {
+	// WorkingDirectory 是绝对工作目录。
+	WorkingDirectory string
+	// GOOS 是宿主操作系统。
+	GOOS string
+	// GOARCH 是宿主 CPU 架构。
+	GOARCH string
+	// Shell 是 bash 工具使用的 shell。
+	Shell string
+	// TimeZone 是时区名称。
+	TimeZone string
+	// UTCOffset 是 UTC 偏移的展示文本。
+	UTCOffset string
+	// GitRoot 是仓库根目录，非仓库时为空。
+	GitRoot string
+	// SkillsCatalog 是已渲染的技能清单，为空时不输出。
+	SkillsCatalog string
+	// AgentInstructions 是从仓库根目录到工作目录的 AGENTS.md 路径。
+	AgentInstructions []string
 }
 
 // loadAgentInstructions 按仓库根目录到工作目录的顺序收集 AGENTS.md 路径。

@@ -21,6 +21,13 @@ type ToolExecutionContext struct {
 	ParentTurnID string
 	// WorkingDirectory 是当前会话的工具根目录；为空时使用工具注册时的默认目录。
 	WorkingDirectory string
+	// DirectHuman 表示本轮新增输入里有直接人类消息。
+	//
+	// goal 续行、子 Agent 和压缩摘要都不算人类输入：它们可以驱动工作，
+	// 但不能替人做会话级的决定。
+	DirectHuman bool
+	// GoalTurn 是当前轮次属于第几轮目标续行；0 表示不是续行轮次。
+	GoalTurn int
 }
 
 // ToolDefinition 是展示给模型的提供商无关工具描述。
