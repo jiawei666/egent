@@ -766,7 +766,7 @@ func (m *model) helpView() string {
 		truncate(keyHelpLine("tab", textHelpTab)),
 		truncate(keyHelpLine("home / end", textHelpJump)),
 		truncate(keyHelpLine("pgup / pgdown / wheel", textHelpScroll)),
-		truncate(keyHelpLine("wheel on plan", textHelpPlan)),
+		truncate(keyHelpLine("wheel on todos", textHelpPlan)),
 		truncate(keyHelpLine("drag", textHelpCopy)),
 		truncate(keyHelpLine("ctrl+c", textHelpQuit)),
 	}

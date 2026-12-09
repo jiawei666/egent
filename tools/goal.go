@@ -252,7 +252,6 @@ func (t *updateGoalTool) Definition() domain.ToolDefinition {
 				"type":        "string",
 				"description": "edit replaces the objective; complete ends the goal; blocked records a blocker.",
 				"enum":        []string{"edit", "complete", "blocked"},
-				"required":    true,
 			},
 			"objective": stringProperty(
 				"Replacement completion standard; valid only with action edit.",
