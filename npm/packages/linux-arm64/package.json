@@ -1,6 +1,6 @@
 {
   "name": "@jiawei666/egent-linux-arm64",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "license": "MIT",
   "description": "egent 的 linux-arm64 预编译二进制，由 @jiawei666/egent 主包调用。",
   "homepage": "https://github.com/jiawei666/egent",
