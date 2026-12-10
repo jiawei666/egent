@@ -462,7 +462,7 @@ func planFocusIndex(items []domain.TodoItem) int {
 		if item.Status == domain.StepDone {
 			continue
 		}
-		if item.Status == domain.StepDoing {
+		if item.Status == domain.StepInProgress {
 			return index
 		}
 		if pending < 0 {
@@ -509,7 +509,7 @@ func (m *model) renderPlanItem(item domain.TodoItem, width int) string {
 	case domain.StepDone:
 		marker = "[x]"
 		textStyle = m.theme.faint.Strikethrough(true)
-	case domain.StepDoing:
+	case domain.StepInProgress:
 		marker = "[~]"
 		markerStyle = m.theme.running
 		textStyle = m.theme.text

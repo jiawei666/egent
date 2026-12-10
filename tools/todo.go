@@ -41,8 +41,12 @@ func (t *todoTool) Definition() domain.ToolDefinition {
 			"list, so send the complete list each time.",
 		InputSchema: objectSchema(map[string]any{
 			"todos": map[string]any{
-				"type":        "array",
-				"description": "The complete task list, replacing any previous one.",
+				"type": "array",
+				"description": fmt.Sprintf(
+					"The complete task list, replacing any previous one. At most %d items.",
+					maxTodoItems,
+				),
+				"maxItems": maxTodoItems,
 				"items": map[string]any{
 					"type":                 "object",
 					"properties":           todoItemProperties(),
@@ -55,18 +59,39 @@ func (t *todoTool) Definition() domain.ToolDefinition {
 }
 
 // todoItemProperties 返回一条任务的属性 schema。
+//
+// 校验器里的被拒条件要在这里再说一遍：模型只看得到 schema，看不到
+// parseTodoItems，条数上限用关键字表达，跨条目约束只能写成文字。
 func todoItemProperties() map[string]any {
 	return map[string]any{
 		"text": map[string]any{
 			"type":        "string",
-			"description": "One task, phrased as a short action.",
+			"description": "One task, phrased as a short action. Texts must be unique.",
 		},
 		"status": map[string]any{
-			"type":        "string",
-			"description": "pending, doing or done.",
-			"enum":        []string{string(domain.StepPending), string(domain.StepDoing), string(domain.StepDone)},
+			"type": "string",
+			"description": statusChoices() + "; at most one item may be " +
+				string(domain.StepInProgress) + ".",
+			"enum": []string{
+				string(domain.StepPending),
+				string(domain.StepInProgress),
+				string(domain.StepDone),
+			},
 		},
 	}
+}
+
+// statusChoices 返回状态取值的人话列表。
+//
+// schema 的 enum、属性描述和错误文案共用它：状态名改一处就全跟着改，否则
+// 模型看到的取值和拒绝提示会互相矛盾。
+func statusChoices() string {
+	return fmt.Sprintf(
+		"%s, %s or %s",
+		domain.StepPending,
+		domain.StepInProgress,
+		domain.StepDone,
+	)
 }
 
 // IsConcurrencySafe 报告写操作必须独占。
@@ -132,7 +157,7 @@ func (t *todoTool) Execute(
 
 // parseTodoItems 校验并转换模型提交的清单。
 //
-// 空文本、重复内容和超过一个 doing 都会被拒：清单要能当作"这一步在做什么"
+// 空文本、重复内容和超过一个 in_progress 都会被拒：清单要能当作"这一步在做什么"
 // 的唯一答案，两个进行中等于没有答案。
 func parseTodoItems(inputs []todoItemInput) ([]domain.TodoItem, error) {
 	if len(inputs) > maxTodoItems {
@@ -140,7 +165,7 @@ func parseTodoItems(inputs []todoItemInput) ([]domain.TodoItem, error) {
 	}
 	items := make([]domain.TodoItem, 0, len(inputs))
 	seen := make(map[string]struct{}, len(inputs))
-	doing := 0
+	inProgress := 0
 	for _, input := range inputs {
 		text := strings.TrimSpace(input.Text)
 		if text == "" {
@@ -152,21 +177,26 @@ func parseTodoItems(inputs []todoItemInput) ([]domain.TodoItem, error) {
 		seen[text] = struct{}{}
 		status := domain.StepStatus(strings.TrimSpace(input.Status))
 		switch status {
-		case domain.StepPending, domain.StepDoing, domain.StepDone:
+		case domain.StepPending, domain.StepInProgress, domain.StepDone:
 		default:
 			return nil, fmt.Errorf(
-				"item %q has unknown status %q; use pending, doing or done",
+				"item %q has unknown status %q; use %s",
 				text,
 				input.Status,
+				statusChoices(),
 			)
 		}
-		if status == domain.StepDoing {
-			doing++
+		if status == domain.StepInProgress {
+			inProgress++
 		}
 		items = append(items, domain.TodoItem{Text: text, Status: status})
 	}
-	if doing > 1 {
-		return nil, fmt.Errorf("at most one item may be doing, got %d", doing)
+	if inProgress > 1 {
+		return nil, fmt.Errorf(
+			"at most one item may be %s, got %d",
+			domain.StepInProgress,
+			inProgress,
+		)
 	}
 	return items, nil
 }
@@ -180,9 +210,9 @@ func todoSummary(items []domain.TodoItem) string {
 		counts[item.Status]++
 	}
 	return fmt.Sprintf(
-		"Updated todo list: %d pending, %d doing, %d done.",
-		counts[domain.StepPending],
-		counts[domain.StepDoing],
-		counts[domain.StepDone],
+		"Updated todo list: %d %s, %d %s, %d %s.",
+		counts[domain.StepPending], domain.StepPending,
+		counts[domain.StepInProgress], domain.StepInProgress,
+		counts[domain.StepDone], domain.StepDone,
 	)
 }

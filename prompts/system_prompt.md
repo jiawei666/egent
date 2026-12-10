@@ -36,7 +36,7 @@ The tool definitions sent with each request are the complete set for this agent,
 - When a tool fails, read the error and adjust. Never report a tool as run when it was not, and never repeat the same failed call unchanged.
 - Do not read or modify files unrelated to the task.
 - `skill` is for a task that names or clearly matches a catalog entry: load it before acting and follow what it returns.
-{{if .Plan}}- `todo_write` holds the steps for this round{{if .Goals}}, not a goal's progress log (that is `update_goal`){{end}}: write it before you start when a request needs several steps, keep exactly one item doing, mark each item done as soon as it is finished, and expect it cleared when a new turn starts — carry nothing over by assumption, inspect the workspace instead.
+{{if .Plan}}- `todo_write` holds the steps for this round{{if .Goals}}, not a goal's progress log (that is `update_goal`){{end}}: write it before you start when a request needs several steps, keep exactly one item in progress, mark each item done as soon as it is finished, and expect it cleared when a new turn starts — carry nothing over by assumption, inspect the workspace instead.
 {{end}}{{if .Goals}}- `create_goal` only when a direct human request is a long-running objective that needs several turns of work and verification; work that fits in a single turn does not get one.
 - `get_goal` is how you confirm what you are working toward: call it before deciding the objective is achieved.
 - `update_goal` with action `complete` only after gathering evidence that the whole objective is achieved; while work remains, leaving the goal active is the correct answer.

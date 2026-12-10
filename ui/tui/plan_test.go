@@ -31,7 +31,7 @@ func TestPlanDistinguishesItemStates(t *testing.T) {
 	current := testModel(t)
 	current.todos = []domain.TodoItem{
 		{Text: "读 handler", Status: domain.StepDone},
-		{Text: "补用例", Status: domain.StepDoing},
+		{Text: "补用例", Status: domain.StepInProgress},
 		{Text: "跑 go test", Status: domain.StepPending},
 	}
 	view := current.planView()
@@ -66,7 +66,7 @@ func planItems(count int, focus int) []domain.TodoItem {
 		case index < focus:
 			status = domain.StepDone
 		case index == focus:
-			status = domain.StepDoing
+			status = domain.StepInProgress
 		}
 		items = append(items, domain.TodoItem{
 			Text:   fmt.Sprintf("item %d", index),
@@ -90,7 +90,7 @@ func TestPlanWindowFollowsFocus(t *testing.T) {
 	}
 	// 进行中的那条落在窗口第一行：模型完成一条，窗口就往下走一条。
 	if !strings.Contains(lines[1], "[~] item 7") {
-		t.Fatalf("first plan line = %q, want the doing item", lines[1])
+		t.Fatalf("first plan line = %q, want the in_progress item", lines[1])
 	}
 	if !strings.Contains(lines[maxPlanLines], "item 11") {
 		t.Fatalf("last plan line = %q, want the window to end at item 11", lines[maxPlanLines])
@@ -103,7 +103,7 @@ func TestPlanWindowSticksToTheEnd(t *testing.T) {
 	current.todos = planItems(12, 12)
 	view := ansi.Strip(current.planView())
 	if !strings.Contains(view, "[~] item 12") {
-		t.Fatalf("planView() is missing the doing item:\n%s", view)
+		t.Fatalf("planView() is missing the in_progress item:\n%s", view)
 	}
 	lines := strings.Split(view, "\n")
 	if !strings.Contains(lines[1], "item 8") {
@@ -196,7 +196,7 @@ func TestPlanPanelWheelNeverFallsThrough(t *testing.T) {
 // TestPlanMarkersDoNotAnimate 验证清单标记不随动画相位变化：它只表达状态。
 func TestPlanMarkersDoNotAnimate(t *testing.T) {
 	current := testModel(t)
-	current.todos = []domain.TodoItem{{Text: "补用例", Status: domain.StepDoing}}
+	current.todos = []domain.TodoItem{{Text: "补用例", Status: domain.StepInProgress}}
 	for _, phase := range []int{0, 3, 7} {
 		current.runStep = phase
 		view := ansi.Strip(current.planView())
@@ -213,7 +213,7 @@ func TestPlanLoadsOnToolResult(t *testing.T) {
 	updated, command := current.Update(todoLoadedMessage{
 		generation: 1,
 		todos: []domain.TodoItem{
-			{Text: "读代码", Status: domain.StepDoing},
+			{Text: "读代码", Status: domain.StepInProgress},
 		},
 	})
 	current = updated.(*model)

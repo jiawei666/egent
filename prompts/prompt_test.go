@@ -56,7 +56,7 @@ func TestBuildSystemPromptCarriesToolAdvice(t *testing.T) {
 		"`skill` is for a task that names or clearly matches a catalog entry",
 		// todo_write 的建议。
 		"not a goal's progress log (that is `update_goal`)",
-		"keep exactly one item doing",
+		"keep exactly one item in progress",
 		"expect it cleared when a new turn starts",
 		// goal 的建议。
 		"long-running objective that needs several turns",

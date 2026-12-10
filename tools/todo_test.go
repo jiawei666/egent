@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -87,12 +88,12 @@ func TestTodoWriteReplacesWholeList(t *testing.T) {
 
 	result := executeTodoTool(t, registry, execution, `{"todos":[
 		{"text":"读 handler","status":"done"},
-		{"text":"补用例","status":"doing"}
+		{"text":"补用例","status":"in_progress"}
 	]}`)
 	if result.IsError {
 		t.Fatalf("todo_write = %q", result.Content)
 	}
-	if result.Content != "Updated todo list: 0 pending, 1 doing, 1 done." {
+	if result.Content != "Updated todo list: 0 pending, 1 in_progress, 1 done." {
 		t.Fatalf("todo_write = %q, want the fixed confirmation", result.Content)
 	}
 	if got := len(repo.todos["session-1"].Items); got != 2 {
@@ -100,7 +101,7 @@ func TestTodoWriteReplacesWholeList(t *testing.T) {
 	}
 
 	// 第二次调用整表替换：旧条目不会残留。
-	result = executeTodoTool(t, registry, execution, `{"todos":[{"text":"跑 go test","status":"doing"}]}`)
+	result = executeTodoTool(t, registry, execution, `{"todos":[{"text":"跑 go test","status":"in_progress"}]}`)
 	if result.IsError {
 		t.Fatalf("second todo_write = %q", result.Content)
 	}
@@ -133,8 +134,14 @@ func TestTodoWriteRejectsBadInput(t *testing.T) {
 				`{"text":"i","status":"pending"}]}`,
 			"at most 8 items",
 		},
-		{"two doing", `{"todos":[{"text":"a","status":"doing"},{"text":"b","status":"doing"}]}`, "at most one item may be doing"},
-		{"unknown status", `{"todos":[{"text":"a","status":"finished"}]}`, "pending, doing or done"},
+		{
+			"two in progress",
+			`{"todos":[{"text":"a","status":"in_progress"},{"text":"b","status":"in_progress"}]}`,
+			"at most one item may be in_progress",
+		},
+		{"unknown status", `{"todos":[{"text":"a","status":"finished"}]}`, "pending, in_progress or done"},
+		// 旧取值 doing 已废弃：保留接受它等于同时维护两套状态名。
+		{"retired status", `{"todos":[{"text":"a","status":"doing"}]}`, "pending, in_progress or done"},
 	}
 	for _, item := range cases {
 		result := executeTodoTool(t, registry, execution, item.arguments)
@@ -170,12 +177,66 @@ func TestTodoWriteDefinitionStaysMechanical(t *testing.T) {
 	}
 	for _, advice := range []string{
 		"single-step",
-		"exactly one item doing",
+		"exactly one item in progress",
 		"before you start",
 		"cleared when the next turn starts",
 	} {
 		if strings.Contains(description, advice) {
 			t.Fatalf("todo_write description duplicates prompt advice %q:\n%s", advice, description)
 		}
+	}
+}
+
+// TestTodoWriteDefinitionDeclaresLimits 验证被拒条件写在模型看得到的地方：
+// 条数上限进 schema 的 maxItems，跨条目约束进属性描述。
+//
+// 校验器里的规则只有 egent 自己知道，模型只看得到工具定义；少写一句就换来
+// 一次“先被拒、再改正”的往返。
+func TestTodoWriteDefinitionDeclaresLimits(t *testing.T) {
+	registry, _ := newTodoTestRegistry(t)
+	definitions := registry.Definitions()
+	if len(definitions) != 1 {
+		t.Fatalf("definitions = %d, want 1", len(definitions))
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+			MaxItems    int    `json:"maxItems"`
+			Items       struct {
+				Properties map[string]struct {
+					Description string   `json:"description"`
+					Enum        []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(definitions[0].InputSchema, &schema); err != nil {
+		t.Fatalf("InputSchema is not a JSON object: %v", err)
+	}
+	todos := schema.Properties["todos"]
+	if todos.MaxItems != maxTodoItems {
+		t.Fatalf("todos maxItems = %d, want %d", todos.MaxItems, maxTodoItems)
+	}
+	if want := fmt.Sprintf("At most %d items", maxTodoItems); !strings.Contains(todos.Description, want) {
+		t.Fatalf("todos description is missing %q:\n%s", want, todos.Description)
+	}
+	if !strings.Contains(todos.Items.Properties["text"].Description, "unique") {
+		t.Fatalf(
+			"text description does not say texts are unique:\n%s",
+			todos.Items.Properties["text"].Description,
+		)
+	}
+	status := todos.Items.Properties["status"]
+	if want := "at most one item may be " + string(domain.StepInProgress); !strings.Contains(status.Description, want) {
+		t.Fatalf("status description is missing %q:\n%s", want, status.Description)
+	}
+	// enum 是模型最先读到的取值表：状态改名后它必须跟着变，否则旧词还会继续被填。
+	want := []string{
+		string(domain.StepPending),
+		string(domain.StepInProgress),
+		string(domain.StepDone),
+	}
+	if strings.Join(status.Enum, ",") != strings.Join(want, ",") {
+		t.Fatalf("status enum = %v, want %v", status.Enum, want)
 	}
 }

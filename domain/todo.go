@@ -12,7 +12,7 @@ import (
 type TodoItem struct {
 	// Text 是面向人的任务描述。
 	Text string `json:"text"`
-	// Status 是任务状态：pending、doing 或 done。
+	// Status 是任务状态：pending、in_progress 或 done。
 	Status StepStatus `json:"status"`
 }
 

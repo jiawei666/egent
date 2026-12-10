@@ -100,7 +100,7 @@ func TestGoalBarCarriesNoPlan(t *testing.T) {
 		TurnsStarted: 3,
 		MaxTurns:     64,
 	}
-	current.todos = []domain.TodoItem{{Text: "读代码", Status: domain.StepDoing}}
+	current.todos = []domain.TodoItem{{Text: "读代码", Status: domain.StepInProgress}}
 	view := ansi.Strip(current.goalBarView())
 	if strings.Contains(view, "读代码") {
 		t.Fatalf("goalBarView() = %q, want no plan items", view)
