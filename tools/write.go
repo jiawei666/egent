@@ -27,9 +27,8 @@ type writeInput struct {
 // Definition 返回 write 工具的描述和参数 schema。
 func (t *writeTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
-		Name: "write",
-		Description: "Create or overwrite one file. Parent directories are created automatically. " +
-			"Use edit instead when only part of an existing file should change.",
+		Name:        "write",
+		Description: "Create or overwrite one file. Parent directories are created automatically.",
 		InputSchema: objectSchema(map[string]any{
 			"path":    stringProperty("Path to the file to write."),
 			"content": stringProperty("Complete file content."),

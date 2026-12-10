@@ -36,10 +36,8 @@ type skillInput struct {
 // Definition 返回 skill 工具的描述和参数 schema。
 func (t *Tool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
-		Name: ToolName,
-		Description: "Load the full instructions for a skill listed in the session " +
-			"skill catalog. Call it before acting on a task that names or clearly " +
-			"matches a skill, then follow the returned instructions.",
+		Name:        ToolName,
+		Description: "Load the full instructions for a skill listed in the session skill catalog.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{

@@ -147,7 +147,11 @@ func New(
 	if err := app.initModelSelection(ctx); err != nil {
 		return nil, err
 	}
-	app.systemPrompt, err = prompts.BuildSystemPrompt(prompts.SystemPromptOptions{Goals: true, Plan: true})
+	app.systemPrompt, err = prompts.BuildSystemPrompt(prompts.SystemPromptOptions{
+		Goals:     true,
+		Plan:      true,
+		Subagents: true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -470,10 +474,7 @@ func (a *Application) Manager(ctx context.Context) (*runtime.Manager, error) {
 		ToolName:  "subagent",
 		AgentType: domain.AgentTypeSub,
 		Description: "Delegate an independent, self-contained task to a child agent " +
-			"running in its own session. Returns a child turn id immediately; the " +
-			"child reports progress and final results with the shared send_message tool. " +
-			"The child session stays open after it finishes: close it with " +
-			"close_subagent once you no longer need it.",
+			"running in its own session. Returns a child turn id immediately.",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create subagent tool: %w", err)

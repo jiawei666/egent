@@ -32,15 +32,13 @@ func NewTodoTool(repo domain.TodoRepository) (domain.Tool, error) {
 
 // Definition 返回 todo_write 的工具描述。
 //
-// 行为要求在描述里，而不是在轮次提示词里：描述每一步的请求都会带上，
-// 提示词只在轮次开头出现一次。
+// 只写机制：什么动作、参数怎么用。什么时候该写清单、一轮里该保持什么状态，
+// 属于使用建议，统一写在系统指令的 Tool use 里。
 func (t *todoTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "todo_write",
-		Description: "Record this round's task list to plan multi-step work and show progress; " +
-			"skip it for a single-step task. Write the list before you start, keep exactly one " +
-			"item doing while work remains, and mark each item done as soon as it is finished. " +
-			"Every call replaces the whole list, and the list is cleared when the next turn starts.",
+		Description: "Record the current round's task list. Every call replaces the whole " +
+			"list, so send the complete list each time.",
 		InputSchema: objectSchema(map[string]any{
 			"todos": map[string]any{
 				"type":        "array",

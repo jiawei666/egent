@@ -34,14 +34,60 @@ func TestBuildSystemPromptDescribesSupportedTools(t *testing.T) {
 	}
 }
 
-// TestBuildSystemPromptGatesGoalSection 验证 goal 章节只出现在具备 goal 工具的 Agent 中。
+// TestBuildSystemPromptCarriesToolAdvice 验证每个内置工具的使用建议都在系统指令里
+// 有归宿：建议写在 Tool use，机制留在工具自己的描述里。
+func TestBuildSystemPromptCarriesToolAdvice(t *testing.T) {
+	systemPrompt, err := BuildSystemPrompt(SystemPromptOptions{
+		Goals:     true,
+		Plan:      true,
+		Subagents: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt() error = %v", err)
+	}
+	for _, want := range []string{
+		// 文件与命令工具的选择与纪律。
+		"Inspect before you change",
+		"use `edit`",
+		"`bash` runs alone unless the call sets `parallel: true`",
+		"never repeat the same failed call",
+		// skill 的调用时机。
+		"`skill` is for a task that names or clearly matches a catalog entry",
+		// todo_write 的建议。
+		"not a goal's progress log (that is `update_goal`)",
+		"keep exactly one item doing",
+		"expect it cleared when a new turn starts",
+		// goal 的建议。
+		"long-running objective that needs several turns",
+		"call it before deciding the objective is achieved",
+		"while work remains, leaving the goal active is the correct answer",
+		"only when a direct human request changes it",
+		"one concrete condition has persisted across several turns",
+		// subagent 的建议。
+		"cannot start children of its own",
+		"the task is done only once that report arrives",
+		"call `close_subagent` once you no longer need it",
+	} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Fatalf("system prompt is missing tool advice %q:\n%s", want, systemPrompt)
+		}
+	}
+	// 清单不再是第二份工具目录：定义由每次请求的 tools 数组携带。
+	if strings.Contains(systemPrompt, "## Tools") {
+		t.Fatalf("system prompt still carries a tool inventory:\n%s", systemPrompt)
+	}
+}
+
+// TestBuildSystemPromptGatesGoalSection 验证 goal 只出现在具备 goal 工具的 Agent 中。
 func TestBuildSystemPromptGatesGoalSection(t *testing.T) {
 	withoutGoals, err := BuildSystemPrompt(SystemPromptOptions{})
 	if err != nil {
 		t.Fatalf("BuildSystemPrompt() error = %v", err)
 	}
-	if strings.Contains(withoutGoals, "## Goals") {
-		t.Fatalf("subagent prompt must not mention goals:\n%s", withoutGoals)
+	for _, absent := range []string{"`create_goal`", "`get_goal`", "`update_goal`"} {
+		if strings.Contains(withoutGoals, absent) {
+			t.Fatalf("subagent prompt must not mention %s:\n%s", absent, withoutGoals)
+		}
 	}
 
 	withGoals, err := BuildSystemPrompt(SystemPromptOptions{Goals: true})
@@ -49,10 +95,10 @@ func TestBuildSystemPromptGatesGoalSection(t *testing.T) {
 		t.Fatalf("BuildSystemPrompt(Goals) error = %v", err)
 	}
 	for _, want := range []string{
-		"## Goals",
 		"`create_goal`",
-		"`<goal_turn>`",
+		"`get_goal`",
 		"`update_goal`",
+		"action `complete`",
 	} {
 		if !strings.Contains(withGoals, want) {
 			t.Fatalf("main agent prompt is missing %q:\n%s", want, withGoals)
@@ -60,13 +106,13 @@ func TestBuildSystemPromptGatesGoalSection(t *testing.T) {
 	}
 }
 
-// TestBuildSystemPromptGatesPlanSection 验证清单章节只出现在具备 todo_write 的 Agent 中。
+// TestBuildSystemPromptGatesPlanSection 验证清单建议只出现在具备 todo_write 的 Agent 中。
 func TestBuildSystemPromptGatesPlanSection(t *testing.T) {
 	withoutPlan, err := BuildSystemPrompt(SystemPromptOptions{Goals: true})
 	if err != nil {
 		t.Fatalf("BuildSystemPrompt() error = %v", err)
 	}
-	if strings.Contains(withoutPlan, "## Plan") || strings.Contains(withoutPlan, "todo_write") {
+	if strings.Contains(withoutPlan, "todo_write") {
 		t.Fatalf("prompt without the tool must not mention the plan:\n%s", withoutPlan)
 	}
 
@@ -75,18 +121,57 @@ func TestBuildSystemPromptGatesPlanSection(t *testing.T) {
 		t.Fatalf("BuildSystemPrompt(Plan) error = %v", err)
 	}
 	for _, want := range []string{
-		"## Plan",
 		"`todo_write`",
-		"cleared when the next turn starts",
+		"cleared when a new turn starts",
 	} {
 		if !strings.Contains(withPlan, want) {
 			t.Fatalf("main agent prompt is missing %q:\n%s", want, withPlan)
 		}
 	}
-	// 计划不再挂在 goal 章节下：两段各自说自己的事。
-	goalsSection := withPlan[strings.Index(withPlan, "## Goals"):strings.Index(withPlan, "## Plan")]
-	if strings.Contains(goalsSection, "todo_write") {
-		t.Fatalf("goals section still carries the plan:\n%s", goalsSection)
+}
+
+// TestBuildSystemPromptGatesSubagentSection 验证子 Agent 建议只出现在注册了
+// subagent 的主 Agent 中。
+func TestBuildSystemPromptGatesSubagentSection(t *testing.T) {
+	withoutSubagents, err := BuildSystemPrompt(SystemPromptOptions{Goals: true, Plan: true})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt() error = %v", err)
+	}
+	for _, absent := range []string{"subagent", "`send_message`"} {
+		if strings.Contains(withoutSubagents, absent) {
+			t.Fatalf("prompt without the tool must not mention %s:\n%s", absent, withoutSubagents)
+		}
+	}
+
+	withSubagents, err := BuildSystemPrompt(SystemPromptOptions{Subagents: true})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt(Subagents) error = %v", err)
+	}
+	for _, want := range []string{
+		"`subagent`",
+		"`send_message`",
+		"`close_subagent`",
+	} {
+		if !strings.Contains(withSubagents, want) {
+			t.Fatalf("main agent prompt is missing %q:\n%s", want, withSubagents)
+		}
+	}
+}
+
+// TestBuildSystemPromptSectionOrder 验证工具建议单独成节，并且排在验证与交付之前。
+func TestBuildSystemPromptSectionOrder(t *testing.T) {
+	systemPrompt, err := BuildSystemPrompt(SystemPromptOptions{Goals: true, Plan: true, Subagents: true})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt() error = %v", err)
+	}
+	usageIndex := strings.Index(systemPrompt, "## Tool use")
+	verificationIndex := strings.Index(systemPrompt, "## Verification and delivery")
+	if usageIndex < 0 || verificationIndex < usageIndex {
+		t.Fatalf(
+			"section order tool use/verification = %d/%d",
+			usageIndex,
+			verificationIndex,
+		)
 	}
 }
 

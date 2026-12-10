@@ -135,9 +135,8 @@ type getGoalTool struct {
 // Definition 返回 get_goal 的工具描述。
 func (t *getGoalTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
-		Name: "get_goal",
-		Description: "Read the current session goal. Returns null when no goal is set. " +
-			"Read it before deciding whether the whole objective is achieved.",
+		Name:        "get_goal",
+		Description: "Read the current session's persisted goal. Returns null when no goal is set.",
 		InputSchema: objectSchema(map[string]any{}),
 	}
 }
@@ -170,10 +169,8 @@ type createGoalTool struct {
 func (t *createGoalTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "create_goal",
-		Description: "Create a persisted goal that keeps this session working across automatic " +
-			"continuation turns. Use it when a direct human request is a long-running objective " +
-			"that needs several turns of work and verification; do not use it for work that fits " +
-			"in a single turn.",
+		Description: "Create the session's persisted goal from a completion objective. An active " +
+			"goal keeps the session working across automatic continuation turns.",
 		InputSchema: objectSchema(map[string]any{
 			"objective": stringProperty(
 				"The concrete completion objective inferred from the direct human request.",
@@ -244,9 +241,8 @@ type updateGoalTool struct {
 func (t *updateGoalTool) Definition() domain.ToolDefinition {
 	return domain.ToolDefinition{
 		Name: "update_goal",
-		Description: "Update the current goal. edit replaces the completion standard and " +
-			"requires a direct human request; complete ends the goal; blocked records a concrete " +
-			"condition that prevents progress. The round's task list is todo_write, not this tool.",
+		Description: "Update the current goal. edit replaces the completion standard, complete " +
+			"ends the goal, blocked records a concrete condition that prevents progress.",
 		InputSchema: objectSchema(map[string]any{
 			"action": map[string]any{
 				"type":        "string",

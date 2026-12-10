@@ -156,23 +156,26 @@ func TestTodoWriteRejectsSubagent(t *testing.T) {
 	}
 }
 
-// TestTodoWriteDefinitionCarriesBehaviour 验证行为要求写在工具描述里：
-// 描述是每一步请求都带的，轮次提示词不是。
-func TestTodoWriteDefinitionCarriesBehaviour(t *testing.T) {
+// TestTodoWriteDefinitionStaysMechanical 验证描述只讲机制：什么时候该写清单、
+// 一轮里保持什么状态属于使用建议，统一写在系统指令的 Tool use 里。
+func TestTodoWriteDefinitionStaysMechanical(t *testing.T) {
 	registry, _ := newTodoTestRegistry(t)
 	definitions := registry.Definitions()
 	if len(definitions) != 1 {
 		t.Fatalf("definitions = %d, want 1", len(definitions))
 	}
 	description := definitions[0].Description
-	for _, want := range []string{
-		"before you start",
+	if !strings.Contains(description, "replaces the whole list") {
+		t.Fatalf("todo_write description lost its mechanism:\n%s", description)
+	}
+	for _, advice := range []string{
+		"single-step",
 		"exactly one item doing",
-		"as soon as it is finished",
-		"replaces the whole list",
+		"before you start",
+		"cleared when the next turn starts",
 	} {
-		if !strings.Contains(description, want) {
-			t.Fatalf("todo_write description is missing %q:\n%s", want, description)
+		if strings.Contains(description, advice) {
+			t.Fatalf("todo_write description duplicates prompt advice %q:\n%s", advice, description)
 		}
 	}
 }
