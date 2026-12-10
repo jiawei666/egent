@@ -457,3 +457,34 @@ func TestAnthropicStreamKeepsTruncatedEmptyResponse(t *testing.T) {
 		t.Fatalf("stop reason = %q, want max_tokens", response.StopReason)
 	}
 }
+
+// TestAnthropicUsageCountsCachedInput 验证缓存命中的输入仍算进上下文占用。
+//
+// Anthropic 的 input_tokens 只报未命中缓存的增量，命中前缀在
+// cache_read_input_tokens 里；只看 input_tokens 会让一次 15 万 token 的请求
+// 显示成 700 个 token，底部占用一直是 0%，压缩预算也校不准。
+func TestAnthropicUsageCountsCachedInput(t *testing.T) {
+	response := &anthropic.Message{
+		ID: "msg_cached",
+		Usage: anthropic.Usage{
+			InputTokens:              712,
+			CacheReadInputTokens:     151_552,
+			CacheCreationInputTokens: 1_200,
+			OutputTokens:             747,
+		},
+	}
+
+	got, err := anthropicDomainResponse(response, time.UTC)
+	if err != nil {
+		t.Fatalf("anthropicDomainResponse() error = %v", err)
+	}
+	if got.Usage.InputTokens != 153_464 {
+		t.Fatalf("input tokens = %d, want 153464 (uncached + cache read + cache write)", got.Usage.InputTokens)
+	}
+	if got.Usage.CachedInputTokens != 151_552 {
+		t.Fatalf("cached input tokens = %d, want 151552", got.Usage.CachedInputTokens)
+	}
+	if got.Usage.TotalTokens != 154_211 {
+		t.Fatalf("total tokens = %d, want 154211", got.Usage.TotalTokens)
+	}
+}

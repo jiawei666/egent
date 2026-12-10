@@ -1344,11 +1344,15 @@ func (m *model) handleSessionEvent(sessionEvent runtime.SessionEvent) tea.Cmd {
 }
 
 // contextUsageTokens 返回一次模型调用用于展示上下文占用的 token 数。
+//
+// 占用按「输入 + 输出」算：InputTokens 是完整输入（含命中缓存的前缀），
+// 而 TotalTokens 在 Anthropic 兼容网关上只含未缓存的输入，命中缓存时会
+// 把十几万 token 的上下文显示成几百个 token。
 func contextUsageTokens(usage domain.LLMUsage) int {
-	if usage.TotalTokens > 0 {
-		return usage.TotalTokens
+	if tokens := usage.InputTokens + usage.OutputTokens; tokens > 0 {
+		return tokens
 	}
-	return usage.InputTokens + usage.OutputTokens
+	return usage.TotalTokens
 }
 
 // resetReasoning 清空当前步骤的推理摘要、原始思考和重试提示。

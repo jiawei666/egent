@@ -308,12 +308,7 @@ func anthropicDomainResponse(
 	if err != nil {
 		return domain.LLMResponse{}, fmt.Errorf("anthropic: decode output: %w", err)
 	}
-	usage := domain.LLMUsage{
-		InputTokens:       int(response.Usage.InputTokens),
-		OutputTokens:      int(response.Usage.OutputTokens),
-		TotalTokens:       int(response.Usage.InputTokens + response.Usage.OutputTokens),
-		CachedInputTokens: int(response.Usage.CacheReadInputTokens),
-	}
+	usage := anthropicUsage(response.Usage)
 
 	return domain.LLMResponse{
 		ID: response.ID,
@@ -326,6 +321,24 @@ func anthropicDomainResponse(
 		StopReason: stopReason,
 		Usage:      usage,
 	}, nil
+}
+
+// anthropicUsage 把 Anthropic 上报的用量换算成领域用量。
+//
+// Anthropic 的 input_tokens 只算未命中缓存的那一段：命中缓存的前缀记在
+// cache_read_input_tokens，写进缓存的新增部分记在 cache_creation_input_tokens。
+// 领域里的 InputTokens 表示整次请求的输入总量，和 OpenAI 的 prompt_tokens
+// 口径一致；直接取 input_tokens 会让命中缓存时输入缩到几百个 token，把上下文
+// 占用、压缩预算校准和锚点用量一起算低。
+func anthropicUsage(raw anthropic.Usage) domain.LLMUsage {
+	cached := int(raw.CacheReadInputTokens)
+	input := int(raw.InputTokens) + cached + int(raw.CacheCreationInputTokens)
+	return domain.LLMUsage{
+		InputTokens:       input,
+		OutputTokens:      int(raw.OutputTokens),
+		TotalTokens:       input + int(raw.OutputTokens),
+		CachedInputTokens: cached,
+	}
 }
 
 // anthropicTools 把领域工具定义转换为 Anthropic 工具参数。

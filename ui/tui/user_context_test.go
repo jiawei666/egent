@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/domain"
 )
 
 // TestUserBlockUsesTranslucentSurface 验证用户输入块用半透明底色渲染，
@@ -185,5 +186,41 @@ func TestTranscriptUserBlockFillsTerminalWidth(t *testing.T) {
 	}
 	if found == 0 {
 		t.Fatal("user block not found in transcript")
+	}
+}
+
+// TestFooterContextUsageCountsCachedInput 验证缓存命中的输入算进上下文占用。
+//
+// 命中前缀缓存后网关只上报几百个未缓存 token，TotalTokens 也随之缩到一千多；
+// 占用如果按 TotalTokens 算，十几万 token 的会话会一直显示 0%。
+func TestFooterContextUsageCountsCachedInput(t *testing.T) {
+	forceTrueColor(t)
+	current := testModel(t)
+	current.contextWindow = 1_000_000
+	current.width = 96
+	current.gitBranch = "main"
+
+	current.handleSessionEvent(sessionEvent(
+		"turn-cached",
+		1,
+		domain.TurnEvent{
+			Type: domain.EventModelCompleted,
+			Usage: &domain.LLMUsage{
+				InputTokens:       152_264,
+				CachedInputTokens: 151_552,
+				OutputTokens:      747,
+				TotalTokens:       1_459,
+			},
+			Message: &domain.Message{
+				Role:  domain.RoleAssistant,
+				Parts: []domain.ContentPart{domain.TextPart{Text: "done"}},
+			},
+		},
+	))
+
+	line := ansi.Strip(current.footerContextLine(current.width))
+	bar := wantProgressBar(contextBarCellsFor(current.width), 15)
+	if !strings.HasPrefix(line, "CTX "+bar+" 15%") {
+		t.Fatalf("footer context line = %q, want cached input counted as 15%%", line)
 	}
 }

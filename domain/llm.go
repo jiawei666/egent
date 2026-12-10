@@ -100,12 +100,12 @@ const (
 
 // LLMUsage 记录一次模型请求的 token 用量。
 type LLMUsage struct {
-	// InputTokens 是输入 token 数。
+	// InputTokens 是本次请求的完整输入 token 数，命中缓存的前缀也算在内。
 	InputTokens int
 	// OutputTokens 是输出 token 数。
 	OutputTokens int
-	// TotalTokens 是提供商报告的总 token 数。
+	// TotalTokens 是本次请求的输入与输出 token 总数。
 	TotalTokens int
-	// CachedInputTokens 是从缓存读取的输入 token 数。
+	// CachedInputTokens 是从缓存读取的输入 token 数，是 InputTokens 的一部分。
 	CachedInputTokens int
 }
