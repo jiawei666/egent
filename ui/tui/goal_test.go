@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
 )
 
 // TestGoalBarHiddenWithoutGoal 验证没有目标时不占用固定栏。
@@ -200,5 +201,48 @@ func TestGoalMissingNoticeOnlyOnExplicitView(t *testing.T) {
 	current = updated.(*model)
 	if view := ansi.Strip(current.transcriptView()); !strings.Contains(view, textGoalMissingNotice) {
 		t.Fatalf("显式查看没有提示:\n%s", view)
+	}
+}
+
+// TestGoalBarClearsOnSessionSwitch 验证切换会话时先清掉上一个会话的目标。
+//
+// 目标按会话存储：不等异步查询回填，旧目标会短暂甚至（查询失败时）一直挂在
+// 新会话的固定栏上。
+func TestGoalBarClearsOnSessionSwitch(t *testing.T) {
+	current := testModel(t)
+	current.client = &slashTestClient{}
+	current.sessionID = "session-old"
+	current.goal = &domain.Goal{Objective: "上一个会话的目标", Status: domain.GoalActive, MaxTurns: 10}
+	current.goalDismissedRevision = 3
+	t.Cleanup(current.close)
+
+	updated, _ := current.Update(sessionResumedMessage{
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{ID: "session-new", Title: "新会话"},
+		},
+		entry: runtime.SessionEntry{Session: domain.Session{ID: "session-new"}},
+	})
+	current = updated.(*model)
+
+	if current.goal != nil {
+		t.Fatalf("goal = %+v, want cleared before the reload", current.goal)
+	}
+	if current.goalDismissedRevision != 0 {
+		t.Fatalf("goalDismissedRevision = %d, want reset", current.goalDismissedRevision)
+	}
+	if view := current.goalBarView(); view != "" {
+		t.Fatalf("goalBarView() = %q, want empty after switching", view)
+	}
+}
+
+// TestGoalBarClearsOnClearSession 验证 /clear 后不再显示上一个会话的目标。
+func TestGoalBarClearsOnClearSession(t *testing.T) {
+	current := testModel(t)
+	current.goal = &domain.Goal{Objective: "上一个会话的目标", Status: domain.GoalActive, MaxTurns: 10}
+
+	current.startNewSession()
+
+	if current.goal != nil {
+		t.Fatalf("goal = %+v, want cleared on a new session", current.goal)
 	}
 }

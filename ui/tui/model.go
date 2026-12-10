@@ -1546,6 +1546,18 @@ func isTodoTool(name string) bool {
 	return name == "todo_write"
 }
 
+// resetSessionPanels 清空只属于当前会话的固定栏内容。
+//
+// 清单和目标都按会话存储：切换会话时先清空，再由异步查询回填新会话的那一份。
+// 只等回填会让上一个会话的内容挂在新会话上——查询失败时则一直挂着，看起来
+// 像新会话继承了旧计划。
+func (m *model) resetSessionPanels() {
+	m.todos = nil
+	m.resetPlanWindow()
+	m.goal = nil
+	m.goalDismissedRevision = 0
+}
+
 // applyGoal 更新面板上的目标，并返回完成态需要延时收起的命令。
 //
 // 完成态先留在界面上展示一段时间再消失：目标做完的那一刻正是用户想看结果

@@ -590,6 +590,7 @@ func (m *model) startNewSession() tea.Cmd {
 	m.imageGeneration++
 	m.resetInputHistoryNavigation()
 	m.resetReasoning()
+	m.resetSessionPanels()
 	// 清空 transcript 后回到欢迎页，和刚启动时的空白界面保持一致。
 	m.restoreHistory(nil)
 	m.closeSlashMenu(true)
@@ -829,6 +830,8 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.eventGeneration++
 	m.sessionID = message.snapshot.Session.ID
 	m.sessionTitle = message.snapshot.Session.Title
+	// 先清掉上一个会话的清单和目标，再由下面的查询回填新会话的那一份。
+	m.resetSessionPanels()
 	// 目录变化要重设窗口标题：多个窗口并排时靠标题区分项目。
 	titleChanged := false
 	if workingDir := message.snapshot.Session.WorkingDir; workingDir != "" {

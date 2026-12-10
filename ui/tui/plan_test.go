@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/runtime"
 	"github.com/muesli/termenv"
 )
 
@@ -238,6 +239,56 @@ func TestPlanClearsOnNewTurn(t *testing.T) {
 	))
 	if current.todos != nil {
 		t.Fatalf("todos = %+v, want cleared on the new turn", current.todos)
+	}
+	if current.planManual || current.planOffset != 0 {
+		t.Fatalf("plan window = (%v, %d), want auto-follow", current.planManual, current.planOffset)
+	}
+}
+
+// TestPlanClearsOnClearSession 验证 /clear 回到新会话时立刻丢掉上一个会话的清单。
+//
+// 清单按会话存储：新会话还没有任何清单，留着旧清单会让人以为新会话继承了上
+// 一个会话的计划，直到下一轮开始才消失。
+func TestPlanClearsOnClearSession(t *testing.T) {
+	current := testModel(t)
+	current.todos = planItems(3, 2)
+	current.planManual = true
+	current.planOffset = 1
+
+	current.startNewSession()
+
+	if current.todos != nil {
+		t.Fatalf("todos = %+v, want cleared on a new session", current.todos)
+	}
+	if current.planManual || current.planOffset != 0 {
+		t.Fatalf("plan window = (%v, %d), want auto-follow", current.planManual, current.planOffset)
+	}
+	if view := current.planView(); view != "" {
+		t.Fatalf("planView() = %q, want empty on a new session", view)
+	}
+}
+
+// TestPlanClearsOnSessionSwitch 验证切到别的会话时同步清掉上一份清单，
+// 不等异步查询回填——查询失败时旧清单会一直挂在新会话上。
+func TestPlanClearsOnSessionSwitch(t *testing.T) {
+	current := testModel(t)
+	current.client = &slashTestClient{}
+	current.sessionID = "session-old"
+	current.todos = planItems(3, 2)
+	current.planManual = true
+	current.planOffset = 1
+	t.Cleanup(current.close)
+
+	updated, _ := current.Update(sessionResumedMessage{
+		snapshot: runtime.SessionSnapshot{
+			Session: domain.Session{ID: "session-new", Title: "新会话"},
+		},
+		entry: runtime.SessionEntry{Session: domain.Session{ID: "session-new"}},
+	})
+	current = updated.(*model)
+
+	if current.todos != nil {
+		t.Fatalf("todos = %+v, want cleared before the reload", current.todos)
 	}
 	if current.planManual || current.planOffset != 0 {
 		t.Fatalf("plan window = (%v, %d), want auto-follow", current.planManual, current.planOffset)
