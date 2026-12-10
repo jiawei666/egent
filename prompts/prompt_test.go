@@ -49,7 +49,8 @@ func TestBuildSystemPromptCarriesToolAdvice(t *testing.T) {
 		// 文件与命令工具的选择与纪律。
 		"Inspect before you change",
 		"use `edit`",
-		"`bash` runs alone unless the call sets `parallel: true`",
+		"Put calls that do not depend on each other in one response",
+		"`bash` does only when the call sets `parallel: true`",
 		"never repeat the same failed call",
 		// skill 的调用时机。
 		"`skill` is for a task that names or clearly matches a catalog entry",
