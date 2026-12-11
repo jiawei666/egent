@@ -104,10 +104,8 @@ go test ./guardrail
 
 ## Docs
 
-- [`docs/guide.md`](docs/guide.md): full guide in Chinese — keys, commands, MCP, context strategy, current limits.
 - [`docs/benchmark.md`](docs/benchmark.md): startup and memory benchmarks.
 - [`docs/resource-usage.md`](docs/resource-usage.md): multi-process and long-session measurements.
-- [`docs/observability.md`](docs/observability.md): Langfuse setup.
 - [`eval/README.md`](eval/README.md): regression task set.
 - [`AGENTS.md`](AGENTS.md): package responsibilities and delivery rules.
 

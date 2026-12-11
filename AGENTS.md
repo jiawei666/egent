@@ -155,7 +155,7 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
   协程不能和同步注册并发写。
 - 配置统一走 `config.Load`：当前目录 `.env` 含 `EGENT_` 变量时只读 `.env` 与进程环境变量，
   否则读 `~/.egent/config.json`（缺失则生成模板），未知字段直接报错。新增配置同步
-  `config/item.go`、`config/home.go`、加载与校验、`.env.example`、`docs/guide.md` 和测试；
+  `config/item.go`、`config/home.go`、加载与校验、`.env.example` 和测试；
   `domain` 与核心循环不自己读环境变量。
 - 联网搜索用提供商原生工具（OpenAI `web_search`、Anthropic `web_search_20250305`），由
   `EGENT_WEB_SEARCH_ENABLED` 控制并复用模型凭据，不引入第三方 key。结果归一化为

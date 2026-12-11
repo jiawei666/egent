@@ -104,10 +104,8 @@ go test ./guardrail
 
 ## 文档
 
-- [`docs/guide.md`](docs/guide.md)：完整指南——按键、命令、MCP、上下文策略、当前边界。
 - [`docs/benchmark.md`](docs/benchmark.md)：启动与内存对标。
 - [`docs/resource-usage.md`](docs/resource-usage.md)：多进程与长会话实测。
-- [`docs/observability.md`](docs/observability.md)：Langfuse 接入。
 - [`eval/README.md`](eval/README.md)：回归集用法。
 - [`AGENTS.md`](AGENTS.md)：目录职责与交付约定。
 
