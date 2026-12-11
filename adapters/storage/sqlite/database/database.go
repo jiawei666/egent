@@ -9,9 +9,9 @@ import (
 	"time"
 
 	sqlitegorm "github.com/glebarez/sqlite"
+	"github.com/jiawei666/egent/adapters/storage/sqlite/migration"
+	"github.com/jiawei666/egent/adapters/storage/sqlite/repository"
 	"github.com/jiawei666/egent/config"
-	"github.com/jiawei666/egent/storage/sqlite/migration"
-	"github.com/jiawei666/egent/storage/sqlite/repository"
 	"gorm.io/gorm"
 )
 

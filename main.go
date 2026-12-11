@@ -13,11 +13,12 @@ import (
 	"syscall"
 
 	"github.com/jiawei666/egent/app"
-	"github.com/jiawei666/egent/cli"
 	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/contract"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
+	"github.com/jiawei666/egent/entry/cli"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
-	"github.com/jiawei666/egent/runtime"
 	"github.com/jiawei666/egent/ui/tui"
 )
 
@@ -95,7 +96,7 @@ func runTUI(
 	application *app.Application,
 	manager *runtime.Manager,
 ) error {
-	uiErr := tui.Run(ctx, app.NewTUIClient(manager), tui.Options{
+	uiErr := tui.Run(ctx, app.NewTUIClient(manager), contract.Options{
 		AgentType:          domain.AgentTypeMain,
 		SessionTitle:       "New session",
 		InitialInstruction: application.SystemPrompt(),

@@ -291,10 +291,10 @@ in-process 快捷路径**。理由是契约只有一份、日常使用就在验�
 读代码得到两个事实，它们大幅降低这次改造的规模：
 
 1. **TUI 从来不用 `TurnHandle.Wait`**，只用 `handle.Info().TurnID`
-   （`ui/tui/model.go:1677`）。也就是说 `StartTurn` 只要返回 `TurnInfo` 就够，
+   （`ui/tui/model.go` 里取 TurnID 的那处）。也就是说 `StartTurn` 只要返回 `TurnInfo` 就够，
    `*runtime.TurnHandle` 那个内部装着 `*agent.EventStream`、`inbox` 和闭包的句柄
    **根本不需要进契约**。
-2. **只有 `ui/headless` 调 `Wait`**（`ui/headless/headless.go:361`），而它要的终态
+2. **只有 `entry/headless` 调 `Wait`**（`entry/headless/headless.go`），而它要的终态
    `EventTurnCompleted` 已经带 `Result`。所以网络客户端可以「由事件流合成 Wait」，
    不必把它做成一个独立的阻塞方法。
 
@@ -303,7 +303,7 @@ in-process 快捷路径**。理由是契约只有一份、日常使用就在验�
 
 ### 10.2 必须一起改的清单
 
-1. **`Client` 接口三处签名**（`ui/tui/client.go`）：
+1. **`Client` 接口三处签名**（`contract/client.go`）：
    - `StartTurn` 返回 `TurnInfo`，不再返回 `*TurnHandle`；
    - `SubscribeSession` 返回一个由客户端实现自己造的本地订阅类型（只暴露
      `Events() <-chan SessionEvent` / `Err()` / `Close()`）；

@@ -2,14 +2,15 @@ package tui
 
 import (
 	"fmt"
+	"github.com/jiawei666/egent/contract"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
 	"github.com/jiawei666/egent/pkg/imageproc"
-	"github.com/jiawei666/egent/runtime"
 )
 
 const (
@@ -96,7 +97,7 @@ func (m *model) loadTodoCommand() tea.Cmd {
 }
 
 // waitForMCPLoad 等待后台 MCP 加载结果。
-func waitForMCPLoad(ready <-chan MCPLoadResult) tea.Cmd {
+func waitForMCPLoad(ready <-chan contract.MCPLoadResult) tea.Cmd {
 	if ready == nil {
 		return nil
 	}
@@ -166,7 +167,7 @@ func (m *model) startSessionTurnCommand(
 			session = created
 		}
 
-		var subscription EventStream
+		var subscription contract.EventStream
 		if needsSubscription {
 			createdSubscription, err := client.SubscribeSession(ctx, session.ID)
 			if err != nil {

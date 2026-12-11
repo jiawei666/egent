@@ -19,15 +19,16 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
 
 ## 分层
 
-核心执行层 `domain` `agent` `runtime` `contextmgr` 只通过领域接口访问模型、工具和仓储；
+核心执行层 `domain` 与 `core/`（`agent` `runtime` `contextmgr`）只通过领域接口访问模型、工具和仓储；
 提供商 SDK、OTel、GORM、终端 UI 只出现在各自实现包里，由 `app/` 装配注入。依赖方向由
 `TestImportLayering` 固定，新增实现包时同步登记它的禁区。
 
-- `domain/` 领域模型与接口；`agent/` ReAct 循环、单消费者事件流、四类中间件；
-  `runtime/` 会话生命周期、轮次、输入注入、子 Agent 编排、事件广播；`contextmgr/`
+- `domain/` 领域模型与接口；`core/agent/` ReAct 循环、单消费者事件流、四类中间件；
+  `core/runtime/` 会话生命周期、轮次、输入注入、子 Agent 编排、事件广播；`core/contextmgr/`
   预算、估算、裁剪、摘要压缩；`app/` 只装配，不含业务逻辑。
-- 提供商细节留在 `llm/`；子 Agent 工具放 `runtime/subagent.go`，不让 `tools` 反向依赖
-  编排层；`contextmgr` 不依赖仓储，消息列表由调用方传入。
+- 提供商细节留在 `adapters/llm/`；其余实现（`storage` `mcp` `tools` `observability`）在
+  `adapters/` 下，彼此不许互相依赖；子 Agent 工具放 `core/runtime/subagent.go`，不让
+  `tools` 反向依赖编排层；`core/contextmgr` 不依赖仓储，消息列表由调用方传入。
 - 不靠列表找文件：先找同类实现和它的测试。哪些文件要一起改，从调用方和测试就能读出来，
   这里不再维护一张会过期的对照表。
 
@@ -37,7 +38,7 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
   工具执行）。不另造同义概念。
 - `Message` 是有序的 `[]ContentPart`：一条助手消息可同时含文本、推理和工具调用，保持分段
   顺序；`ToolCallPart` 与 `ToolResultPart` 按 `CallID` 关联，结果保存为独立 `tool` 消息。
-  提供商协议差异在 `llm/` 转换。
+  提供商协议差异在 `adapters/llm/` 转换。
 - `Message.Source` 是宿主侧来源，不进提供商请求。子 Agent 结果和压缩摘要即使采用 `user`
   角色也不算人类输入；新增来源类型必须有实际消费方。
 - 序号各司其职，不互相替代、不用时间戳：`TurnSequence`（会话内轮次）、
@@ -61,7 +62,8 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
 - 消息日志只追加；压缩检查点单独保存，不删除或覆盖已有消息。创建会话与保存消息是两步，
   保存消息不隐式创建会话，轮次序号用 `NextTurnSequence` 分配。
 - 写入责任：会话、工具引用、轮次序号、本轮输入归 `runtime/`；模型消息、工具结果、收尾
-  助手消息、下一步收件箱消息归 `agent/`；压缩检查点由 `contextmgr/` 生成、`agent/` 落库；
+  助手消息、下一步收件箱消息归 `core/agent/`；压缩检查点由 `core/contextmgr/` 生成、
+  `core/agent/` 落库；
   最终结果只在 Runtime 内存缓存，不重复持久化。启用持久化时 Runtime 与 Agent 必须注入
   同一组仓储——只给 Runtime 传仓储不会自动补齐 Agent。
 
@@ -113,7 +115,7 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
   `catalog` 给的，单次输出上限仍是配置里的固定值。
 - `/model` 只改进程级选择、**下一轮生效**：不在一轮内跨模型续写推理数据。限制变化时重置
   估算校准倍率，管理器实例不重建。
-- 重试只在 `agent/` 的模型中间件外层做，最多 3 次总尝试；`llm/` 只负责把临时传输错误、
+- 重试只在 `core/agent/` 的模型中间件外层做，最多 3 次总尝试；`adapters/llm/` 只负责把临时传输错误、
   408/409/429/5xx 和「正常结束却没有任何正文、工具调用或搜索结果」标记为可重试。
   `max_tokens` 截断不走这条路径；流式响应一旦发布过增量就不再重试；SDK 客户端关闭自动
   重试，避免次数叠加。每次重试前发 `EventModelRetry`，TUI 只在运行状态栏显示。
@@ -121,10 +123,10 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
   文本并注入运行时反馈，由模型决定下一步。
 - 步数按 `Agent.StepBudgetWarnings` 逐级提醒而非硬停：命中阈值注入一条
   `MessageSourceAgent` 提示，不阻断工具调用；序列末项是本轮硬停点，该步不再提供工具，
-  轮次以正常结果收尾。步数只在 `agent/` 计数。
+  轮次以正常结果收尾。步数只在 `core/agent/` 计数。
 - 同一工具同一参数（键顺序无关）连续重复时，在第 3、6 次注入提醒，不阻断调用；成功的
   `send_message` 或人类插话重置计数。重复链按轮次存在内存里，会话恢复后从零开始。
-- 这三类运行时反馈共用 `agent/notice.go` 的构造与投递（持久化、加进本轮上下文、发
+- 这三类运行时反馈共用 `core/agent/notice.go` 的构造与投递（持久化、加进本轮上下文、发
   `EventInputInjected`）；触发条件和文案各自维护，不合并成统一的通知调度器。
 - 裁剪只作用于请求副本，保持工具调用与结果成组完整；消息日志保留工具实际返回的内容。
 - 压缩有两个入口，摘要逻辑一致、触发条件与保留量不同：`PrepareRequestWithCompaction` 按
@@ -163,7 +165,7 @@ egent 是以 coding agent 为目标的 Go Agent 框架。本文件只写**自动
 
 - Skills 是提示词层：清单（名称 + 一行说明）注入上下文，正文由 `skill` 工具按需加载，不实现
   技能级权限。`/技能名` 的正文在组装 `TurnInput` 时注入（`catalog.MentionedSkillMessages`），
-  `runtime` 不感知技能；正文上限 8 KB。隐式匹配仍走 `skill` 工具。
+  `core/runtime` 不感知技能；正文上限 8 KB。隐式匹配仍走 `skill` 工具。
 - 技能根目录是 `~/.agents/skills` 和「仓库根到会话目录」逐层的 `.agents/skills`，按会话
   工作目录解析（会话可在启动目录之外创建），越靠近优先级越高，只扫直接子项。`name`
   必须是小写 kebab-case，`description` 必填；单个文件不合法只告警跳过。
@@ -189,7 +191,7 @@ go test ./guardrail    # 注释、分层、迁移、错误哨兵、gofmt
 
 - 行为变更补测试，覆盖正常行为和相关失败路径；模型测试用假模型或本地 HTTP 服务，存储测试
   用临时库，普通测试不依赖个人密钥或开发数据库。
-- 并发、事件流、中间件、子 Agent 变化补 `go test -race ./agent ./runtime ./tools`（竞态
+- 并发、事件流、中间件、子 Agent 变化补 `go test -race ./core/agent ./core/runtime ./adapters/tools`（竞态
   检测需要 CGO，不与 `CGO_ENABLED=0` 混用）。
 - 持久化变化验证迁移、读写、序号、无外键和重载；压缩变化验证原始消息仍保留、重载后模型
   可见历史正确。

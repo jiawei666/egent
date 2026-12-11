@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jiawei666/egent/contract"
 	"log/slog"
 	"strings"
 	"time"
@@ -16,9 +17,9 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
-	"github.com/jiawei666/egent/runtime"
 	"github.com/jiawei666/egent/skills"
 )
 
@@ -27,7 +28,7 @@ type model struct {
 	// ctx 是 TUI 和 Runtime 动作共用的生命周期上下文。
 	ctx context.Context
 	// client 是 Runtime 的最小操作集合。
-	client Client
+	client contract.Client
 	// sessionID 是当前展示的会话标识。
 	sessionID string
 	// agentType 是当前会话使用的 Agent 类型。
@@ -53,7 +54,7 @@ type model struct {
 	// goalDismissedRevision 是已经展示过并收起的完成态目标版本。
 	goalDismissedRevision int64
 	// modelSwitcher 提供可切换模型列表并执行切换，为空时不支持 /model。
-	modelSwitcher ModelSwitcher
+	modelSwitcher contract.ModelSwitcher
 	// modelChoices 是 /model 面板中的模型列表。
 	modelChoices []string
 	// modelSelection 是 /model 面板的选中项。
@@ -136,7 +137,7 @@ type model struct {
 	// events 是会话订阅事件通道。
 	events <-chan runtime.SessionEvent
 	// subscription 是当前会话订阅。
-	subscription EventStream
+	subscription contract.EventStream
 	// eventGeneration 标识当前会话订阅代次，用于丢弃切换前的旧消息。
 	eventGeneration uint64
 
@@ -216,7 +217,7 @@ type model struct {
 	// mcpStatusDismissed 表示用户已发出首条消息，启动状态不再展示。
 	mcpStatusDismissed bool
 	// mcpReady 是后台 MCP 加载结果的投递通道。
-	mcpReady <-chan MCPLoadResult
+	mcpReady <-chan contract.MCPLoadResult
 	// mcpReadyServers 是成功连接的 MCP 服务器数量。
 	mcpReadyServers int
 	// mcpTools 是 MCP 服务器提供的工具数量。
@@ -253,10 +254,10 @@ type model struct {
 // newModel 创建 TUI 初始状态。
 func newModel(
 	ctx context.Context,
-	client Client,
+	client contract.Client,
 	session domain.Session,
-	subscription EventStream,
-	options Options,
+	subscription contract.EventStream,
+	options contract.Options,
 ) *model {
 	uiTheme := newTheme()
 	input := textarea.New()

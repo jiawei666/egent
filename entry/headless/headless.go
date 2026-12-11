@@ -17,8 +17,8 @@ import (
 
 	"github.com/jiawei666/egent/app"
 	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/runtime"
 )
 
 const (

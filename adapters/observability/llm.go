@@ -3,7 +3,7 @@ package observability
 import (
 	"context"
 
-	"github.com/jiawei666/egent/agent"
+	"github.com/jiawei666/egent/core/agent"
 	"github.com/jiawei666/egent/domain"
 )
 

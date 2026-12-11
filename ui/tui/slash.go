@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jiawei666/egent/contract"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/runtime"
 )
 
 const (
@@ -710,7 +711,7 @@ func goalActionCreates(action string) bool {
 // runGoalAction 按参数执行查看、控制或建立目标，返回目标与要显示的提示。
 func runGoalAction(
 	ctx context.Context,
-	client Client,
+	client contract.Client,
 	sessionID string,
 	action string,
 ) (*domain.Goal, string, error) {

@@ -65,7 +65,7 @@ func TestMigrationsUseGooseOnly(t *testing.T) {
 		})
 	}
 
-	migrationDir := filepath.Join(root, "storage", "sqlite", "migration", "migrations")
+	migrationDir := filepath.Join(root, "adapters", "storage", "sqlite", "migration", "migrations")
 	entries, err := os.ReadDir(migrationDir)
 	if err != nil {
 		t.Fatalf("读取迁移目录: %v", err)
@@ -119,7 +119,7 @@ func TestOnlySQLMigrationsChangeSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("定位仓库根目录: %v", err)
 	}
-	migrationDir := filepath.Join(root, "storage", "sqlite", "migration", "migrations")
+	migrationDir := filepath.Join(root, "adapters", "storage", "sqlite", "migration", "migrations")
 	entries, err := os.ReadDir(migrationDir)
 	if err != nil {
 		t.Fatalf("读取迁移目录: %v", err)

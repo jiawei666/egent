@@ -5,75 +5,80 @@ import (
 	"testing"
 )
 
-// layeringRule 描述一条依赖方向的硬约束：某个包的代码不许直接依赖某些包。
+// layeringRule 描述一条按层判定的依赖约束。
+//
+// 它和逐包枚举的区别：新增一个实现包不需要在这里加一条，只要它落在
+// adapters/ 下就自动受约束。
 type layeringRule struct {
-	// pkg 是受约束的包（模块内相对路径，`""` 表示模块根包）。
-	pkg string
-	// forbidden 是禁止出现的依赖前缀。
+	// layer 是受约束的层（相对模块根的目录名）。
+	layer string
+	// forbidden 是这一层不许依赖的层前缀。
 	forbidden []string
-	// why 说明这条边界的用途，失败时直接展示给改动者。
+	// why 说明这条层边界的用途，失败时直接展示给改动者。
 	why string
 }
 
-// layeringRules 是 AGENTS.md「依赖方向」一节的可执行版本。
+// layeringRules 是 AGENTS.md「分层」一节的可执行版本。
+//
+// 依赖方向只有一条：外成层可以依赖内层，内层不许回头依赖外层。
+// 目录顺序即层次：domain/config/pkg 是叶子，core 是执行层，adapters 是实现层，
+// contract 是消费侧契约，app 是唯一装配点，entry/ui 是外层。
 var layeringRules = []layeringRule{
 	{
-		pkg:       "domain",
-		forbidden: []string{modulePath + "/agent", modulePath + "/runtime", modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/observability", modulePath + "/ui", modulePath + "/app", modulePath + "/mcp", modulePath + "/skills", modulePath + "/prompts"},
-		why:       "domain 是领域模型与接口，必须与 SDK、数据库、UI 无关",
+		layer:     "domain",
+		forbidden: []string{"core", "adapters", "contract", "app", "entry", "ui", "prompts", "skills"},
+		why:       "domain 是领域模型与接口，必须与 SDK、数据库、界面、编排都无关",
 	},
 	{
-		pkg:       "agent",
-		forbidden: []string{modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/observability", modulePath + "/ui", modulePath + "/app", modulePath + "/mcp", "github.com/openai/openai-go", "github.com/anthropics/anthropic-sdk-go", "gorm.io/", "go.opentelemetry.io/", "github.com/charmbracelet/"},
-		why:       "核心执行层只通过领域接口访问模型、工具和仓储",
+		layer:     "config",
+		forbidden: []string{"core", "adapters", "contract", "app", "entry", "ui", "domain", "prompts", "skills"},
+		why:       "config 是叶子：配置只描述自己，不引用任何内层或外层包",
 	},
 	{
-		pkg:       "runtime",
-		forbidden: []string{modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/ui", modulePath + "/mcp", "github.com/openai/openai-go", "github.com/anthropics/anthropic-sdk-go", "gorm.io/", "go.opentelemetry.io/", "github.com/charmbracelet/"},
-		why:       "Runtime 编排 Agent，不直接引入提供商 SDK、存储实现或终端 UI",
+		layer:     "pkg",
+		forbidden: []string{"core", "adapters", "contract", "app", "entry", "ui", "domain", "config", "prompts", "skills"},
+		why:       "pkg 是叶子：通用辅助不许反向依赖任何有业务含义的包",
 	},
 	{
-		pkg:       "contextmgr",
-		forbidden: []string{modulePath + "/storage", modulePath + "/llm", modulePath + "/tools", modulePath + "/observability", modulePath + "/ui"},
-		why:       "上下文管理只看调用方传入的消息列表，不依赖仓储",
+		layer:     "core",
+		forbidden: []string{"adapters", "contract", "app", "entry", "ui"},
+		why:       "核心执行层只通过领域接口访问模型、工具和仓储，层内可以互相依赖",
 	},
 	{
-		pkg:       "tools",
-		forbidden: []string{modulePath + "/runtime", modulePath + "/agent", modulePath + "/llm", modulePath + "/ui"},
-		why:       "依赖 Runtime 的子 Agent 工具放在 runtime/subagent.go，通用工具不反向依赖编排层",
+		layer:     "adapters",
+		forbidden: []string{"contract", "app", "entry", "ui"},
+		why:       "实现包只依赖内层接口；跨实现互相调用说明其中一个其实是核心",
 	},
 	{
-		pkg:       "prompts",
-		forbidden: []string{modulePath + "/domain", modulePath + "/agent", modulePath + "/runtime", modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/observability", modulePath + "/ui", modulePath + "/mcp", modulePath + "/skills"},
-		why:       "提示词构建只依赖标准库与 pkg 辅助包",
+		layer:     "contract",
+		forbidden: []string{"adapters", "app", "entry", "ui"},
+		why:       "消费侧契约只引用领域类型与核心的公开类型，不含任何实现",
 	},
 	{
-		pkg:       "skills",
-		forbidden: []string{modulePath + "/agent", modulePath + "/runtime", modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/observability", modulePath + "/ui", modulePath + "/mcp"},
-		why:       "技能发现只依赖标准库和 domain",
+		layer:     "ui",
+		forbidden: []string{"adapters", "app", "entry", "config"},
+		why:       "界面只消费契约与核心接口；装配和启动归 app 与 entry",
 	},
 	{
-		pkg:       "ui/tui",
-		forbidden: []string{modulePath + "/agent", modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/observability", modulePath + "/app", modulePath + "/cli", modulePath + "/mcp", modulePath + "/config"},
-		why:       "终端界面只消费 Runtime/领域接口，另可读 skills 的只读清单",
-	},
-	{
-		pkg:       "ui/headless",
-		forbidden: []string{modulePath + "/agent", modulePath + "/llm", modulePath + "/tools", modulePath + "/storage", modulePath + "/observability", modulePath + "/ui/tui", modulePath + "/mcp", modulePath + "/skills", modulePath + "/prompts", modulePath + "/cli"},
-		why:       "无头入口只依赖 app、config、domain 和 runtime",
+		layer:     "entry",
+		forbidden: []string{"adapters", "contract", "ui"},
+		why:       "入口负责装配后启动，不直接使用实现包、不反向依赖界面",
 	},
 }
 
 // externalOwners 限定第三方依赖只能出现在负责适配它的包里。
 var externalOwners = map[string]string{
-	"github.com/openai/openai-go":            "llm",
-	"github.com/anthropics/anthropic-sdk-go": "llm",
-	"gorm.io/":                               "storage/",
-	"go.opentelemetry.io/":                   "observability",
+	"github.com/openai/openai-go":            "adapters/llm",
+	"github.com/anthropics/anthropic-sdk-go": "adapters/llm",
+	"gorm.io/":                               "adapters/storage/",
+	"go.opentelemetry.io/":                   "adapters/observability",
 	"github.com/charmbracelet/":              "ui/tui",
-	"github.com/modelcontextprotocol/go-sdk": "mcp",
-	"github.com/hexops/gotextdiff":           "tools",
+	"github.com/modelcontextprotocol/go-sdk": "adapters/mcp",
+	"github.com/hexops/gotextdiff":           "adapters/tools",
 }
+
+// adapterIndependence 要求 adapters/ 下的实现包之间互不依赖。
+var adapterIndependence = "adapters"
 
 // TestImportLayering 验证包的依赖方向没有被越层。
 func TestImportLayering(t *testing.T) {
@@ -88,17 +93,31 @@ func TestImportLayering(t *testing.T) {
 
 	for _, edge := range edges {
 		from := relativePackage(edge.From)
+		to := relativePackage(edge.To)
+
 		for _, rule := range layeringRules {
-			if !hasPrefix(from, rule.pkg) {
+			if !hasPrefix(from, rule.layer) {
+				continue
+			}
+			// 层内的依赖不算越层：core/agent 依赖 core/contextmgr 是允许的。
+			if hasPrefix(to, rule.layer) {
 				continue
 			}
 			for _, forbidden := range rule.forbidden {
-				if !strings.HasPrefix(edge.To, forbidden) {
+				if !hasPrefix(to, forbidden) {
 					continue
 				}
-				t.Errorf("%s 依赖 %s：%s", from, relativePackage(edge.To), rule.why)
+				t.Errorf("%s 依赖 %s：%s", from, to, rule.why)
 			}
 		}
+
+		// 实现包之间互不依赖：两个实现互相调用，说明其中一个其实是核心。
+		if hasPrefix(from, adapterIndependence) &&
+			hasPrefix(to, adapterIndependence) &&
+			implementation(from) != implementation(to) {
+			t.Errorf("%s 依赖 %s：实现包之间不许互相依赖", from, to)
+		}
+
 		for owner, prefix := range externalOwners {
 			if !strings.HasPrefix(edge.To, owner) {
 				continue
@@ -108,4 +127,14 @@ func TestImportLayering(t *testing.T) {
 			}
 		}
 	}
+}
+
+// implementation 返回实现包标识：adapters/ 下第一段子目录名。
+//
+// 例如 adapters/llm 与 adapters/llm/openai 同属 llm 实现，
+// adapters/storage/sqlite/repository 属于 storage 实现。
+func implementation(path string) string {
+	rest := strings.TrimPrefix(path, adapterIndependence+"/")
+	parts := strings.SplitN(rest, "/", 2)
+	return parts[0]
 }

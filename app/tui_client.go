@@ -3,14 +3,14 @@ package app
 import (
 	"context"
 
+	"github.com/jiawei666/egent/contract"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/runtime"
-	"github.com/jiawei666/egent/ui/tui"
 )
 
 // TUIClient 把 Runtime 适配成界面使用的契约。
 //
-// 适配而不是直接传 Manager：界面只认 tui.Client，Runtime 的句柄与订阅是
+// 适配而不是直接传 Manager：消费层只认 contract.Client，Runtime 的句柄与订阅是
 // 进程内对象（含通道和闭包），跨进程传输时它们必然换成别的形状。把这层
 // 转换留在装配层，界面就不用因为传输方式改变而重写。
 type TUIClient struct {
@@ -35,7 +35,7 @@ func (c *TUIClient) CreateSession(
 func (c *TUIClient) SubscribeSession(
 	ctx context.Context,
 	sessionID string,
-) (tui.EventStream, error) {
+) (contract.EventStream, error) {
 	return c.manager.SubscribeSession(ctx, sessionID)
 }
 

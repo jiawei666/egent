@@ -14,7 +14,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/jiawei666/egent/agent"
+	"github.com/jiawei666/egent/core/agent"
 	"github.com/jiawei666/egent/domain"
 )
 
@@ -22,7 +22,7 @@ const (
 	// defaultServiceName 是未指定服务名时写入 OTel resource 的名称。
 	defaultServiceName = "egent"
 	// tracerName 是 egent 内部 tracer 的稳定名称。
-	tracerName = "github.com/jiawei666/egent/observability"
+	tracerName = "github.com/jiawei666/egent/adapters/observability"
 	// langfuseIngestionVersion 是 Langfuse v4 OTLP 接入协议版本。
 	langfuseIngestionVersion = "4"
 )

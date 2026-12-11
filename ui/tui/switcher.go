@@ -11,9 +11,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
-	"github.com/jiawei666/egent/runtime"
 )
 
 const (

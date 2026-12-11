@@ -16,8 +16,8 @@ import (
 	"strings"
 
 	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/entry/headless"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
-	"github.com/jiawei666/egent/ui/headless"
 )
 
 // Run 处理版本、帮助、一次性轮次和配置初始化等命令。

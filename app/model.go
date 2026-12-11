@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jiawei666/egent/adapters/llm"
 	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/llm"
 )
 
 // modelChoice 保存本进程当前选中的模型、能力限制和可切换的模型列表。

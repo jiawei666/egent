@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jiawei666/egent/contextmgr"
+	"github.com/jiawei666/egent/core/contextmgr"
 	"github.com/jiawei666/egent/domain"
 )
 

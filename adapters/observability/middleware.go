@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/jiawei666/egent/agent"
+	"github.com/jiawei666/egent/core/agent"
 	"github.com/jiawei666/egent/domain"
 )
 

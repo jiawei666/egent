@@ -462,7 +462,7 @@ egent -p -- "-请把这里改成异步"   # 提示词本身以连字符开头
 需要在仓库内联调时，也可以直接用测试入口：
 
 ```sh
-EGENT_HEADLESS_PROMPT="修复构建失败" go test ./ui/headless -run TestRun -v -timeout 0
+EGENT_HEADLESS_PROMPT="修复构建失败" go test ./entry/headless -run TestRun -v -timeout 0
 ```
 
 未设置 `EGENT_HEADLESS_PROMPT` 时用例直接跳过，因此常规 `go test ./...` 不会调用
@@ -490,7 +490,7 @@ eval/run.sh --task add-cli-flag --repeat 3
 
 ## 内置工具
 
-工具实现在 `tools/`，注册入口为 `tools/registry.go`。
+工具实现在 `adapters/tools/`，注册入口为 `adapters/tools/registry.go`。
 
 | 工具 | 作用 | 并发 |
 | --- | --- | --- |
@@ -669,33 +669,36 @@ MCP 的 resources 订阅、prompts、sampling、elicitation 和 roots 暂未实�
 ## 架构
 
 ```text
-main.go                  入口：进程生命周期、app 装配、TUI 启动
-cli/                     命令行：子命令分发、-p 选项解析、帮助与版本
-app/                     启动装配：日志、数据库、模型、工具、技能、MCP、观测
-ui/headless/             非交互单轮执行：-p/--print 的实现（正文进 stdout）
-├── config/             环境变量、默认值与校验
-├── domain/             会话、消息、轮次、事件、模型与工具协议、仓储接口
-├── agent/              Agent 接口、ReAct 循环、事件流、四类中间件
-├── contextmgr/         token 预算、工具结果裁剪、历史投影与摘要压缩
-├── runtime/            会话与轮次生命周期、事件广播、输入注入、子 Agent
-├── llm/                OpenAI Responses / Anthropic Messages 适配
-├── prompts/            系统提示词模板、运行时上下文和 AGENTS.md 注入
-├── skills/             Agent Skills 发现、清单渲染与 skill 工具
-├── mcp/                MCP 客户端、工具命名与结果投影
-├── tools/              read、grep、bash、edit、write
-├── storage/sqlite/     SQLite 连接、Goose 迁移、实体仓储
-├── observability/      OTLP / Langfuse 导出与观测中间件
-├── ui/tui/             Bubble Tea 终端界面
-├── pkg/errors/         可跨包匹配的哨兵错误
-├── pkg/imageproc/      图片尺寸预算、缩放和 data URL 编码
-└── pkg/workspace/      仓库根目录与逐层目录解析
+main.go                   入口：进程生命周期、装配与启动
+entry/cli/                命令行：子命令分发、-p 选项解析、帮助与版本
+entry/headless/           非交互单轮执行：-p/--print 的实现（正文进 stdout）
+app/                      启动装配：日志、数据库、模型、工具、技能、MCP、观测
+contract/                 消费侧契约：Client、EventStream、Options、MCPLoadResult
+config/                   环境变量、默认值与校验（叶子）
+domain/                   会话、消息、轮次、事件、模型与工具协议、仓储接口（叶子）
+core/agent/               Agent 接口、ReAct 循环、事件流、四类中间件
+core/contextmgr/          token 预算、工具结果裁剪、历史投影与摘要压缩
+core/runtime/             会话与轮次生命周期、事件广播、输入注入、子 Agent
+adapters/llm/             OpenAI Responses / Anthropic Messages 适配
+adapters/mcp/             MCP 客户端、工具命名与结果投影
+adapters/tools/           read、grep、bash、edit、write
+adapters/storage/sqlite/  SQLite 连接、Goose 迁移、实体仓储
+adapters/observability/   OTLP / Langfuse 导出与观测中间件
+prompts/                  系统提示词模板、运行时上下文和 AGENTS.md 注入
+skills/                   Agent Skills 发现、清单渲染与 skill 工具
+ui/tui/                   Bubble Tea 终端界面
+pkg/errors/               可跨包匹配的哨兵错误
+pkg/imageproc/            图片尺寸预算、缩放和 data URL 编码
+pkg/workspace/            仓库根目录与逐层目录解析
 ```
 
-依赖方向：`domain` 保持独立；`contextmgr` 使用领域模型；`agent` 使用 `domain`
-与 `contextmgr`；`runtime` 编排 `agent`。`prompts`、`llm`、`tools`、SQLite、`observability`
-与 `ui/tui` 都是具体实现，通过 `app/` 装配注入，核心执行层只依赖领域接口，
-不直接引入提供商 SDK、OTel、GORM 或终端 UI。子 Agent 工具放在
-`runtime/subagent.go`，避免通用 `tools` 包反向依赖编排层。
+依赖方向只有一条：外层可以依赖内层，内层不许回头依赖外层。目录顺序即层次——
+`domain`、`config`、`pkg` 是叶子；`core/`（`agent`、`contextmgr`、`runtime`）是执行层，
+只依赖 `domain` 并在层内互相依赖；`adapters/` 是实现层，只依赖内层接口且彼此不许
+互相依赖；`contract/` 是消费侧契约；`app/` 是唯一装配点；`entry/` 与 `ui/` 是最外层。
+核心执行层不直接引入提供商 SDK、OTel、GORM 或终端 UI：这些只出现在
+`adapters/` 各自负责的包里。子 Agent 工具放在 `core/runtime/subagent.go`，避免通用
+`tools` 包反向依赖编排层。这条方向由 `guardrail/layering_test.go` 按层判定。
 
 ### 系统指令与运行时上下文
 

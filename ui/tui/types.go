@@ -2,10 +2,11 @@ package tui
 
 import (
 	"encoding/json"
+	"github.com/jiawei666/egent/contract"
 	"time"
 
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/runtime"
 )
 
 const (
@@ -202,7 +203,7 @@ type goalSessionReadyMessage struct {
 	// session 是新建的会话。
 	session domain.Session
 	// subscription 是新会话的事件订阅，用于接收目标轮次的事件。
-	subscription EventStream
+	subscription contract.EventStream
 	// goal 是命令产生的目标，失败时为 nil。
 	goal *domain.Goal
 	// notice 是操作成功后要追加的提示。
@@ -279,7 +280,7 @@ type sessionReadyMessage struct {
 	// session 是已创建或已存在的会话。
 	session domain.Session
 	// subscription 是启动首轮后用于接收轮次事件的订阅。
-	subscription EventStream
+	subscription contract.EventStream
 	// turnInfo 是首轮启动成功后返回的轮次身份信息。
 	turnInfo runtime.TurnInfo
 	// created 表示本次操作新建了会话。
@@ -293,7 +294,7 @@ type sessionResumedMessage struct {
 	// snapshot 是会话元数据和用于重绘的原始消息。
 	snapshot runtime.SessionSnapshot
 	// subscription 是切换后的会话事件订阅。
-	subscription EventStream
+	subscription contract.EventStream
 	// entry 是被切换会话在列表中的轮次状态。
 	entry runtime.SessionEntry
 	// err 是切换失败原因。
@@ -303,7 +304,7 @@ type sessionResumedMessage struct {
 // mcpLoadedMessage 是后台 MCP 加载的结束通知。
 type mcpLoadedMessage struct {
 	// result 是加载结果。
-	result MCPLoadResult
+	result contract.MCPLoadResult
 }
 
 // mcpStatusExpiredMessage 表示 MCP 启动状态的展示时间已到。

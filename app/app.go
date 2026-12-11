@@ -15,19 +15,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jiawei666/egent/agent"
+	"github.com/jiawei666/egent/adapters/llm"
+	"github.com/jiawei666/egent/adapters/mcp"
+	"github.com/jiawei666/egent/adapters/observability"
+	"github.com/jiawei666/egent/adapters/storage/sqlite/database"
+	"github.com/jiawei666/egent/adapters/tools"
 	"github.com/jiawei666/egent/config"
-	"github.com/jiawei666/egent/contextmgr"
+	"github.com/jiawei666/egent/contract"
+	"github.com/jiawei666/egent/core/agent"
+	"github.com/jiawei666/egent/core/contextmgr"
+	"github.com/jiawei666/egent/core/runtime"
 	"github.com/jiawei666/egent/domain"
-	"github.com/jiawei666/egent/llm"
-	"github.com/jiawei666/egent/mcp"
-	"github.com/jiawei666/egent/observability"
 	"github.com/jiawei666/egent/prompts"
-	"github.com/jiawei666/egent/runtime"
 	"github.com/jiawei666/egent/skills"
-	"github.com/jiawei666/egent/storage/sqlite/database"
-	"github.com/jiawei666/egent/tools"
-	"github.com/jiawei666/egent/ui/tui"
 )
 
 const (
@@ -86,7 +86,7 @@ type Application struct {
 	// mcpLoading 表示 MCP 仍在后台连接，加载完成前 TUI 不允许启动轮次。
 	mcpLoading bool
 	// mcpReady 在后台 MCP 加载结束后投递一次结果。
-	mcpReady chan tui.MCPLoadResult
+	mcpReady chan contract.MCPLoadResult
 	// mcpDone 在后台加载协程退出时关闭。
 	mcpDone chan struct{}
 	// shutdownTrace 关闭链路追踪，未启用追踪时为空。
@@ -517,7 +517,7 @@ func (a *Application) startMCPLoad(
 		return
 	}
 	a.mcpLoading = true
-	a.mcpReady = make(chan tui.MCPLoadResult, 1)
+	a.mcpReady = make(chan contract.MCPLoadResult, 1)
 	a.mcpDone = make(chan struct{})
 
 	go func() {
@@ -531,23 +531,23 @@ func (a *Application) loadMCP(
 	ctx context.Context,
 	mainRegistry *domain.ToolRegistry,
 	subagentRegistry *domain.ToolRegistry,
-) tui.MCPLoadResult {
+) contract.MCPLoadResult {
 	client, err := mcp.New(ctx, a.cfg.MCP, mcp.Options{Version: a.version})
 	if err != nil {
 		slog.Error("mcp load failed", "error", err)
-		return tui.MCPLoadResult{Err: err}
+		return contract.MCPLoadResult{Err: err}
 	}
 
 	for _, tool := range client.Tools() {
 		if err := mainRegistry.Register(tool); err != nil {
 			_ = client.Close()
-			return tui.MCPLoadResult{
+			return contract.MCPLoadResult{
 				Err: fmt.Errorf("register mcp tool: %w", err),
 			}
 		}
 		if err := subagentRegistry.Register(tool); err != nil {
 			_ = client.Close()
-			return tui.MCPLoadResult{
+			return contract.MCPLoadResult{
 				Err: fmt.Errorf("register subagent mcp tool: %w", err),
 			}
 		}
@@ -562,7 +562,7 @@ func (a *Application) loadMCP(
 		"servers", client.Servers(),
 		"tools", len(client.Tools()),
 	)
-	return tui.MCPLoadResult{
+	return contract.MCPLoadResult{
 		ReadyServers: len(client.Servers()),
 		Tools:        len(client.Tools()),
 		Failures:     a.mcpFailures(),
@@ -621,7 +621,7 @@ func (a *Application) MCPLoading() bool {
 }
 
 // MCPReady 返回后台 MCP 加载结果通道；没有配置服务器时为空。
-func (a *Application) MCPReady() <-chan tui.MCPLoadResult {
+func (a *Application) MCPReady() <-chan contract.MCPLoadResult {
 	return a.mcpReady
 }
 
