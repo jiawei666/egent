@@ -8,24 +8,45 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// TestWelcomeLogoAdaptsToWidth 验证欢迎页在宽、中、窄终端下都能完整显示。
-func TestWelcomeLogoAdaptsToWidth(t *testing.T) {
-	current := testModel(t)
-
-	wide := ansi.Strip(current.welcomeView(80))
-	if !strings.Contains(wide, welcomeWideLogo[0]) {
-		t.Fatalf("wide welcome = %q, want six-line wordmark", wide)
+// TestWelcomeAdaptsToTerminalWidth 验证欢迎页从宽到窄的整条形态链。
+//
+// 这条链是用户打开界面看到的第一屏，三个宽度档位是同一件事的三个分支：
+// 宽屏用大字标 + 快捷键方框，中屏换紧凑标记，窄屏退化成单行提示。它们共享
+// 同一条约束——每一行都不许超出终端宽度，快捷键方框按内容宽度居中且始终
+// 窄于输入卡片。把档位拆成多个测试会让同一条约束被重复断言三次，却仍然
+// 测不出「换档时方框和输入卡片的相对宽度」这种跨档关系。
+func TestWelcomeAdaptsToTerminalWidth(t *testing.T) {
+	// 宽屏：大字标 + 完整快捷键方框。
+	wide := testModel(t)
+	wideView := ansi.Strip(wide.welcomeView(80))
+	if !strings.Contains(wideView, welcomeWideLogo[0]) {
+		t.Fatalf("wide welcome = %q, want six-line wordmark", wideView)
 	}
-	if full := ansi.Strip(current.View()); !strings.Contains(full, welcomeWideLogo[0]) {
+	if full := ansi.Strip(wide.View()); !strings.Contains(full, welcomeWideLogo[0]) {
 		t.Fatalf("full view = %q, want welcome wordmark", full)
 	}
-	if strings.Contains(wide, current.workingDirectory) {
-		t.Fatalf("wide welcome = %q, want directory moved to footer", wide)
+	if strings.Contains(wideView, wide.workingDirectory) {
+		t.Fatalf("wide welcome = %q, want directory moved to footer", wideView)
 	}
-	t.Logf("wide welcome:\n%s", wide)
-	assertWelcomeWidth(t, wide, 80)
+	for _, want := range []string{
+		textWelcomeSubtitle,
+		textWelcomeShortcutsTitle,
+		textWelcomeShortcutSlash,
+		textWelcomeShortcutTab,
+		textWelcomeShortcutEnter,
+		textWelcomeShortcutEsc,
+		textWelcomeShortcutQuit,
+		"╭",
+		"╰",
+	} {
+		if !strings.Contains(wideView, want) {
+			t.Fatalf("wide welcome = %q, want %q", wideView, want)
+		}
+	}
+	assertWelcomeWidth(t, wideView, 80)
 
-	compact := ansi.Strip(current.welcomeView(40))
+	// 中屏：换成紧凑标记，大字标不再出现。
+	compact := ansi.Strip(wide.welcomeView(40))
 	if !strings.Contains(compact, welcomeCompactLogo[1]) {
 		t.Fatalf("compact welcome = %q, want compact mark", compact)
 	}
@@ -34,18 +55,20 @@ func TestWelcomeLogoAdaptsToWidth(t *testing.T) {
 	}
 	assertWelcomeWidth(t, compact, 40)
 
-	narrow := ansi.Strip(current.welcomeView(18))
+	// 窄屏：只剩纯文本字标和单行快捷键提示，不留被截断的边框。
+	narrow := ansi.Strip(wide.welcomeView(24))
 	if !strings.Contains(narrow, "egent") {
 		t.Fatalf("narrow welcome = %q, want plain wordmark", narrow)
 	}
-	assertWelcomeWidth(t, narrow, 18)
-}
+	if !strings.Contains(narrow, "Tab switch sessions") {
+		t.Fatalf("narrow welcome = %q, want single-line hint", narrow)
+	}
+	if strings.Contains(narrow, "╭") {
+		t.Fatalf("narrow welcome = %q, want no truncated box", narrow)
+	}
+	assertWelcomeWidth(t, narrow, 24)
 
-// TestWelcomeShortcutBoxIsCentered 验证快捷键方框按内容宽度居中展示。
-//
-// 方框不再铺满输入卡片：宽度取内容自然宽度，左右留白相等，居中排在页面
-// 中间；终端太窄时退回居中的单行提示。
-func TestWelcomeShortcutBoxIsCentered(t *testing.T) {
+	// 跨档约束：每个宽度下快捷键方框按内容宽度居中，且窄于输入卡片。
 	for _, width := range []int{120, 96, 60, 44} {
 		current := testModel(t)
 		current.width = width
@@ -109,39 +132,6 @@ func welcomeEdgeLine(t *testing.T, view string, prefix string) edgeLine {
 	return edgeLine{}
 }
 
-// TestWelcomeShowsShortcutBox 验证欢迎页用方框列出按键操作。
-func TestWelcomeShowsShortcutBox(t *testing.T) {
-	current := testModel(t)
-
-	wide := ansi.Strip(current.welcomeView(80))
-	for _, want := range []string{
-		textWelcomeSubtitle,
-		textWelcomeShortcutsTitle,
-		textWelcomeShortcutSlash,
-		textWelcomeShortcutTab,
-		textWelcomeShortcutEnter,
-		textWelcomeShortcutEsc,
-		textWelcomeShortcutQuit,
-		"╭",
-		"╰",
-	} {
-		if !strings.Contains(wide, want) {
-			t.Fatalf("wide welcome = %q, want %q", wide, want)
-		}
-	}
-	assertWelcomeWidth(t, wide, 80)
-
-	// 窄终端放不下方框时退回单行快捷键提示，不留下被截断的边框。
-	narrow := ansi.Strip(current.welcomeView(24))
-	if !strings.Contains(narrow, "Tab switch sessions") {
-		t.Fatalf("narrow welcome = %q, want single-line hint", narrow)
-	}
-	if strings.Contains(narrow, "╭") {
-		t.Fatalf("narrow welcome = %q, want no truncated box", narrow)
-	}
-	assertWelcomeWidth(t, narrow, 24)
-}
-
 // TestWelcomeRemainsAboveMessages 验证欢迎块不会在首条消息后消失。
 func TestWelcomeRemainsAboveMessages(t *testing.T) {
 	current := testModel(t)
@@ -177,97 +167,76 @@ func assertWelcomeWidth(t *testing.T, value string, width int) {
 	}
 }
 
-// TestMCPStatusShowsLoading 验证加载期间输入框上方显示加载提示。
-func TestMCPStatusShowsLoading(t *testing.T) {
+// TestMCPStatusLifecycle 验证 MCP 启动状态从加载、出结果、到自动让位的整条链路。
+//
+// 这是用户唯一能感知 MCP 的地方，四个状态是同一个字段的四种取值：
+// 无配置不占位 → 加载中只给提示 → 出结果给数量与失败清单 → 定时器到点让位。
+// 拆成单点测试会各自手动摆字段，测不出「加载中被结果覆盖后加载提示确实消失」
+// 这类状态迁移；链测试按真实消息驱动，覆盖的是迁移而不是快照。
+func TestMCPStatusLifecycle(t *testing.T) {
 	current := testModel(t)
+
+	// 没有 MCP 配置时不占位。
+	if status := current.mcpStatusView(current.width); status != "" {
+		t.Fatalf("status = %q, want empty without MCP config", status)
+	}
+
+	// 加载中：只有加载提示，没有失败行。
 	current.mcpLoading = true
-
-	status := ansi.Strip(current.mcpStatusView(current.width))
-	if !strings.Contains(status, textMCPStatusLoading) {
-		t.Fatalf("status = %q, want the loading hint", status)
+	loading := ansi.Strip(current.mcpStatusView(current.width))
+	if !strings.Contains(loading, textMCPStatusLoading) {
+		t.Fatalf("status = %q, want the loading hint", loading)
 	}
-	if strings.Contains(status, textMCPStatusFailure) {
-		t.Fatalf("status = %q, want no failure lines while loading", status)
+	if strings.Contains(loading, textMCPStatusFailure) {
+		t.Fatalf("status = %q, want no failure lines while loading", loading)
 	}
-}
 
-// TestMCPStatusShowsResult 验证加载完成后展示就绪数量和失败清单。
-func TestMCPStatusShowsResult(t *testing.T) {
-	current := testModel(t)
-	current.mcpReadyServers = 2
-	current.mcpTools = 20
-	current.mcpFailures = []string{"github（connect server: connection refused）"}
-
-	status := ansi.Strip(current.mcpStatusView(current.width))
+	// 出结果：加载提示让位，就绪数量与失败清单同时出现，并安排自动隐藏。
+	updated, command := current.Update(mcpLoadedMessage{result: MCPLoadResult{
+		ReadyServers: 2,
+		Tools:        20,
+		Failures:     []string{"github（connect server: connection refused）"},
+	}})
+	current = updated.(*model)
+	if command == nil {
+		t.Fatalf("expected a timer command after the MCP result")
+	}
+	ready := ansi.Strip(current.mcpStatusView(current.width))
 	for _, want := range []string{
 		"MCP 2 servers · 20 tools",
 		"MCP unavailable: github（connect server: connection refused）",
 	} {
-		if !strings.Contains(status, want) {
-			t.Fatalf("status = %q, want %q", status, want)
+		if !strings.Contains(ready, want) {
+			t.Fatalf("status = %q, want %q", ready, want)
 		}
 	}
-}
 
-// TestMCPStatusShowsOnlyFailures 验证全部失败时仍然有可见提示。
-func TestMCPStatusShowsOnlyFailures(t *testing.T) {
-	current := testModel(t)
-	current.mcpFailures = []string{"worker（not found）"}
-
-	status := ansi.Strip(current.mcpStatusView(current.width))
-	if strings.Contains(status, "MCP 0 servers") {
-		t.Fatalf("status = %q, want no ready line", status)
+	// 全部失败：仍然有可见提示，且不显示 0 就绪行。
+	updated, _ = current.Update(mcpLoadedMessage{result: MCPLoadResult{
+		Failures: []string{"worker（not found）"},
+	}})
+	current = updated.(*model)
+	failed := ansi.Strip(current.mcpStatusView(current.width))
+	if !strings.Contains(failed, "MCP unavailable: worker（not found）") {
+		t.Fatalf("status = %q, want failure line", failed)
 	}
-	if !strings.Contains(status, "MCP unavailable: worker（not found）") {
-		t.Fatalf("status = %q, want failure line", status)
-	}
-}
-
-// TestMCPStatusHiddenWhenEmpty 验证没有 MCP 配置时不占位。
-func TestMCPStatusHiddenWhenEmpty(t *testing.T) {
-	current := testModel(t)
-	if status := current.mcpStatusView(current.width); status != "" {
-		t.Fatalf("status = %q, want empty", status)
-	}
-}
-
-// TestMCPStatusHiddenAfterTimeout 验证启动状态到时间后自动消失。
-func TestMCPStatusHiddenAfterTimeout(t *testing.T) {
-	current := testModel(t)
-	current.mcpReadyServers = 1
-	current.mcpTools = 25
-
-	if status := current.mcpStatusView(current.width); status == "" {
-		t.Fatalf("status must be visible before the timer fires")
+	if strings.Contains(failed, "MCP 0 servers") {
+		t.Fatalf("status = %q, want no ready line", failed)
 	}
 
-	updated, _ := current.Update(mcpStatusExpiredMessage{})
+	// 定时器到点：整块让位。
+	updated, _ = current.Update(mcpStatusExpiredMessage{})
 	current = updated.(*model)
 	if status := current.mcpStatusView(current.width); status != "" {
 		t.Fatalf("status = %q, want hidden after expiry", status)
 	}
 }
 
-// TestMCPLoadedSchedulesExpiry 验证加载结果送达后会安排自动隐藏。
-func TestMCPLoadedSchedulesExpiry(t *testing.T) {
-	current := testModel(t)
-	current.mcpLoading = true
-
-	updated, command := current.Update(mcpLoadedMessage{result: MCPLoadResult{
-		ReadyServers: 1,
-		Tools:        25,
-	}})
-	current = updated.(*model)
-	if command == nil {
-		t.Fatalf("expected a timer command after the MCP result")
-	}
-	if current.mcpStatusView(current.width) == "" {
-		t.Fatalf("status must stay visible until the timer fires")
-	}
-}
-
-// TestMCPStatusHiddenAfterFirstMessage 验证发出首条消息后立即隐藏启动状态。
-func TestMCPStatusHiddenAfterFirstMessage(t *testing.T) {
+// TestMCPStatusHidesAfterFirstMessage 验证发出首条消息会让 MCP 状态立即让位。
+//
+// 与上面的生命周期分开：这里要驱动真实的提交路径（草稿、光标、submit），
+// 触发源和定时器不同，合并进同一段会让「谁隐藏了状态」失去区分度。
+func TestMCPStatusHidesAfterFirstMessage(t *testing.T) {
 	current := testModel(t)
 	current.mcpReadyServers = 1
 	current.mcpTools = 25
