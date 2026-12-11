@@ -32,9 +32,6 @@ const (
 	// StepPending 表示步骤尚未开始。
 	StepPending StepStatus = "pending"
 	// StepInProgress 表示步骤正在进行。
-	//
-	// 取值沿用模型熟悉的 in_progress：清单状态由模型填，用 doing 这种自造词会
-	// 被写成 in_progress 再被拒一次。
 	StepInProgress StepStatus = "in_progress"
 	// StepDone 表示步骤已经完成。
 	StepDone StepStatus = "done"
