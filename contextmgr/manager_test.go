@@ -11,14 +11,19 @@ import (
 	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
-// TestPrepareRequestUsesModelWindowAndOutputReserve 验证输入预算使用模型窗口并扣除输出预留。
-func TestPrepareRequestUsesModelWindowAndOutputReserve(t *testing.T) {
+// TestPrepareRequestDerivesBudget 验证请求预算从模型窗口推导的整条链。
+//
+// 四段是同一件事的四种输入：指定输出预留、未指定输出、带运行时上下文、
+// 输出超过模型上限。预算推导的顺序（窗口 → 输出预留 → 输入上限 → 目标水位）
+// 只有放在一条链里才看得清；拆成四个测试时，任何一段的顺序错误都可能被其余
+// 三段各自的自洽断言掩盖。
+func TestPrepareRequestDerivesBudget(t *testing.T) {
 	t.Parallel()
 
-	manager := newTestManager(t, domain.ModelLimits{
-		ContextWindow:   10_000,
-		MaxOutputTokens: 2_000,
-	})
+	limits := domain.ModelLimits{ContextWindow: 10_000, MaxOutputTokens: 2_000}
+
+	// 第一段：指定 MaxTokens 时，预留就是它，输入上限是窗口减去预留。
+	manager := newTestManager(t, limits)
 	preparation, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
 		domain.LLMRequest{
@@ -31,7 +36,6 @@ func TestPrepareRequestUsesModelWindowAndOutputReserve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRequestWithCompaction() error = %v", err)
 	}
-
 	if got := preparation.Budget.ContextWindow; got != 10_000 {
 		t.Fatalf("context window = %d, want 10000", got)
 	}
@@ -47,16 +51,25 @@ func TestPrepareRequestUsesModelWindowAndOutputReserve(t *testing.T) {
 	if got := preparation.Request.MaxTokens; got != 512 {
 		t.Fatalf("request max tokens = %d, want 512", got)
 	}
-}
 
-// TestPrepareRequestCountsRuntimeContext 验证运行时上下文会计入固定输入预算。
-func TestPrepareRequestCountsRuntimeContext(t *testing.T) {
-	t.Parallel()
+	// 第二段：未指定输出时按模型最大值预留，并写回请求。
+	preparation, err = manager.PrepareRequestWithCompaction(
+		context.Background(),
+		domain.LLMRequest{Messages: []domain.Message{userMessage("hello")}},
+		domain.ModelLimits{},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("PrepareRequestWithCompaction() error = %v", err)
+	}
+	if got := preparation.Budget.OutputReserve; got != 2_000 {
+		t.Fatalf("output reserve = %d, want 2000", got)
+	}
+	if got := preparation.Request.MaxTokens; got != 2_000 {
+		t.Fatalf("request max tokens = %d, want 2000", got)
+	}
 
-	manager := newTestManager(t, domain.ModelLimits{
-		ContextWindow:   10_000,
-		MaxOutputTokens: 2_000,
-	})
+	// 第三段：运行时上下文计入预算，且原样保留进请求。
 	request := domain.LLMRequest{
 		InitialInstruction: "system",
 		Messages:           []domain.Message{userMessage("hello")},
@@ -71,7 +84,6 @@ func TestPrepareRequestCountsRuntimeContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRequestWithCompaction() error = %v", err)
 	}
-
 	request.RuntimeContext = strings.Repeat("运行上下文", 200)
 	withContext, err := manager.PrepareRequestWithCompaction(
 		context.Background(),
@@ -92,44 +104,9 @@ func TestPrepareRequestCountsRuntimeContext(t *testing.T) {
 	if withContext.Request.RuntimeContext != request.RuntimeContext {
 		t.Fatal("runtime context was not preserved in the prepared request")
 	}
-}
 
-// TestPrepareRequestUsesModelMaximumWhenOutputIsUnset 验证未指定输出 token 时使用模型最大值。
-func TestPrepareRequestUsesModelMaximumWhenOutputIsUnset(t *testing.T) {
-	t.Parallel()
-
-	manager := newTestManager(t, domain.ModelLimits{
-		ContextWindow:   10_000,
-		MaxOutputTokens: 2_000,
-	})
-	preparation, err := manager.PrepareRequestWithCompaction(
-		context.Background(),
-		domain.LLMRequest{
-			Messages: []domain.Message{userMessage("hello")},
-		},
-		domain.ModelLimits{},
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("PrepareRequestWithCompaction() error = %v", err)
-	}
-	if got := preparation.Budget.OutputReserve; got != 2_000 {
-		t.Fatalf("output reserve = %d, want 2000", got)
-	}
-	if got := preparation.Request.MaxTokens; got != 2_000 {
-		t.Fatalf("request max tokens = %d, want 2000", got)
-	}
-}
-
-// TestPrepareRequestRejectsOutputAboveModelMaximum 验证输出上限超过模型上限时拒绝请求。
-func TestPrepareRequestRejectsOutputAboveModelMaximum(t *testing.T) {
-	t.Parallel()
-
-	manager := newTestManager(t, domain.ModelLimits{
-		ContextWindow:   10_000,
-		MaxOutputTokens: 2_000,
-	})
-	_, err := manager.PrepareRequestWithCompaction(
+	// 第四段：输出上限超过模型能力时直接拒绝，不能悄悄压回上限。
+	_, err = manager.PrepareRequestWithCompaction(
 		context.Background(),
 		domain.LLMRequest{
 			Messages:  []domain.Message{userMessage("hello")},
@@ -143,19 +120,16 @@ func TestPrepareRequestRejectsOutputAboveModelMaximum(t *testing.T) {
 	}
 }
 
-// TestNewManagerRequiresModelLimits 验证创建管理器时要求有效的模型窗口和输出限制。
-func TestNewManagerRequiresModelLimits(t *testing.T) {
+// TestNewManagerValidatesLimitsAndDefaults 验证构造管理器时的限制校验与摘要默认值。
+//
+// 三段是同一个构造函数的三种输入：缺限制、合法限制、负的摘要上限。摘要上限的
+// 默认值只有和拒绝分支放在一起，才说明「缺省可用、显式非法要报错」这条规则。
+func TestNewManagerValidatesLimitsAndDefaults(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewManager(Config{})
-	if !errors.Is(err, apperrors.ErrContextInvalidLimits) {
+	if _, err := NewManager(Config{}); !errors.Is(err, apperrors.ErrContextInvalidLimits) {
 		t.Fatalf("NewManager() error = %v, want ErrContextInvalidLimits", err)
 	}
-}
-
-// TestNewManagerDefaultsSummaryMaxTokens 验证摘要 token 上限使用默认值。
-func TestNewManagerDefaultsSummaryMaxTokens(t *testing.T) {
-	t.Parallel()
 
 	manager := newTestManager(t, domain.ModelLimits{
 		ContextWindow:   10_000,
@@ -168,20 +142,14 @@ func TestNewManagerDefaultsSummaryMaxTokens(t *testing.T) {
 			DefaultSummaryMaxTokens,
 		)
 	}
-}
 
-// TestNewManagerRejectsNegativeSummaryMaxTokens 验证负的摘要 token 上限会被拒绝。
-func TestNewManagerRejectsNegativeSummaryMaxTokens(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewManager(Config{
+	if _, err := NewManager(Config{
 		Model: domain.ModelLimits{
 			ContextWindow:   10_000,
 			MaxOutputTokens: 2_000,
 		},
 		SummaryMaxTokens: -1,
-	})
-	if err == nil {
+	}); err == nil {
 		t.Fatal("NewManager() error = nil, want negative summary max tokens error")
 	}
 }
