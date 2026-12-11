@@ -13,6 +13,19 @@ import (
 	"github.com/jiawei666/egent/skills"
 )
 
+// EventStream 是会话事件流。
+//
+// 这里不用 runtime 的具体订阅类型：那样消费层只能由 runtime 构造出来，
+// 测试无法给它一个假实现，网络客户端也没法在包外造出返回值。
+type EventStream interface {
+	// Events 返回会话事件通道。
+	Events() <-chan runtime.SessionEvent
+	// Err 返回订阅关闭的原因。
+	Err() error
+	// Close 结束订阅。
+	Close()
+}
+
 // Client 是 TUI 使用的最小 Runtime 操作集合。
 type Client interface {
 	// CreateSession 创建会话并返回持久化后的会话。
@@ -24,7 +37,7 @@ type Client interface {
 	SubscribeSession(
 		ctx context.Context,
 		sessionID string,
-	) (*runtime.SessionSubscription, error)
+	) (EventStream, error)
 	// ListSessionEntries 返回最近更新的历史会话及其轮次状态。
 	ListSessionEntries(
 		ctx context.Context,
@@ -46,7 +59,7 @@ type Client interface {
 	StartTurn(
 		ctx context.Context,
 		request runtime.StartTurnRequest,
-	) (*runtime.TurnHandle, error)
+	) (runtime.TurnInfo, error)
 	// Interject 向运行中的轮次注入输入。
 	Interject(ctx context.Context, request runtime.InterjectRequest) error
 	// CancelTurn 取消运行中的轮次。

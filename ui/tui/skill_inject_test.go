@@ -67,7 +67,7 @@ func fixedSkills(catalog *skills.Catalog) func(string) *skills.Catalog {
 
 // TestSubmitInjectsMentionedSkill 验证 / 点名的技能随输入一起发给 Runtime。
 func TestSubmitInjectsMentionedSkill(t *testing.T) {
-	client := &slashTestClient{manager: newTUITestManager(t)}
+	client := &slashTestClient{}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -110,7 +110,7 @@ func TestSubmitInjectsMentionedSkill(t *testing.T) {
 
 // TestSubmitWithoutMentionSendsOneMessage 验证没有点名时不额外注入。
 func TestSubmitWithoutMentionSendsOneMessage(t *testing.T) {
-	client := &slashTestClient{manager: newTUITestManager(t)}
+	client := &slashTestClient{}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true

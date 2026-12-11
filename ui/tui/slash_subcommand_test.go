@@ -134,7 +134,7 @@ func TestSlashMenuDropsSubcommandsOnFreeformArgs(t *testing.T) {
 // TestSubmitRunsGoalSubcommand 验证回车时把「命令名 + 子命令」当命令执行，
 // 不把它当成聊天内容发出去。
 func TestSubmitRunsGoalSubcommand(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -156,7 +156,7 @@ func TestSubmitRunsGoalSubcommand(t *testing.T) {
 
 // TestSubmitGoalWithoutArgsShowsGoal 验证只有命令名时仍然走查看分支。
 func TestSubmitGoalWithoutArgsShowsGoal(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -173,7 +173,7 @@ func TestSubmitGoalWithoutArgsShowsGoal(t *testing.T) {
 // TestSubmitGoalWithObjectiveCreatesGoal 验证斜杠 goal 后面接非子命令文本时
 // 按目标本身处理，交给 Runtime 建立目标，而不是当成一轮对话发出去。
 func TestSubmitGoalWithObjectiveCreatesGoal(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -203,7 +203,7 @@ func TestSubmitGoalWithObjectiveCreatesGoal(t *testing.T) {
 // TestSubmitGoalSubcommandStillWinsOverObjective 验证完全等于子命令的文本仍然
 // 执行子命令，不会被当成目标名。
 func TestSubmitGoalSubcommandStillWinsOverObjective(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -219,7 +219,7 @@ func TestSubmitGoalSubcommandStillWinsOverObjective(t *testing.T) {
 
 // TestSubmitKeepsSlashLikeTextAsMessage 验证不像系统命令的斜杠文本照旧当消息发出。
 func TestSubmitKeepsSlashLikeTextAsMessage(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -255,7 +255,7 @@ func TestSkillCompletionKeepsSpaceAndClosesMenu(t *testing.T) {
 // TestSlashSubcommandKeySequence 按真实按键顺序走一遍：输入 / 和命令名、
 // Tab 补全出命令和空格、菜单换成子命令、再补全子命令，最后回车执行。
 func TestSlashSubcommandKeySequence(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -306,7 +306,7 @@ func TestSlashSubcommandKeySequence(t *testing.T) {
 
 // TestSubmitGoalEditReplacesObjective 验证 /goal edit 后面跟的文本替换完成标准。
 func TestSubmitGoalEditReplacesObjective(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -333,7 +333,7 @@ func TestSubmitGoalEditReplacesObjective(t *testing.T) {
 // TestSubmitGoalEditWithoutObjectiveShowsUsage 验证只有 edit 关键字时给出用法提示，
 // 不去改判据也不建目标。
 func TestSubmitGoalEditWithoutObjectiveShowsUsage(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -360,7 +360,7 @@ func TestSubmitGoalEditWithoutObjectiveShowsUsage(t *testing.T) {
 // TestSubmitGoalKeepsMultiWordObjective 验证只有完全等于子命令的文本才执行子命令，
 // “clear the cache…” 这类句子仍然是一个目标。
 func TestSubmitGoalKeepsMultiWordObjective(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionReady = true
@@ -378,7 +378,7 @@ func TestSubmitGoalKeepsMultiWordObjective(t *testing.T) {
 // TestGoalCommandCreatesSessionWhenMissing 验证还没有会话时 /goal <一句话>
 // 先把会话建起来再建目标，而不是静默丢弃。
 func TestGoalCommandCreatesSessionWhenMissing(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionID = ""
@@ -420,7 +420,7 @@ func TestGoalCommandCreatesSessionWhenMissing(t *testing.T) {
 // TestGoalLookupWithoutSessionReportsMissingGoal 验证没有会话时 /goal 只提示
 // 没有目标，不为了看一眼而建一个空会话。
 func TestGoalLookupWithoutSessionReportsMissingGoal(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionID = ""
@@ -469,7 +469,7 @@ func TestGoalTurnMessageRendersAsNotice(t *testing.T) {
 // TestStepCompletionRefreshesGoal 验证步骤结束时同步一次目标，
 // 让模型在轮次中途建立的目标立刻出现在面板上。
 func TestStepCompletionRefreshesGoal(t *testing.T) {
-	client := &goalProbeClient{slashTestClient: &slashTestClient{manager: newTUITestManager(t)}}
+	client := &goalProbeClient{slashTestClient: &slashTestClient{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionID = "session-test"

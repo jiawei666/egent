@@ -823,7 +823,9 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 
 	oldSubscription := m.subscription
 	m.subscription = message.subscription
-	m.events = message.subscription.Events()
+	if message.subscription != nil {
+		m.events = message.subscription.Events()
+	}
 	if oldSubscription != nil {
 		oldSubscription.Close()
 	}

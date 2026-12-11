@@ -11,8 +11,7 @@ import (
 // TestFirstSubmitCreatesSessionLazily 验证启动时没有会话，首条非空消息才
 // 创建会话、建立订阅并启动首轮。
 func TestFirstSubmitCreatesSessionLazily(t *testing.T) {
-	manager := newTUITestManager(t)
-	client := &slashTestClient{manager: manager}
+	client := &slashTestClient{}
 	current := newModel(
 		context.Background(),
 		client,

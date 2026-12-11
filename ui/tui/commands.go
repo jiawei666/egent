@@ -116,13 +116,13 @@ func (m *model) startTurnCommand(messages []domain.Message) tea.Cmd {
 	sessionID := m.sessionID
 	messages = append([]domain.Message(nil), messages...)
 	return func() tea.Msg {
-		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
+		turnInfo, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: sessionID,
 			Input: domain.TurnInput{
 				Messages: messages,
 			},
 		})
-		return turnStartedMessage{handle: handle, err: err}
+		return turnStartedMessage{turnInfo: turnInfo, err: err}
 	}
 }
 
@@ -166,7 +166,7 @@ func (m *model) startSessionTurnCommand(
 			session = created
 		}
 
-		var subscription *runtime.SessionSubscription
+		var subscription EventStream
 		if needsSubscription {
 			createdSubscription, err := client.SubscribeSession(ctx, session.ID)
 			if err != nil {
@@ -179,7 +179,7 @@ func (m *model) startSessionTurnCommand(
 			subscription = createdSubscription
 		}
 
-		handle, err := client.StartTurn(ctx, runtime.StartTurnRequest{
+		turnInfo, err := client.StartTurn(ctx, runtime.StartTurnRequest{
 			SessionID: session.ID,
 			Input: domain.TurnInput{
 				Messages: messages,
@@ -196,7 +196,7 @@ func (m *model) startSessionTurnCommand(
 		return sessionReadyMessage{
 			session:      session,
 			subscription: subscription,
-			handle:       handle,
+			turnInfo:     turnInfo,
 			created:      needsCreate,
 		}
 	}

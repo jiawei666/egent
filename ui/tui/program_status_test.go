@@ -2,7 +2,6 @@ package tui
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -345,16 +344,11 @@ func TestCloseClearsProgressBar(t *testing.T) {
 // 切换器按工作目录分组，用户会在不同项目之间来回切；标题不跟着变的话，
 // 并排的窗口分不清哪个是哪个。
 func TestSessionSwitchRetitlesWindow(t *testing.T) {
-	manager := runtime.NewManager()
-	subscription, err := manager.SubscribeSession(context.Background(), "session-b")
-	if err != nil {
-		t.Fatalf("SubscribeSession() error = %v", err)
-	}
-	// 先关掉订阅，让切换后的等待立即结束，测试里不必真的跑事件循环。
-	subscription.Close()
+	// 已关闭的假订阅让切换后的等待立即结束，测试里不必真的跑事件循环。
+	subscription := newClosedEventStream()
 
 	current := testModel(t)
-	current.client = &slashTestClient{manager: manager}
+	current.client = &slashTestClient{}
 	current.workingDirectory = "/Users/me/code/old"
 	current.sessionID = "session-old"
 	t.Cleanup(current.close)

@@ -89,8 +89,7 @@ func TestSessionTitleFromInputKeepsBoundary(t *testing.T) {
 
 // TestFirstSubmitUsesInputAsSessionTitle 验证懒创建会话时用首轮输入当标题。
 func TestFirstSubmitUsesInputAsSessionTitle(t *testing.T) {
-	manager := newTUITestManager(t)
-	client := &slashTestClient{manager: manager}
+	client := &slashTestClient{}
 	current := newModel(
 		context.Background(),
 		client,

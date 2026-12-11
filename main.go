@@ -95,7 +95,7 @@ func runTUI(
 	application *app.Application,
 	manager *runtime.Manager,
 ) error {
-	uiErr := tui.Run(ctx, manager, tui.Options{
+	uiErr := tui.Run(ctx, app.NewTUIClient(manager), tui.Options{
 		AgentType:          domain.AgentTypeMain,
 		SessionTitle:       "New session",
 		InitialInstruction: application.SystemPrompt(),

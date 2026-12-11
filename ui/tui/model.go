@@ -136,7 +136,7 @@ type model struct {
 	// events 是会话订阅事件通道。
 	events <-chan runtime.SessionEvent
 	// subscription 是当前会话订阅。
-	subscription *runtime.SessionSubscription
+	subscription EventStream
 	// eventGeneration 标识当前会话订阅代次，用于丢弃切换前的旧消息。
 	eventGeneration uint64
 
@@ -255,7 +255,7 @@ func newModel(
 	ctx context.Context,
 	client Client,
 	session domain.Session,
-	subscription *runtime.SessionSubscription,
+	subscription EventStream,
 	options Options,
 ) *model {
 	uiTheme := newTheme()
@@ -1674,9 +1674,9 @@ func (m *model) handleSessionReady(message sessionReadyMessage) tea.Cmd {
 
 	m.running = true
 	m.starting = false
-	if message.handle != nil {
-		m.activeTurnID = message.handle.Info().TurnID
-		m.lastTurnID = message.handle.Info().TurnID
+	if message.turnInfo.TurnID != "" {
+		m.activeTurnID = message.turnInfo.TurnID
+		m.lastTurnID = message.turnInfo.TurnID
 	}
 	m.scrollTranscriptToBottom()
 	commands := make([]tea.Cmd, 0, 3)
@@ -1764,9 +1764,9 @@ func (m *model) handleTurnStarted(message turnStartedMessage) {
 	}
 	m.starting = false
 	m.running = true
-	if message.handle != nil {
-		m.activeTurnID = message.handle.Info().TurnID
-		m.lastTurnID = message.handle.Info().TurnID
+	if message.turnInfo.TurnID != "" {
+		m.activeTurnID = message.turnInfo.TurnID
+		m.lastTurnID = message.turnInfo.TurnID
 	}
 }
 

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,11 +94,13 @@ func TestTabNeverSendsDraft(t *testing.T) {
 // TestSwitcherSwitchFailureKeepsPanel 验证切换失败时面板留在原地并显示原因。
 func TestSwitcherSwitchFailureKeepsPanel(t *testing.T) {
 	current := testModel(t)
-	// manager 为空时订阅会话直接失败，用来模拟切换失败。
+	// 显式让订阅失败：切换失败的真实原因是服务端拒绝了新会话的订阅，
+	// 用「客户端为空」来模拟会让这条断言依赖假实现的一个偶然行为。
 	current.client = &slashTestClient{
 		sessions: []domain.Session{
 			{ID: "session-a", Title: "A", TurnCount: 1},
 		},
+		subscribeErr: fmt.Errorf("subscribe refused"),
 	}
 
 	updated, command := current.Update(tea.KeyMsg{Type: tea.KeyTab})
@@ -327,7 +328,6 @@ func TestOccupancyManualRefresh(t *testing.T) {
 // TestSessionSwitchAppliesOccupancy 验证切到被占用的会话后立即进入只读状态。
 func TestSessionSwitchAppliesOccupancy(t *testing.T) {
 	current := testModel(t)
-	manager := runtime.NewManager()
 	client := &slashTestClient{
 		sessions: []domain.Session{
 			{ID: "session-busy", Title: "busy", TurnCount: 2},
@@ -339,7 +339,6 @@ func TestSessionSwitchAppliesOccupancy(t *testing.T) {
 				PID:  31337,
 			},
 		},
-		manager: manager,
 	}
 	current.client = client
 	t.Cleanup(current.close)
@@ -740,15 +739,10 @@ func runBatch(t *testing.T, current *model, command tea.Cmd) *model {
 //
 // 占用跟着进程走：切走的会话仍由本进程持有，直到进程退出。
 func TestSwitcherHoldsSwitchedSession(t *testing.T) {
-	manager := runtime.NewManager()
-	// 先关掉订阅，让切换后的事件等待立即结束，测试里才能同步执行批次。
-	subscription, err := manager.SubscribeSession(context.Background(), "session-a")
-	if err != nil {
-		t.Fatalf("SubscribeSession() error = %v", err)
-	}
-	subscription.Close()
+	// 已关闭的假订阅让切换后的事件等待立即结束，测试里才能同步执行批次。
+	subscription := newClosedEventStream()
 
-	client := &slashTestClient{manager: manager, occupancy: runtime.SessionOccupancy{}}
+	client := &slashTestClient{occupancy: runtime.SessionOccupancy{}}
 	current := testModel(t)
 	current.client = client
 	current.sessionID = "session-old"
@@ -1031,7 +1025,6 @@ func TestSwitcherSwitchesIntoSubagentSession(t *testing.T) {
 				CreatedAt: time.Now(),
 			}},
 		},
-		manager: runtime.NewManager(),
 	}
 	current := testModel(t)
 	current.client = client

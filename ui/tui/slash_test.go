@@ -26,6 +26,8 @@ type slashTestClient struct {
 	occupancy runtime.SessionOccupancy
 	// listErr 是 ListSessionEntries 返回的错误。
 	listErr error
+	// subscribeErr 是 SubscribeSession 返回的错误。
+	subscribeErr error
 	// closedSessions 记录被关闭的会话标识。
 	closedSessions []string
 	// closeErr 是 CloseSession 返回的错误。
@@ -38,41 +40,65 @@ type slashTestClient struct {
 	heldSessions []string
 	// snapshot 是 LoadSession 返回的历史快照。
 	snapshot runtime.SessionSnapshot
-	// manager 为恢复流程提供真实会话订阅。
-	manager *runtime.Manager
 	// createdSessions 记录懒创建会话的请求。
 	createdSessions []runtime.CreateSessionRequest
 	// startedTurns 记录实际提交给 Runtime 的首轮请求。
 	startedTurns []runtime.StartTurnRequest
 	// tree 是 SessionTree 直接返回的会话树；为空时从 sessions 推导。
 	tree []runtime.SessionEntry
+	// events 是假订阅的事件通道，测试用它驱动界面。
+	events chan runtime.SessionEvent
+	// stream 是最近一次 SubscribeSession 返回的假订阅。
+	stream *fakeEventStream
 	// shutdowns 是退出收尾的调用次数。
 	shutdowns int
 	// shutdownErr 是 Shutdown 返回的错误。
 	shutdownErr error
 }
 
-// CreateSession 使用真实 Runtime 创建内存会话并记录请求。
+// CreateSession 记录请求并返回会话；配置了真实 Runtime 时交给它创建。
 func (c *slashTestClient) CreateSession(
-	ctx context.Context,
+	_ context.Context,
 	request runtime.CreateSessionRequest,
 ) (domain.Session, error) {
-	if c.manager == nil {
-		return domain.Session{}, fmt.Errorf("session manager is nil")
-	}
 	c.createdSessions = append(c.createdSessions, request)
-	return c.manager.CreateSession(ctx, request)
+	return domain.Session{
+		ID:                 mockSessionID,
+		Title:              request.Title,
+		WorkingDir:         request.WorkingDir,
+		AgentType:          request.AgentType,
+		InitialInstruction: request.InitialInstruction,
+	}, nil
 }
 
-// SubscribeSession 使用真实 Runtime 创建会话订阅。
+// SubscribeSession 返回会话事件流；配置了真实 Runtime 时用它的订阅。
 func (c *slashTestClient) SubscribeSession(
-	ctx context.Context,
-	sessionID string,
-) (*runtime.SessionSubscription, error) {
-	if c.manager == nil {
-		return nil, fmt.Errorf("subscription manager is nil")
+	_ context.Context,
+	_ string,
+) (EventStream, error) {
+	if c.subscribeErr != nil {
+		return nil, c.subscribeErr
 	}
-	return c.manager.SubscribeSession(ctx, sessionID)
+	if c.events == nil {
+		c.events = make(chan runtime.SessionEvent, 32)
+	}
+	c.stream = &fakeEventStream{events: c.events}
+	return c.stream, nil
+}
+
+// emit 向假订阅投递一条会话事件。
+func (c *slashTestClient) emit(event runtime.SessionEvent) {
+	if c.events == nil {
+		c.events = make(chan runtime.SessionEvent, 32)
+	}
+	c.events <- event
+}
+
+// closeEvents 关闭假订阅的通道，模拟会话被关闭。
+func (c *slashTestClient) closeEvents() {
+	if c.events != nil {
+		close(c.events)
+	}
 }
 
 // ListSessionEntries 返回配置的历史会话及轮次状态。
@@ -195,16 +221,21 @@ func (c *slashTestClient) SessionTree(
 	return entries, nil
 }
 
-// StartTurn 记录懒创建会话后的首轮请求。
+// StartTurn 记录首轮请求并返回轮次身份信息。
 func (c *slashTestClient) StartTurn(
 	_ context.Context,
 	request runtime.StartTurnRequest,
-) (*runtime.TurnHandle, error) {
+) (runtime.TurnInfo, error) {
 	if c.startErr != nil {
-		return nil, c.startErr
+		return runtime.TurnInfo{}, c.startErr
 	}
 	c.startedTurns = append(c.startedTurns, request)
-	return nil, nil
+	return runtime.TurnInfo{
+		TurnID:       mockTurnID,
+		SessionID:    request.SessionID,
+		AgentType:    domain.AgentTypeMain,
+		TurnSequence: uint64(len(c.startedTurns)),
+	}, nil
 }
 
 // Interject 返回未实现错误；斜杠命令测试不会注入输入。
@@ -335,7 +366,6 @@ func TestTabOpensSwitcherAndSwitchesSession(t *testing.T) {
 				WorkingDir: "/work/notes",
 			},
 		},
-		manager: runtime.NewManager(),
 	}
 	current.client = client
 	t.Cleanup(current.close)
@@ -674,14 +704,7 @@ func TestSessionResumeRebuildsHistoryInFixedViewport(t *testing.T) {
 		},
 	}
 
-	manager := runtime.NewManager()
-	subscription, err := manager.SubscribeSession(
-		context.Background(),
-		"session-resumed",
-	)
-	if err != nil {
-		t.Fatalf("SubscribeSession() error = %v", err)
-	}
+	subscription := newClosedEventStream()
 	t.Cleanup(current.close)
 
 	updated, command := current.Update(sessionResumedMessage{
@@ -799,24 +822,17 @@ func TestStaleSessionMessagesAreIgnored(t *testing.T) {
 // TestSlashClearStartsFreshLazySession 验证 /clear 关闭当前订阅、清空会话状态和
 // transcript，回到下次提交才创建会话的初始状态。
 func TestSlashClearStartsFreshLazySession(t *testing.T) {
-	manager := newTUITestManager(t)
-	session, err := manager.CreateSession(
-		context.Background(),
-		runtime.CreateSessionRequest{
-			Title:     "old work",
-			AgentType: domain.AgentTypeMain,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	subscription, err := manager.SubscribeSession(context.Background(), session.ID)
+	// 会话和订阅都由假客户端提供：这条测试验的是 /clear 的状态清理，
+	// 不需要真实 Runtime 参与。
+	client := &slashTestClient{}
+	subscription, err := client.SubscribeSession(context.Background(), "session-old")
 	if err != nil {
 		t.Fatalf("subscribe session: %v", err)
 	}
 
 	current := testModel(t)
-	current.sessionID = session.ID
+	current.client = client
+	current.sessionID = "session-old"
 	current.sessionTitle = "old work"
 	current.sessionReady = true
 	current.subscription = subscription
@@ -853,8 +869,8 @@ func TestSlashClearStartsFreshLazySession(t *testing.T) {
 	if current.subscription != nil || current.events != nil {
 		t.Fatal("new session kept the old subscription")
 	}
-	if err := subscription.Err(); err != nil {
-		t.Fatalf("old subscription close err = %v, want nil", err)
+	if !client.stream.closed {
+		t.Fatal("old subscription was not closed")
 	}
 	if len(current.blocks) != 0 {
 		t.Fatalf("blocks = %d, want cleared transcript", len(current.blocks))
@@ -1210,7 +1226,7 @@ func TestSubmitBlockedWhileMCPLoading(t *testing.T) {
 
 // TestMCPLoadedUnblocksSubmit 验证加载结果送达后可以正常启动轮次。
 func TestMCPLoadedUnblocksSubmit(t *testing.T) {
-	client := &slashTestClient{manager: newTUITestManager(t)}
+	client := &slashTestClient{}
 	current := testModel(t)
 	current.client = client
 	current.mcpLoading = true
@@ -1432,4 +1448,46 @@ func TestSlashCompactNoticeMovesToBottom(t *testing.T) {
 	if block.text != textSlashCompactRunning {
 		t.Fatalf("notice = %q, want %q", block.text, textSlashCompactRunning)
 	}
+}
+
+// newClosedEventStream 返回事件通道已关闭的假订阅。
+//
+// 切换会话后界面会等待下一条事件；把通道关掉，等待命令立刻结束，测试里就
+// 不必真的跑事件循环。这里不需要真实 Runtime 参与。
+func newClosedEventStream() *fakeEventStream {
+	events := make(chan runtime.SessionEvent)
+	close(events)
+	return &fakeEventStream{events: events}
+}
+
+// mockSessionID 是纯 mock 客户端创建会话时使用的标识。
+const mockSessionID = "session-mock"
+
+// mockTurnID 是纯 mock 客户端启动轮次时使用的标识。
+const mockTurnID = "turn-mock"
+
+// fakeEventStream 是测试用的会话事件流。
+//
+// 有了它，界面测试不必启动真实 Runtime：测试直接往通道里投事件，
+// 界面按真实消息路径消费，内核的行为由内核自己的测试覆盖。
+type fakeEventStream struct {
+	// events 是测试投递事件的通道。
+	events chan runtime.SessionEvent
+	// closed 记录是否已经关闭。
+	closed bool
+}
+
+// Events 返回事件通道。
+func (s *fakeEventStream) Events() <-chan runtime.SessionEvent {
+	return s.events
+}
+
+// Err 返回订阅关闭的原因；假订阅不产生错误。
+func (s *fakeEventStream) Err() error {
+	return nil
+}
+
+// Close 结束订阅。
+func (s *fakeEventStream) Close() {
+	s.closed = true
 }

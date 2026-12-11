@@ -202,7 +202,7 @@ type goalSessionReadyMessage struct {
 	// session 是新建的会话。
 	session domain.Session
 	// subscription 是新会话的事件订阅，用于接收目标轮次的事件。
-	subscription *runtime.SessionSubscription
+	subscription EventStream
 	// goal 是命令产生的目标，失败时为 nil。
 	goal *domain.Goal
 	// notice 是操作成功后要追加的提示。
@@ -279,9 +279,9 @@ type sessionReadyMessage struct {
 	// session 是已创建或已存在的会话。
 	session domain.Session
 	// subscription 是启动首轮后用于接收轮次事件的订阅。
-	subscription *runtime.SessionSubscription
-	// handle 是首轮启动成功后返回的轮次句柄。
-	handle *runtime.TurnHandle
+	subscription EventStream
+	// turnInfo 是首轮启动成功后返回的轮次身份信息。
+	turnInfo runtime.TurnInfo
 	// created 表示本次操作新建了会话。
 	created bool
 	// err 是创建、订阅或启动首轮的失败原因。
@@ -293,7 +293,7 @@ type sessionResumedMessage struct {
 	// snapshot 是会话元数据和用于重绘的原始消息。
 	snapshot runtime.SessionSnapshot
 	// subscription 是切换后的会话事件订阅。
-	subscription *runtime.SessionSubscription
+	subscription EventStream
 	// entry 是被切换会话在列表中的轮次状态。
 	entry runtime.SessionEntry
 	// err 是切换失败原因。
@@ -311,8 +311,8 @@ type mcpStatusExpiredMessage struct{}
 
 // turnStartedMessage 是异步启动轮次的结果。
 type turnStartedMessage struct {
-	// handle 是已启动的轮次句柄。
-	handle *runtime.TurnHandle
+	// turnInfo 是已启动轮次的身份信息。
+	turnInfo runtime.TurnInfo
 	// err 是启动失败原因。
 	err error
 }
