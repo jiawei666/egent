@@ -1,0 +1,68 @@
+// 内核对外协议的错误模型。
+//
+// 状态：草案。
+//
+// 错误是对外契约，不能让 Go 的错误文本漂到客户端：每个可预期的失败都有一个
+// 稳定的枚举值，文本只用于展示。同一个 ErrorInfo 有两个载体：
+//
+//   - 命令失败：Connect 的 error detail（JSON 形态下是 body 里的 details 条目）；
+//   - 事件载荷：EventTurnFailed / EventStepFailed / EventModelRetry 里的 error 字段。
+syntax = "proto3";
+
+package egent.v1;
+
+option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
+
+// ErrorCode 是稳定的失败原因枚举。
+//
+// 取值与内核的跨包哨兵一一对应，新增哨兵时才新增取值；不复用、不改语义。
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // ERROR_CODE_INVALID_ARGUMENT 表示请求参数缺失或非法。
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  // ERROR_CODE_NOT_FOUND 表示会话或资源不存在。
+  ERROR_CODE_NOT_FOUND = 2;
+  // ERROR_CODE_TURN_NOT_FOUND 表示轮次不在内核内存里（已结束或从未存在）。
+  ERROR_CODE_TURN_NOT_FOUND = 3;
+  // ERROR_CODE_TURN_NOT_RUNNING 表示轮次已经结束，不再接收输入。
+  ERROR_CODE_TURN_NOT_RUNNING = 4;
+  // ERROR_CODE_SESSION_BUSY 表示同一会话已有轮次在跑，不能重复启动或压缩。
+  ERROR_CODE_SESSION_BUSY = 5;
+  // ERROR_CODE_SESSION_OCCUPIED 表示会话被另一个内核进程占用。
+  ERROR_CODE_SESSION_OCCUPIED = 6;
+  // ERROR_CODE_SUBSCRIBER_LAGGED 表示事件订阅积压过多被断开，客户端应重新取快照。
+  ERROR_CODE_SUBSCRIBER_LAGGED = 7;
+  // ERROR_CODE_GOAL_EXISTS 表示会话已经有目标。
+  ERROR_CODE_GOAL_EXISTS = 8;
+  // ERROR_CODE_GOAL_REVISION_STALE 表示目标变更基于过期版本。
+  ERROR_CODE_GOAL_REVISION_STALE = 9;
+  // ERROR_CODE_GOAL_TURN_LIMIT 表示目标已经用完全部续行轮次。
+  ERROR_CODE_GOAL_TURN_LIMIT = 10;
+  // ERROR_CODE_AGENT_NOT_FOUND 表示会话绑定的 Agent 类型未注册。
+  ERROR_CODE_AGENT_NOT_FOUND = 11;
+  // ERROR_CODE_SUBAGENT_UNAUTHORIZED 表示调用方无权操作该子 Agent。
+  ERROR_CODE_SUBAGENT_UNAUTHORIZED = 12;
+  // ERROR_CODE_SUBAGENT_CLOSED 表示子 Agent 会话已关闭。
+  ERROR_CODE_SUBAGENT_CLOSED = 13;
+  // ERROR_CODE_SUBAGENT_DEPTH 表示子 Agent 不能继续创建子 Agent。
+  ERROR_CODE_SUBAGENT_DEPTH = 14;
+  // ERROR_CODE_COMPACTION_FAILED 表示摘要模型调用失败，历史没有被压缩。
+  //
+  // "没有值得压缩的历史"不是失败：命令成功，响应里 compaction 为空。
+  ERROR_CODE_COMPACTION_FAILED = 15;
+  // ERROR_CODE_MCP_LOADING 表示 MCP 服务器仍在后台连接，此时不允许启动轮次。
+  ERROR_CODE_MCP_LOADING = 16;
+  // ERROR_CODE_UNAUTHENTICATED 表示缺少或错误的服务令牌。
+  ERROR_CODE_UNAUTHENTICATED = 17;
+  // ERROR_CODE_UNIMPLEMENTED 表示内核还没有实现这项能力。
+  ERROR_CODE_UNIMPLEMENTED = 18;
+  // ERROR_CODE_INTERNAL 表示内核内部错误，细节看内核日志。
+  ERROR_CODE_INTERNAL = 19;
+}
+
+// ErrorInfo 是一条结构化失败原因。
+message ErrorInfo {
+  ErrorCode code = 1;
+  // message 是给人看的说明，不作为契约的一部分被客户端匹配。
+  string message = 2;
+}

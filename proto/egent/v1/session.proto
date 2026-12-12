@@ -1,0 +1,129 @@
+// 会话的创建、读取与生命周期。
+//
+// 状态：草案。
+//
+// 这一层按"会话是一段可以持续追加消息的历史"来切：凡是"读会话、改会话"的能力
+// 都在这里；凡是"推动一次执行"的能力在 TurnService；凡是"跨轮次的目标"在
+// GoalService。
+syntax = "proto3";
+
+package egent.v1;
+
+import "egent/v1/types.proto";
+
+option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
+
+// SessionService 管理会话本身。
+service SessionService {
+  // CreateSession 创建一个新会话。
+  rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  // ListSessions 按最近更新倒序返回可切换的会话。
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  // GetSession 返回会话元数据与全部原始消息，用于重绘界面。
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  // CloseSession 关闭会话：取消本进程内在跑的轮次并写入关闭时间。
+  //
+  // 关闭只打标记，不删除只追加的历史；关闭后会话不再出现在会话列表里。
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+  // HoldSession 让内核进程长期持有会话占用。
+  //
+  // 占用是进程级的：打开或切换过去就算持有，直到内核退出才释放。远程客户端
+  // 没有"退出进程"这个动作，所以由内核代它持有，别的内核不能抢走。
+  rpc HoldSession(HoldSessionRequest) returns (HoldSessionResponse);
+  // ListSubagents 返回会话下仍未关闭的子 Agent 会话。
+  rpc ListSubagents(ListSubagentsRequest) returns (ListSubagentsResponse);
+  // GetTodos 返回会话当前的清单；清单只描述本轮计划，每轮开始时清空。
+  rpc GetTodos(GetTodosRequest) returns (GetTodosResponse);
+  // CompactSession 主动压缩会话的模型可见历史。
+  //
+  // 没有值得压缩的历史时成功返回且 compaction 为空，这不是失败。
+  rpc CompactSession(CompactSessionRequest) returns (CompactSessionResponse);
+}
+
+// CreateSessionRequest 描述一个新会话。
+message CreateSessionRequest {
+  // id 为空时由内核生成；预置标识供客户端把本地草稿和会话对上。
+  string id = 1;
+  string title = 2;
+  string working_dir = 3;
+  AgentType agent_type = 4;
+  string initial_instruction = 5;
+  string client_request_id = 6;
+}
+
+// CreateSessionResponse 返回持久化后的会话。
+message CreateSessionResponse {
+  Session session = 1;
+}
+
+// ListSessionsRequest 分页读取会话列表。
+message ListSessionsRequest {
+  // limit 是返回的最大条数；0 表示内核默认值。
+  int32 limit = 1;
+}
+
+// ListSessionsResponse 返回会话列表。
+message ListSessionsResponse {
+  repeated SessionSummary sessions = 1;
+}
+
+// GetSessionRequest 读取一个会话。
+message GetSessionRequest {
+  string session_id = 1;
+}
+
+// GetSessionResponse 返回会话元数据、全部原始消息和跨进程占用状态。
+message GetSessionResponse {
+  Session session = 1;
+  repeated Message messages = 2;
+  SessionOccupancy occupancy = 3;
+}
+
+// CloseSessionRequest 关闭一个会话。
+message CloseSessionRequest {
+  string session_id = 1;
+  string client_request_id = 2;
+}
+
+// CloseSessionResponse 是关闭会话的空响应。
+message CloseSessionResponse {}
+
+// HoldSessionRequest 持有会话占用。
+message HoldSessionRequest {
+  string session_id = 1;
+  string client_request_id = 2;
+}
+
+// HoldSessionResponse 是持有占用的空响应。
+message HoldSessionResponse {}
+
+// ListSubagentsRequest 列出会话下的子 Agent。
+message ListSubagentsRequest {
+  string session_id = 1;
+}
+
+// ListSubagentsResponse 返回仍未关闭的子 Agent 会话。
+message ListSubagentsResponse {
+  repeated Subagent subagents = 1;
+}
+
+// GetTodosRequest 读取会话清单。
+message GetTodosRequest {
+  string session_id = 1;
+}
+
+// GetTodosResponse 返回会话清单；没有清单时 items 为空。
+message GetTodosResponse {
+  repeated TodoItem items = 1;
+}
+
+// CompactSessionRequest 主动压缩会话历史。
+message CompactSessionRequest {
+  string session_id = 1;
+  string client_request_id = 2;
+}
+
+// CompactSessionResponse 返回这次压缩的结果；没有可压缩历史时 compaction 为空。
+message CompactSessionResponse {
+  Compaction compaction = 1;
+}

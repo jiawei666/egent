@@ -1,0 +1,178 @@
+// 轮次执行与事件流。
+//
+// 状态：草案。
+//
+// 分工：命令一律 unary（立即返回，绝不"等任务跑完才响应"），事件一律
+// server-stream（一次订阅持续推送）。上行不挤进事件流，因为 server-stream 是
+// 单向的，而客户端的上行都是离散动作。
+syntax = "proto3";
+
+package egent.v1;
+
+import "egent/v1/error.proto";
+import "egent/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
+
+// TurnService 推动一次执行并向外广播它的事件。
+service TurnService {
+  // StartTurn 启动一个轮次并立即返回轮次身份。
+  //
+  // 它不等轮次跑完：终态从事件流里读（EventTurnCompleted / EventTurnFailed），
+  // 或者事后从会话消息与摘要里复原。子 Agent 轮次由内核在模型调用 subagent
+  // 工具时自行启动，不走这个入口。
+  rpc StartTurn(StartTurnRequest) returns (StartTurnResponse);
+  // InjectInput 向运行中的轮次投递输入。
+  rpc InjectInput(InjectInputRequest) returns (InjectInputResponse);
+  // CancelTurn 取消运行中的轮次。
+  rpc CancelTurn(CancelTurnRequest) returns (CancelTurnResponse);
+  // WatchEvents 订阅一个会话的事件。
+  //
+  // 进入会话时就应该打开这条流并长期持有：内核不回放"订阅之前"的事件，
+  // 先订阅再启动轮次是不丢事件的唯一办法。
+  rpc WatchEvents(WatchEventsRequest) returns (stream SessionFrame);
+}
+
+// StartTurnRequest 启动一个轮次。
+message StartTurnRequest {
+  string session_id = 1;
+  // input 只放本轮新增的输入消息；历史由内核从仓储组装。
+  repeated Message input = 2;
+  string client_request_id = 3;
+}
+
+// StartTurnResponse 返回新轮次的身份。
+message StartTurnResponse {
+  TurnInfo turn = 1;
+}
+
+// InboxTarget 指定注入输入在哪个边界被消费。
+enum InboxTarget {
+  INBOX_TARGET_UNSPECIFIED = 0;
+  // INBOX_TARGET_NEXT_STEP 在下一次模型步骤开始前投递。
+  INBOX_TARGET_NEXT_STEP = 1;
+  // INBOX_TARGET_NEXT_TURN 在当前轮次结束后作为后续轮次启动。
+  INBOX_TARGET_NEXT_TURN = 2;
+}
+
+// InjectInputRequest 向轮次投递输入。
+message InjectInputRequest {
+  string turn_id = 1;
+  repeated Message input = 2;
+  InboxTarget target = 3;
+  string client_request_id = 4;
+}
+
+// InjectInputResponse 是投递输入的空响应。
+message InjectInputResponse {}
+
+// CancelTurnRequest 取消一个轮次。
+message CancelTurnRequest {
+  string turn_id = 1;
+  string client_request_id = 2;
+}
+
+// CancelTurnResponse 是取消轮次的空响应。
+message CancelTurnResponse {}
+
+// WatchEventsRequest 订阅会话事件。
+message WatchEventsRequest {
+  string session_id = 1;
+  // since_delivery_seq 是客户端已收到的最后一条投递序号，0 表示"从头开始"。
+  //
+  // 客户端重连时带上它；内核能补齐就补增量，补不上（超出回放窗口或进程重启）
+  // 就改为先发一条 SessionSnapshot，语义从"补历史"降级为"重发快照"。
+  uint64 since_delivery_seq = 2;
+}
+
+// SessionFrame 是事件流上的一帧，三种帧共用一个流。
+message SessionFrame {
+  oneof frame {
+    SessionSnapshot snapshot = 1;
+    SessionEvent event = 2;
+    Heartbeat heartbeat = 3;
+  }
+}
+
+// SessionSnapshot 是一次完整状态，用于订阅起点与断线重同步。
+message SessionSnapshot {
+  // delivery_seq 是快照对应的最新投递序号；客户端从这里继续推进。
+  uint64 delivery_seq = 1;
+  Session session = 2;
+  repeated Message messages = 3;
+  SessionOccupancy occupancy = 4;
+  // turn 是本进程内该会话正在运行的轮次；空闲时为空。
+  TurnInfo turn = 5;
+}
+
+// Heartbeat 是应用层心跳。
+//
+// 间隔 20~30 秒，远小于反向代理的空闲上限，也小于运营商 NAT 表项过期时间。
+// 它不依赖任何框架特性，裸 HTTP + WebSocket 形态下换成 ping 帧即可。
+message Heartbeat {
+  google.protobuf.Timestamp sent_at = 1;
+}
+
+// SessionEvent 是一条轮次事件。
+message SessionEvent {
+  string session_id = 1;
+  // delivery_seq 是内核为该事件分配的投递序号，客户端只按它推进。
+  uint64 delivery_seq = 2;
+  TurnInfo turn = 3;
+  TurnEventType type = 4;
+  // sequence 是轮次内的事件序号，用于同一轮次内排序与补洞判断。
+  uint64 sequence = 5;
+  int32 step_index = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+
+  // 载荷与 domain.TurnEvent 的字段一一对应，同一条事件可能同时带多项：
+  // 模型完成事件带 message 与 usage，工具完成事件带 tool_call 与 tool_result。
+  // 不做按事件类型的 oneof，是为了让"事件带哪些载荷"只由内核决定。
+  ModelDelta delta = 10;
+  ModelRetry retry = 11;
+  Message message = 12;
+  repeated Message new_messages = 13;
+  ToolCallPart tool_call = 14;
+  ToolResultPart tool_result = 15;
+  Usage usage = 16;
+  Compaction compaction = 17;
+  TurnResult result = 18;
+  ErrorInfo error = 19;
+}
+
+// TurnEventType 是轮次事件的类型。
+enum TurnEventType {
+  TURN_EVENT_TYPE_UNSPECIFIED = 0;
+  // TURN_EVENT_TYPE_TURN_STARTED 表示轮次开始；new_messages 是本轮新增输入。
+  TURN_EVENT_TYPE_TURN_STARTED = 1;
+  TURN_EVENT_TYPE_STEP_STARTED = 2;
+  // TURN_EVENT_TYPE_INPUT_INJECTED 表示投递的输入已被消费并写入消息日志。
+  TURN_EVENT_TYPE_INPUT_INJECTED = 3;
+  TURN_EVENT_TYPE_MODEL_DELTA = 4;
+  TURN_EVENT_TYPE_MODEL_RETRY = 5;
+  TURN_EVENT_TYPE_MODEL_COMPLETED = 6;
+  TURN_EVENT_TYPE_TOOL_STARTED = 7;
+  TURN_EVENT_TYPE_TOOL_COMPLETED = 8;
+  TURN_EVENT_TYPE_CONTEXT_COMPACTED = 9;
+  TURN_EVENT_TYPE_CONTEXT_COMPACTION_FAILED = 10;
+  TURN_EVENT_TYPE_STEP_COMPLETED = 11;
+  TURN_EVENT_TYPE_STEP_FAILED = 12;
+  TURN_EVENT_TYPE_TURN_COMPLETED = 13;
+  TURN_EVENT_TYPE_TURN_FAILED = 14;
+}
+
+// ModelDelta 是一次模型流式增量。
+message ModelDelta {
+  string text = 1;
+  string reasoning = 2;
+  string reasoning_summary = 3;
+}
+
+// ModelRetry 描述一次即将执行的模型请求重试。
+message ModelRetry {
+  int32 attempt = 1;
+  int32 max_attempts = 2;
+  int64 delay_ms = 3;
+  ErrorInfo error = 4;
+}
