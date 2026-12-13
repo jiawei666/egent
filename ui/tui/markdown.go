@@ -84,20 +84,35 @@ func (r *markdownRenderer) splitMarkdownChunks(source string) []markdownChunk {
 	}
 
 	delimiter := ""
+	fenceStart := 0
+	fenceLang := ""
 	for index := 0; index < len(lines); index++ {
 		line := lines[index]
 		trimmed := strings.TrimSpace(line)
 		if fence := markdownFence(trimmed); fence != "" {
-			switch delimiter {
-			case "":
+			if delimiter == "" {
 				delimiter = fence
-			case fence:
-				delimiter = ""
+				fenceStart = index
+				fenceLang = strings.TrimSpace(trimmed[len(fence):])
+				continue
 			}
-			pending = append(pending, line)
+			if fence == delimiter {
+				if rendered, ok := r.renderMermaidChunk(
+					fenceLang, lines[fenceStart+1:index],
+				); ok {
+					flush()
+					chunks = append(chunks, markdownChunk{lines: rendered})
+				} else {
+					pending = append(pending, lines[fenceStart:index+1]...)
+				}
+				delimiter = ""
+				continue
+			}
+		}
+		if delimiter != "" {
 			continue
 		}
-		if delimiter != "" || !isMarkdownTableStart(lines, index) {
+		if !isMarkdownTableStart(lines, index) {
 			pending = append(pending, line)
 			continue
 		}
@@ -123,8 +138,34 @@ func (r *markdownRenderer) splitMarkdownChunks(source string) []markdownChunk {
 		})
 		index = end - 1
 	}
+	if delimiter != "" {
+		// 围栏没闭合：剩下的行仍按代码块交给 Glamour。
+		pending = append(pending, lines[fenceStart:]...)
+	}
 	flush()
 	return chunks
+}
+
+// renderMermaidChunk 把 ```mermaid 代码块画成终端流程图。
+//
+// 只画 flowchart/graph，且只在不认识的图表类型面前放手：解析不出来时返回
+// false，由调用方保留原始代码块，不能把看不懂的图直接弄丢。
+func (r *markdownRenderer) renderMermaidChunk(lang string, body []string) ([]string, bool) {
+	if !mermaidInfo(lang) {
+		return nil, false
+	}
+	return renderMermaidDiagram(body, r.width, r.theme)
+}
+
+// mermaidInfo 判断代码块语言标记是不是 mermaid。
+//
+// 围栏语言后面可能带标题等选项（```mermaid title="x"），只看第一个词。
+func mermaidInfo(lang string) bool {
+	fields := strings.Fields(lang)
+	if len(fields) == 0 {
+		return false
+	}
+	return strings.EqualFold(fields[0], "mermaid")
 }
 
 // markdownFence 返回代码块围栏标记，非围栏行返回空字符串。
