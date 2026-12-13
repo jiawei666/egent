@@ -1,19 +1,25 @@
-// 会话的创建、读取与生命周期。
+// 会话：资源定义与生命周期方法。
 //
-// 状态：草案。
+// 状态：草案。设计说明见 docs/kernel-rpc-surface.md。
 //
-// 这一层按"会话是一段可以持续追加消息的历史"来切：凡是"读会话、改会话"的能力
-// 都在这里；凡是"推动一次执行"的能力在 TurnService；凡是"跨轮次的目标"在
-// GoalService。
+// 这个文件同时放两样东西：会话本身的方法（SessionService）和会话拥有的资源
+// （Session / SessionSummary / SessionOccupancy / Subagent / TodoItem）。
+// 按 proto 的规则，跨服务复用的类型只能有一份定义，所以这些资源定义在这里、
+// 由 turn.proto import，而不是各服务各写一份。
 syntax = "proto3";
 
 package egent.v1;
 
-import "egent/v1/types.proto";
+import "egent/v1/context.proto";
+import "egent/v1/message.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
 
 // SessionService 管理会话本身。
+//
+// 凡是"读会话、改会话"的能力都在这里；凡是"推动一次执行"的能力在
+// TurnService；凡是"跨轮次的目标"在 GoalService。
 service SessionService {
   // CreateSession 创建一个新会话。
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
@@ -38,6 +44,85 @@ service SessionService {
   //
   // 没有值得压缩的历史时成功返回且 compaction 为空，这不是失败。
   rpc CompactSession(CompactSessionRequest) returns (CompactSessionResponse);
+}
+
+// AgentType 是会话绑定的执行配置。
+enum AgentType {
+  AGENT_TYPE_UNSPECIFIED = 0;
+  AGENT_TYPE_MAIN = 1;
+  AGENT_TYPE_SUB = 2;
+}
+
+// TurnStatus 是会话视角下最近一次轮次的状态。
+//
+// 轮次自己正在发生什么由事件流表达；这里是"这个会话最后一次跑成什么样"。
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_QUEUED = 1;
+  TURN_STATUS_RUNNING = 2;
+  TURN_STATUS_COMPLETED = 3;
+  TURN_STATUS_FAILED = 4;
+  TURN_STATUS_CANCELED = 5;
+}
+
+// TodoStatus 是清单条目的完成状态。
+enum TodoStatus {
+  TODO_STATUS_UNSPECIFIED = 0;
+  TODO_STATUS_PENDING = 1;
+  TODO_STATUS_IN_PROGRESS = 2;
+  TODO_STATUS_DONE = 3;
+}
+
+// Session 是一个可持续追加消息的会话。
+message Session {
+  string id = 1;
+  string title = 2;
+  string working_dir = 3;
+  string parent_session_id = 4;
+  AgentType agent_type = 5;
+  string initial_instruction = 6;
+  uint64 turn_count = 7;
+  google.protobuf.Timestamp closed_at = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+// SessionSummary 是会话列表里的一行。
+//
+// 它刻意比 Session 窄：会话列表是热路径，基础系统指令有几 KB，不该跟着列表
+// 一起翻页。
+message SessionSummary {
+  string id = 1;
+  string title = 2;
+  string working_dir = 3;
+  string parent_session_id = 4;
+  AgentType agent_type = 5;
+  uint64 turn_count = 6;
+  TurnStatus status = 7;
+  string turn_id = 8;
+  google.protobuf.Timestamp started_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+// SessionOccupancy 描述会话是否正被另一个进程的轮次占用。
+message SessionOccupancy {
+  // held 为真表示占用属于其他进程，当前内核不能在这里启动轮次。
+  bool held = 1;
+  int32 pid = 2;
+}
+
+// Subagent 是一个仍未关闭的子 Agent 会话。
+message Subagent {
+  string session_id = 1;
+  string turn_id = 2;
+  string title = 3;
+  TurnStatus status = 4;
+}
+
+// TodoItem 是会话清单里的一条任务。
+message TodoItem {
+  string text = 1;
+  TodoStatus status = 2;
 }
 
 // CreateSessionRequest 描述一个新会话。
@@ -72,11 +157,22 @@ message GetSessionRequest {
   string session_id = 1;
 }
 
-// GetSessionResponse 返回会话元数据、全部原始消息和跨进程占用状态。
+// GetSessionResponse 是一次"读历史"：打开会话时读它，断线重连时也读它。
+//
+// 返回四样东西，不合成一个抽象：历史消息（权威数据）、会话元数据、占用与当前
+// 轮次（当场事实）、以及这次读取的序号。事件流只补增量，历史只从这次读取来。
 message GetSessionResponse {
   Session session = 1;
+  // messages 是会话的完整历史，按 Message.sequence 有序；被压缩遮蔽的消息也
+  // 在这里（内核只追加，不删除）。
   repeated Message messages = 2;
+  // occupancy 是跨进程占用：会话是否正被另一个内核进程占着。
   SessionOccupancy occupancy = 3;
+  // current_turn_id 是本进程内该会话正在跑的轮次标识；空闲时为空。
+  string current_turn_id = 4;
+  // 读历史时内核已发到的事件号：≤ 它的事件，都保存在 messages 里。
+  // 客户端要先订阅、再读历史（重连也一样），然后丢掉已经跟历史重复的事件
+  uint64 event_seq = 5;
 }
 
 // CloseSessionRequest 关闭一个会话。

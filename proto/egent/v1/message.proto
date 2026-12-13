@@ -1,0 +1,135 @@
+// 会话消息与内容分段。
+//
+// 状态：草案。设计说明见 docs/kernel-rpc-surface.md。
+//
+// 这个文件是消息日志的线上投影：会话要读它、轮次要收发它，所以它既不属于
+// SessionService 也不属于 TurnService，单独按「消息」这个领域概念成文件。
+// 字段与 domain.Message / domain.ContentPart 一一对应，不引入第二套词汇；
+// 宿主侧记账字段（工具引用、用量锚、压缩遮蔽明细）不上线。
+syntax = "proto3";
+
+package egent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
+
+// Role 是消息在模型对话协议中的角色。
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_SYSTEM = 1;
+  ROLE_USER = 2;
+  ROLE_ASSISTANT = 3;
+  ROLE_TOOL = 4;
+}
+
+// MessageSourceKind 是消息的生产者类别。
+//
+// 客户端用它区分"这条消息是它自己提交的输入、Agent 的输出、子 Agent 的报告，
+// 还是内核注入的技能正文/目标提示/压缩摘要"，据此决定是否回显。
+enum MessageSourceKind {
+  MESSAGE_SOURCE_KIND_UNSPECIFIED = 0;
+  MESSAGE_SOURCE_KIND_USER = 1;
+  MESSAGE_SOURCE_KIND_AGENT = 2;
+  MESSAGE_SOURCE_KIND_SUBAGENT = 3;
+  MESSAGE_SOURCE_KIND_COMPACTION = 4;
+  MESSAGE_SOURCE_KIND_SKILL = 5;
+  MESSAGE_SOURCE_KIND_GOAL = 6;
+}
+
+// MessageSource 是宿主侧的来源信息，不进入提供商请求。
+message MessageSource {
+  MessageSourceKind kind = 1;
+  string parent_turn_id = 2;
+  string child_turn_id = 3;
+  string compaction_id = 4;
+  string skill_name = 5;
+}
+
+// Message 是会话中的一条消息。
+message Message {
+  string id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  uint64 turn_sequence = 4;
+  int32 step_seq = 5;
+  int64 sequence = 6;
+  Role role = 7;
+  repeated ContentPart parts = 8;
+  MessageSource source = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+// ContentPart 是消息内容的一个分段；具体是哪一种由 oneof 分支决定。
+message ContentPart {
+  oneof part {
+    TextPart text = 1;
+    ImagePart image = 2;
+    DocumentPart document = 3;
+    ToolCallPart tool_call = 4;
+    ToolResultPart tool_result = 5;
+    ReasoningPart reasoning = 6;
+    WebSearchPart web_search = 7;
+  }
+}
+
+// TextPart 保存一段文本。
+message TextPart {
+  string text = 1;
+}
+
+// ImagePart 保存模型可直接读取的图片地址。
+message ImagePart {
+  string url = 1;
+  string alt_text = 2;
+}
+
+// DocumentPart 保存模型可直接读取的文档。
+message DocumentPart {
+  string url = 1;
+  string base64_data = 2;
+  string file_name = 3;
+  string media_type = 4;
+}
+
+// ToolCallPart 是模型发起的一次工具调用。
+message ToolCallPart {
+  string call_id = 1;
+  string name = 2;
+  // arguments_json 是模型给出的原始 JSON 参数，按字节透传：
+  // 重复调用判定按参数内容比较，重新序列化会改变判定结果。
+  string arguments_json = 3;
+}
+
+// ToolResultPart 是一次工具调用的执行结果。
+message ToolResultPart {
+  string call_id = 1;
+  string content = 2;
+  repeated ContentPart content_parts = 3;
+  bool is_error = 4;
+}
+
+// ReasoningPart 保存提供商的推理内容和关联原始数据。
+message ReasoningPart {
+  string content = 1;
+  string provider = 2;
+  // provider_data_json 是提供商特有的原始 JSON，回传请求时要原样使用。
+  string provider_data_json = 3;
+}
+
+// WebSearchPart 记录一次由提供商服务端执行的联网搜索。
+message WebSearchPart {
+  string call_id = 1;
+  string query = 2;
+  string status = 3;
+  repeated WebSearchResult results = 4;
+  string provider = 5;
+}
+
+// WebSearchResult 是一条归一化后的联网搜索结果。
+message WebSearchResult {
+  string url = 1;
+  string title = 2;
+  string snippet = 3;
+  string page_age = 4;
+}

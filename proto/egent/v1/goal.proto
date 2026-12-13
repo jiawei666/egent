@@ -8,7 +8,7 @@ syntax = "proto3";
 
 package egent.v1;
 
-import "egent/v1/types.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
 
@@ -26,6 +26,28 @@ service GoalService {
   rpc ResumeGoal(ResumeGoalRequest) returns (ResumeGoalResponse);
   // ClearGoal 删除目标。
   rpc ClearGoal(ClearGoalRequest) returns (ClearGoalResponse);
+}
+
+// GoalStatus 是目标的生命周期状态。
+enum GoalStatus {
+  GOAL_STATUS_UNSPECIFIED = 0;
+  GOAL_STATUS_ACTIVE = 1;
+  GOAL_STATUS_PAUSED = 2;
+  GOAL_STATUS_BLOCKED = 3;
+  GOAL_STATUS_COMPLETED = 4;
+}
+
+// Goal 是一个跨轮次持续存在的完成目标。
+message Goal {
+  string session_id = 1;
+  string objective = 2;
+  GoalStatus status = 3;
+  int32 turns_started = 4;
+  int32 max_turns = 5;
+  string blocked_reason = 6;
+  int64 revision = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
 }
 
 // GetGoalRequest 读取会话目标。

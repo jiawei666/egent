@@ -1,0 +1,90 @@
+syntax = "proto3";
+package egent.v2;
+option go_package = "github.com/jiawei666/egent/api/egent/v2;egentv2";
+import "egent/v2/common.proto";
+import "egent/v2/conversation.proto";
+import "google/protobuf/timestamp.proto";
+
+service TurnService {
+  rpc StartTurn(StartTurnRequest) returns (StartTurnResponse);
+  rpc GetTurn(GetTurnRequest) returns (GetTurnResponse);
+  rpc ListTurns(ListTurnsRequest) returns (ListTurnsResponse);
+  rpc WaitTurn(WaitTurnRequest) returns (WaitTurnResponse);
+  rpc InjectInput(InjectInputRequest) returns (InjectInputResponse);
+  rpc CancelTurn(CancelTurnRequest) returns (CancelTurnResponse);
+  rpc GetTurnPlan(GetTurnPlanRequest) returns (GetTurnPlanResponse);
+}
+
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_ACCEPTED = 1;
+  TURN_STATUS_RUNNING = 2;
+  TURN_STATUS_COMPLETED = 3;
+  TURN_STATUS_FAILED = 4;
+  TURN_STATUS_CANCELED = 5;
+  TURN_STATUS_INTERRUPTED = 6;
+}
+enum Trigger {
+  TRIGGER_UNSPECIFIED = 0;
+  TRIGGER_USER = 1;
+  TRIGGER_PENDING_INPUT = 2;
+  TRIGGER_GOAL = 3;
+  TRIGGER_DELEGATION = 4;
+  TRIGGER_REPORT = 5;
+}
+message Turn {
+  string id = 1;
+  string session_id = 2;
+  uint64 sequence = 3;
+  string parent_turn_id = 4;
+  Trigger trigger = 5;
+  TurnStatus status = 6;
+  google.protobuf.Timestamp accepted_at = 7;
+  google.protobuf.Timestamp started_at = 8;
+  google.protobuf.Timestamp ended_at = 9;
+  string model = 10;
+  Usage usage = 11;
+  Failure failure = 12;
+  string final_message_id = 13;
+  uint32 goal_turn = 14;
+}
+message StartTurnRequest {
+  Command command = 1;
+  string session_id = 2;
+  repeated UserInput inputs = 3;
+}
+// 返回持久接受的凭据。请求上下文到此结束。
+message StartTurnResponse { Turn turn = 1; }
+message GetTurnRequest { string turn_id = 1; }
+message GetTurnResponse { Turn turn = 1; Message final_message = 2; }
+message ListTurnsRequest { string session_id = 1; Page page = 2; }
+message ListTurnsResponse { repeated Turn turns = 1; string next_page_token = 2; }
+// 由调用方设置等待期限。任意终态均正常返回。
+message WaitTurnRequest { string turn_id = 1; }
+message WaitTurnResponse { Turn turn = 1; Message final_message = 2; }
+
+enum InboxTarget {
+  INBOX_TARGET_UNSPECIFIED = 0;
+  INBOX_TARGET_NEXT_STEP = 1;
+  INBOX_TARGET_NEXT_TURN = 2;
+}
+message InjectInputRequest {
+  Command command = 1;
+  string turn_id = 2;
+  repeated UserInput inputs = 3;
+  InboxTarget target = 4;
+}
+// 成功仅表示入箱。观察提交用消息序号。
+message InjectInputResponse {}
+message CancelTurnRequest { Command command = 1; string turn_id = 2; }
+message CancelTurnResponse { Turn turn = 1; }
+
+enum TodoStatus {
+  TODO_STATUS_UNSPECIFIED = 0;
+  TODO_STATUS_PENDING = 1;
+  TODO_STATUS_IN_PROGRESS = 2;
+  TODO_STATUS_DONE = 3;
+}
+message TodoItem { string text = 1; TodoStatus status = 2; }
+message GetTurnPlanRequest { string session_id = 1; }
+message GetTurnPlanResponse { string turn_id = 1; repeated TodoItem items = 2; }

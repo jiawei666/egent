@@ -44,11 +44,11 @@ message KernelInfo {
   int32 context_window = 6;
   // max_output_tokens 是单次响应允许生成的最大 token 数。
   int32 max_output_tokens = 7;
-  // mcp 是 MCP 服务器的后台加载状态。
+  // mcp 是 MCP 服务器的后台加载情况。
   MCPStatus mcp = 8;
 }
 
-// MCPStatus 是 MCP 服务器的加载状态。
+// MCPStatus 是 MCP 服务器的加载情况。
 message MCPStatus {
   // loading 为真表示仍在后台连接；此时启动轮次会被拒绝。
   bool loading = 1;

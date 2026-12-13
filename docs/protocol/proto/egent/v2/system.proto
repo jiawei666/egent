@@ -1,0 +1,57 @@
+syntax = "proto3";
+package egent.v2;
+option go_package = "github.com/jiawei666/egent/api/egent/v2;egentv2";
+import "egent/v2/common.proto";
+
+service SystemService {
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc SelectModel(SelectModelRequest) returns (SelectModelResponse);
+  rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}
+message ModelInfo {
+  string name = 1;
+  uint64 context_window = 2;
+  uint64 max_output_tokens = 3;
+}
+message McpStatus {
+  bool loading = 1;
+  uint32 ready_servers = 2;
+  uint32 tools = 3;
+  repeated string failures = 4;
+  Failure failure = 5;
+}
+message GetInfoRequest {}
+message GetInfoResponse {
+  string version = 1;
+  string protocol_version = 2;
+  string kernel_instance_id = 3;
+  ModelInfo current_model = 4;
+  McpStatus mcp = 5;
+  string working_directory = 6;
+  string log_path = 7;
+  repeated string capabilities = 8;
+}
+message ListModelsRequest {}
+message ListModelsResponse { repeated ModelInfo models = 1; ModelInfo current = 2; }
+// 修改内核默认值，对之后接受的轮次生效。
+message SelectModelRequest { Command command = 1; string name = 2; string expected_current = 3; }
+message SelectModelResponse { ModelInfo current = 1; }
+
+enum SkillSource {
+  SKILL_SOURCE_UNSPECIFIED = 0;
+  SKILL_SOURCE_PROJECT = 1;
+  SKILL_SOURCE_USER = 2;
+}
+message SkillInfo { string name = 1; string description = 2; SkillSource source = 3; }
+message ListSkillsRequest {
+  oneof scope {
+    string session_id = 1;
+    string working_dir = 2;
+  }
+}
+message ListSkillsResponse { repeated SkillInfo skills = 1; }
+// 限宿主管理授权。确认关机请求后再释放连接。
+message ShutdownRequest { Command command = 1; string kernel_instance_id = 2; }
+message ShutdownResponse {}

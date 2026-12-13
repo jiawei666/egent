@@ -1,0 +1,38 @@
+// 上下文用量与压缩。
+//
+// 状态：草案。
+//
+// 两个消费方：会话侧读「我主动压缩得到什么」（SessionService.CompactSession），
+// 轮次侧读「这一步用了多少 token、什么时候压过上下文」（事件载荷）。所以它们
+// 按上下文这个领域概念单独成文件，而不是挂在某一个服务下面。
+syntax = "proto3";
+
+package egent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jiawei666/egent/api/egent/v1;egentv1";
+
+// Usage 是一次模型请求或一轮累计的 token 用量。
+message Usage {
+  int32 input_tokens = 1;
+  int32 output_tokens = 2;
+  int32 total_tokens = 3;
+  int32 cached_input_tokens = 4;
+}
+
+// Compaction 是一次上下文压缩的结果。
+//
+// 只上线展示与判断需要的部分：被遮蔽消息与摘要消息属于内核内部的投影细节。
+message Compaction {
+  string id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  uint64 turn_sequence = 4;
+  string summary = 5;
+  int32 before_tokens = 6;
+  int32 after_tokens = 7;
+  string model = 8;
+  Usage usage = 9;
+  google.protobuf.Timestamp created_at = 10;
+}

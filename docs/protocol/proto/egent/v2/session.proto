@@ -1,0 +1,69 @@
+syntax = "proto3";
+package egent.v2;
+option go_package = "github.com/jiawei666/egent/api/egent/v2;egentv2";
+import "egent/v2/common.proto";
+import "egent/v2/turn.proto";
+import "google/protobuf/timestamp.proto";
+
+service SessionService {
+  rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  rpc HoldSession(HoldSessionRequest) returns (HoldSessionResponse);
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+  rpc ListSubagents(ListSubagentsRequest) returns (ListSubagentsResponse);
+}
+
+enum AgentType {
+  AGENT_TYPE_UNSPECIFIED = 0;
+  AGENT_TYPE_MAIN = 1;
+  AGENT_TYPE_SUB = 2;
+}
+message Session {
+  string id = 1;
+  string title = 2;
+  string working_dir = 3;
+  string parent_session_id = 4;
+  AgentType agent_type = 5;
+  uint64 turn_count = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+  google.protobuf.Timestamp closed_at = 9;
+}
+message SessionSummary { Session session = 1; Turn latest_turn = 2; }
+// 针对当前内核进程判断，不能用客户端连接数推断。
+enum Occupancy {
+  OCCUPANCY_UNSPECIFIED = 0;
+  OCCUPANCY_FREE = 1;
+  OCCUPANCY_LOCAL = 2;
+  OCCUPANCY_OTHER_KERNEL = 3;
+}
+message SessionSnapshot {
+  Session session = 1;
+  Turn current_turn = 2;
+  Occupancy occupancy = 3;
+  uint64 last_message_sequence = 4;
+  string kernel_instance_id = 5;
+  uint64 event_sequence = 6;
+}
+// 仅创建主会话，工作目录为内核侧已授权目录。
+message CreateSessionRequest {
+  Command command = 1;
+  string title = 2;
+  string working_dir = 3;
+}
+message CreateSessionResponse { Session session = 1; }
+message ListSessionsRequest { Page page = 1; }
+message ListSessionsResponse { repeated SessionSummary sessions = 1; string next_page_token = 2; }
+message GetSessionRequest { string session_id = 1; }
+message GetSessionResponse { SessionSnapshot snapshot = 1; }
+message HoldSessionRequest { Command command = 1; string session_id = 2; }
+message HoldSessionResponse { Occupancy occupancy = 1; }
+message CloseSessionRequest { Command command = 1; string session_id = 2; }
+message CloseSessionResponse { Session session = 1; }
+message ListSubagentsRequest { string session_id = 1; Page page = 2; }
+message ListSubagentsResponse {
+  SessionSummary root = 1;
+  repeated SessionSummary children = 2;
+  string next_page_token = 3;
+}
