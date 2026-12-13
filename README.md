@@ -92,7 +92,6 @@ Per-package responsibilities: [`AGENTS.md`](AGENTS.md).
 - **Reuse**: take `app/` and `main.go`, swap the entry layer, and you have your own agent.
 - **Conventions**: layering, comments, migrations and error sentinels are ordinary `guardrail/` tests.
 - **Performance**: measurements live in [`docs/benchmark.md`](docs/benchmark.md).
-- **Regressions**: `eval/run.sh` runs a small task set.
 
 ## Development
 
@@ -104,9 +103,10 @@ go test ./guardrail
 
 ## Docs
 
+- [`docs/architecture.md`](docs/architecture.md): how the kernel is put together today.
+- [`GLOSSARY.md`](GLOSSARY.md): the ubiquitous language shared by code, docs and tests.
 - [`docs/benchmark.md`](docs/benchmark.md): startup and memory benchmarks.
 - [`docs/resource-usage.md`](docs/resource-usage.md): multi-process and long-session measurements.
-- [`eval/README.md`](eval/README.md): regression task set.
 - [`AGENTS.md`](AGENTS.md): package responsibilities and delivery rules.
 
 ## License

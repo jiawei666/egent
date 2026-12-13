@@ -41,9 +41,9 @@
 | `README.md` | 52,349 | 否 | 人 |
 | `docs/*.md`（3 个） | 19,645 | 否 | 人 |
 | `bench/*.md`（4 个） | 19,328 | 否 | 人 |
-| `eval/README.md` | 6,245 | 否 | 人 |
+| 当时的评测说明 | 6,245 | 否 | 人 |
 | `npm/README.md` | 1,773 | 否 | 人 |
-| `eval/tasks/*/task.md`（6 个） | 2,357 | 是（作为单题提示词） | 单次任务 |
+| 当时的评测题目（6 个） | 2,357 | 是（作为单题提示词） | 单次任务 |
 
 没有 `.cursorrules`、`CLAUDE.md`、copilot 说明或 CRUSH 规则文件；`.crush/` 只有日志。
 
@@ -85,13 +85,11 @@
 
 ## 4 消融实验
 
-规则在跑之前写定，见 `eval/ablation/PREREGISTER.md`；执行器是 `eval/ablation/run.sh`，
-打分是 `eval/ablation/score.py`（题目各自的 `rubric/*.sh`，5 项检查各 2 分，只读工作区
-产物），泄漏审计是 `eval/ablation/audit.py`。
+以下保留历史实验的方法和结果。原评测程序和题目已从仓库移除。实验开始前已确定评分规则，每题五项检查各两分，只读取工作区产物。
 
 条件是工作区里说明文字的有无，其余全部相同：同一个二进制、同一个模型
 （`auto/deepseek-v4.1-flash`）、同一份判定、`env -i` + 独立 `HOME`，**实验根目录在仓库
-之外**——这一点很关键，旧 `eval/run.sh` 的工作区落在仓库里，`workspace.RepositoryRoot`
+之外**。此前的评测工作区位于仓库内，`workspace.RepositoryRoot`
 会向上找到仓库根，把仓库自己的 `AGENTS.md` 注入进每一次评测。
 
 题目：`multifile-refactor`（跨文件改名的完整性、不许动测试、行为不变）与
@@ -105,7 +103,7 @@
 
 ### 泄漏审计：文字到底被读了吗
 
-对 18 次运行逐个会话库取工具调用参数（`audit.py`）：
+当时从 18 次运行的会话库中逐一提取了工具调用参数。
 
 - **`AGENTS.md` 被打开 0 次**（三个条件都是 0）。它只是躺在注入的上下文里，从未被查阅。
 - 项目技能被打开 0 次（`multifile-refactor`，三个条件）——题目与技能无关，符合预期。
@@ -155,7 +153,7 @@
 | 加字段时用 `AutoMigrate` 或外键图省事 | `TestMigrationsUseGooseOnly` |
 | 哨兵错误就地定义，跨包匹配靠字符串 | `TestSentinelErrorsLiveInPkgErrors`（抓出 `cli.ErrUsage`） |
 | 文档只增不减，最后悄悄超出注入预算 | `TestRepositoryAgentsFileFitsBudget` |
-| 声称「已遵守规则」但产出不合规 | 把规则写成 `check-*.sh` 放进仓库，让 Agent 自己跑；`eval/ablation/checks/` 是样例 |
+| 声称「已遵守规则」但产出不合规 | 把规则写成可执行检查放进仓库，让 Agent 自己跑 |
 
 ## 7 边界
 

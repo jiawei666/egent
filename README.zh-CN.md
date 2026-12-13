@@ -92,7 +92,6 @@ go run .
 - **复用**：拆走 `app/` 与 `main.go`，换掉入口层就是自己的 Agent。
 - **约定**：分层、注释、迁移、错误哨兵写成了 `guardrail/` 测试。
 - **性能**：实测数据见 [`docs/benchmark.md`](docs/benchmark.md)。
-- **回归**：`eval/run.sh` 跑一遍小回归集。
 
 ## 开发与验证
 
@@ -104,9 +103,10 @@ go test ./guardrail
 
 ## 文档
 
+- [`docs/architecture.md`](docs/architecture.md)：内核当前的整体结构。
+- [`GLOSSARY.md`](GLOSSARY.md)：代码、文档和测试共用的通用语言。
 - [`docs/benchmark.md`](docs/benchmark.md)：启动与内存对标。
 - [`docs/resource-usage.md`](docs/resource-usage.md)：多进程与长会话实测。
-- [`eval/README.md`](eval/README.md)：回归集用法。
 - [`AGENTS.md`](AGENTS.md)：目录职责与交付约定。
 
 ## License
