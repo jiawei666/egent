@@ -608,16 +608,14 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	// 输入框正文由 composerBodyLines 自己渲染，不依赖 textarea 的内部视口，
 	// 避免视口随高度变化滚动而让光标落到看不见的行上。
+	// 输入框固定在底部、不在滚动内容里，打字不再需要把 transcript 带回底部：
+	// 正在翻历史的人不会因为敲一个字就被弹回末尾。跟随底部只在追加内容时
+	// 由 scrollTranscriptToBottom 显式请求。
 	before := m.composer.Value()
 	m.composer, command = m.composer.Update(message)
 	after := m.composer.Value()
-	if after != before {
-		if m.historyIndex >= 0 {
-			m.resetInputHistoryNavigation()
-		}
-		if !m.viewport.AtBottom() {
-			m.scrollTranscriptToBottom()
-		}
+	if after != before && m.historyIndex >= 0 {
+		m.resetInputHistoryNavigation()
 	}
 	m.syncSlashMenu()
 	m.relayout()
@@ -1110,11 +1108,13 @@ func (m *model) composerDraft() bool {
 	return strings.TrimSpace(m.composer.Value()) != "" || len(m.pendingImages) > 0
 }
 
-// setComposerFromHistory 回填历史输入并把视口带回底部。
+// setComposerFromHistory 把历史输入回填到输入框。
+//
+// 回填只改输入框内容，不动 transcript 的滚动位置：翻历史命令不该把正在
+// 浏览的历史记录弹回末尾。
 func (m *model) setComposerFromHistory(value string) {
 	m.composer.SetValue(value)
 	m.composer.CursorEnd()
-	m.scrollTranscriptToBottom()
 }
 
 // scrollTranscriptToBottom 请求当前和后续重排都把视口固定在底部。

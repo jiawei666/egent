@@ -399,11 +399,13 @@ func (m *model) closeSlashMenu(clearInput bool) {
 }
 
 // setComposerValue 设置输入框内容并把光标移到末尾。
+//
+// 补全与切换器只改输入框文本，不动 transcript 的滚动位置：输入框固定在
+// 底部，改正文跟历史记录看哪一段无关。
 func (m *model) setComposerValue(value string) {
 	m.composer.SetValue(value)
 	m.composer.CursorEnd()
 	m.resetInputHistoryNavigation()
-	m.scrollTranscriptToBottom()
 }
 
 // acceptSlashSelection 执行当前选中的斜杠命令或恢复会话。
