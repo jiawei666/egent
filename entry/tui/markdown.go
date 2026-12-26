@@ -59,7 +59,10 @@ func (r *markdownRenderer) render(source string) string {
 	}
 	// Glamour 的 word wrap 只在空格处断词，中文长句和超长代码行没有断点，
 	// 会整行超宽再被 viewport 裁掉。复用正文同一套按显示宽度折行的实现兜底。
-	return wrapPlain(strings.Join(parts, "\n\n"), r.width)
+	//
+	// 首尾空行不留：块与块之间的间隔由拼接方决定（整段渲染按空行、流式分段
+	// 按定稿边界），留着会让分段拼出来的结果比整段渲染多出空行。
+	return strings.Trim(wrapPlain(strings.Join(parts, "\n\n"), r.width), "\n")
 }
 
 // markdownChunk 是渲染器要分别处理的源片段。
@@ -166,6 +169,35 @@ func mermaidInfo(lang string) bool {
 		return false
 	}
 	return strings.EqualFold(fields[0], "mermaid")
+}
+
+// splitStreamingMarkdown 把流式正文切成已定稿的段落前缀和还在增长的尾巴。
+//
+// 切点取最后一个不在代码围栏里的空行之后：空行结束一个段落，后面的增量不会
+// 改写它。整段重排的代价随已输出量线性增长，流式期间每批都按全文重算一遍，
+// 输出越多越卡。
+func splitStreamingMarkdown(text string) (string, string) {
+	cut := 0
+	fence := ""
+	for start := 0; start < len(text); {
+		lineEnd := len(text)
+		if offset := strings.IndexByte(text[start:], '\n'); offset >= 0 {
+			lineEnd = start + offset + 1
+		}
+		trimmed := strings.TrimSpace(text[start:lineEnd])
+		if marker := markdownFence(trimmed); marker != "" {
+			switch {
+			case fence == "":
+				fence = marker
+			case fence == marker:
+				fence = ""
+			}
+		} else if fence == "" && trimmed == "" {
+			cut = lineEnd
+		}
+		start = lineEnd
+	}
+	return text[:cut], text[cut:]
 }
 
 // markdownFence 返回代码块围栏标记，非围栏行返回空字符串。

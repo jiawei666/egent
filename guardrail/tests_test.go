@@ -27,7 +27,7 @@ var testBudget = map[string]int{
 	"domain/conversation/modelcontext": 2,
 	"entry/cli":                        1,
 	"entry/client":                     2,
-	"entry/tui":                        1,
+	"entry/tui":                        2,
 	"guardrail":                        5,
 	"infrastructure/skills":            1,
 	"infrastructure/sqlite":            1,

@@ -2138,6 +2138,8 @@ func (m *model) invalidateBlocks() {
 		current.cached = ""
 		current.cachedRevision = 0
 		current.cachedWidth = 0
+		current.markdownPrefix = ""
+		current.markdownPrefixRendered = ""
 	}
 }
 

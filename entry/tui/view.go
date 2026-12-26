@@ -699,7 +699,7 @@ func (m *model) renderUserBlock(current *block, width int) string {
 // renderAssistantBlock 按当前内容渲染 Markdown，并在流式阶段追加光标。
 func (m *model) renderAssistantBlock(current *block, width int) string {
 	plain := ansi.Strip(current.text)
-	rendered := m.markdown.render(plain)
+	rendered := m.renderAssistantMarkdown(current, plain)
 	if rendered == "" {
 		rendered = plain
 	}
@@ -708,6 +708,44 @@ func (m *model) renderAssistantBlock(current *block, width int) string {
 		result = appendCursor(result, m.theme.prompt.Render("▍"))
 	}
 	return result
+}
+
+// renderAssistantMarkdown 渲染助手正文：流式期间只重排还没定稿的尾巴。
+//
+// 空行结束一个段落，它之前的内容不会再被后续增量改写，所以渲染一次就缓存
+// 得住；否则每来一批增量都要把越来越长的全文重新排版一遍，长回复会一路卡
+// 到收尾。定稿后整块重排一次，最终画面上不留前缀拼接的痕迹。
+func (m *model) renderAssistantMarkdown(current *block, plain string) string {
+	if !current.streaming {
+		return m.markdown.render(plain)
+	}
+	prefix, tail := splitStreamingMarkdown(plain)
+	if prefix != current.markdownPrefix {
+		// 前缀只会向后延长：只渲染新定稿的那一段，接在已有结果后面。
+		stable := prefix
+		if strings.HasPrefix(prefix, current.markdownPrefix) {
+			stable = prefix[len(current.markdownPrefix):]
+		} else {
+			current.markdownPrefixRendered = ""
+		}
+		current.markdownPrefix = prefix
+		if rendered := m.markdown.render(strings.TrimSpace(stable)); rendered != "" {
+			if current.markdownPrefixRendered == "" {
+				current.markdownPrefixRendered = rendered
+			} else {
+				current.markdownPrefixRendered += "\n\n" + rendered
+			}
+		}
+	}
+	renderedTail := m.markdown.render(tail)
+	switch {
+	case current.markdownPrefix == "":
+		return renderedTail
+	case renderedTail == "":
+		return current.markdownPrefixRendered
+	default:
+		return current.markdownPrefixRendered + "\n\n" + renderedTail
+	}
 }
 
 // renderNoticeBlock 渲染不会打断正文的系统提示。
@@ -1199,23 +1237,8 @@ func (m *model) composerBodyLines() []string {
 	}
 	cursorRow, cursorColumn := m.composerCursorPosition(visualLines)
 
-	rows := make([]string, 0, total)
-	rowIndex := 0
-	for _, wrapped := range visualLines {
-		for _, line := range wrapped {
-			if rowIndex == cursorRow &&
-				m.composer.Focused() &&
-				!m.composer.Cursor.Blink {
-				line = m.composerCursorLine(line, cursorColumn)
-			} else {
-				line = m.theme.text.Render(line)
-			}
-			rows = append(rows, line)
-			rowIndex++
-		}
-	}
 	if total <= maxComposerLines {
-		return rows
+		return m.composerRenderRows(visualLines, 0, total, cursorRow, cursorColumn)
 	}
 
 	start := total - maxComposerLines
@@ -1225,7 +1248,47 @@ func (m *model) composerBodyLines() []string {
 			start = cursorRow - maxComposerLines + 1
 		}
 	}
-	return rows[start : start+maxComposerLines]
+	return m.composerRenderRows(
+		visualLines,
+		start,
+		min(total, start+maxComposerLines),
+		cursorRow,
+		cursorColumn,
+	)
+}
+
+// composerRenderRows 只为可见窗口里的显示行生成样式和光标。
+//
+// 窗口之外的行不进入结果：长草稿的行数按内容长度增长，全部套上样式却只有
+// 末尾几行会显示，粘贴进来的长文本每帧都要白算一遍。
+func (m *model) composerRenderRows(
+	visualLines [][]string,
+	start int,
+	end int,
+	cursorRow int,
+	cursorColumn int,
+) []string {
+	rows := make([]string, 0, max(0, end-start))
+	rowIndex := 0
+	for _, wrapped := range visualLines {
+		for _, line := range wrapped {
+			if rowIndex >= end {
+				return rows
+			}
+			if rowIndex >= start {
+				if rowIndex == cursorRow &&
+					m.composer.Focused() &&
+					!m.composer.Cursor.Blink {
+					line = m.composerCursorLine(line, cursorColumn)
+				} else {
+					line = m.theme.text.Render(line)
+				}
+				rows = append(rows, line)
+			}
+			rowIndex++
+		}
+	}
+	return rows
 }
 
 // composerPlaceholderLines 渲染空输入框中的占位提示，光标停在首字符上。

@@ -131,6 +131,10 @@ type block struct {
 	cachedGroupSize int
 	// cachedGroupIndex 是缓存对应的批次位置。
 	cachedGroupIndex int
+	// markdownPrefix 是流式正文里已经定稿渲染过的那段源文本。
+	markdownPrefix string
+	// markdownPrefixRendered 是 markdownPrefix 对应的渲染结果。
+	markdownPrefixRendered string
 }
 
 // maxPendingSteerLines 是输入框上方最多展示的待插入输入条数。
