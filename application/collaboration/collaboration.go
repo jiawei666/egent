@@ -34,9 +34,9 @@ func New(state *runtime.State, sessionCases *sessions.Sessions, turnCases *turns
 	return &Collaboration{state: state, session: sessionCases, turns: turnCases}
 }
 
-// SubagentToolConfig 描述一个以异步子 Agent 工具形式暴露的 Agent。
+// SubagentToolConfig 描述一个以异步子代理 工具形式暴露的 Agent。
 //
-// 当前架构只有 main/sub 两层，子 Agent 的工具目录不注册 SubagentTool。
+// 当前架构只有 main/sub 两层，子代理 的工具目录不注册 SubagentTool。
 type SubagentToolConfig struct {
 	// ToolName 是暴露给模型的工具名称。
 	ToolName string
@@ -50,11 +50,11 @@ type SubagentToolConfig struct {
 type SubagentTool struct {
 	// collaboration 是创建和管理子轮次的 Runtime。
 	collaboration *Collaboration
-	// config 是子 Agent 工具配置。
+	// config 是子代理 工具配置。
 	config SubagentToolConfig
 }
 
-// NewSubagentTool 校验配置并创建异步子 Agent 工具。
+// NewSubagentTool 校验配置并创建异步子代理 工具。
 func NewSubagentTool(collaboration *Collaboration, config SubagentToolConfig) (*SubagentTool, error) {
 	if collaboration == nil {
 		return nil, fmt.Errorf("runtime: subagent manager is nil")
@@ -71,7 +71,7 @@ func NewSubagentTool(collaboration *Collaboration, config SubagentToolConfig) (*
 	return &SubagentTool{collaboration: collaboration, config: config}, nil
 }
 
-// Definition 返回子 Agent 工具的名称、说明和 prompt 参数 schema。
+// Definition 返回子代理 工具的名称、说明和 prompt 参数 schema。
 func (t *SubagentTool) Definition() agenttool.ToolDefinition {
 	return agenttool.ToolDefinition{
 		Name:        t.config.ToolName,
@@ -90,19 +90,19 @@ func (t *SubagentTool) Definition() agenttool.ToolDefinition {
 	}
 }
 
-// IsConcurrencySafe 报告子 Agent 启动工具可以与其他工具并发调用。
+// IsConcurrencySafe 报告子代理 启动工具可以与其他工具并发调用。
 func (t *SubagentTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return true
 }
 
-// Execute 解析 prompt 并启动一个独立会话中的子 Agent 轮次。
+// Execute 解析 prompt 并启动一个独立会话中的子代理 轮次。
 func (t *SubagentTool) Execute(
 	ctx context.Context,
 	execution tool.ToolExecutionContext,
 	arguments json.RawMessage,
 ) agenttool.ToolResult {
 	var input struct {
-		// Prompt 是交给子 Agent 的完整、自包含任务。
+		// Prompt 是交给子代理 的完整、自包含任务。
 		Prompt string `json:"prompt"`
 	}
 	if len(arguments) == 0 {
@@ -135,7 +135,7 @@ func (t *SubagentTool) Execute(
 	return agenttool.ToolResult{Content: string(data)}
 }
 
-// StartSubagent 创建子会话并启动子 Agent 轮次。
+// StartSubagent 创建子会话并启动子代理 轮次。
 //
 // caller 是发起工具调用的轮次上下文：caller.TurnID 就是当前正在执行的
 // 父轮次，所以用它查找父轮次句柄；caller.ParentTurnID 指的是父轮次
@@ -255,7 +255,7 @@ func (m *Collaboration) WaitChildren(ctx context.Context, parentTurnID string) e
 	return nil
 }
 
-// SendMessageTool 允许父、子 Agent 使用同一个入口互发消息。
+// SendMessageTool 允许父、子代理 使用同一个入口互发消息。
 //
 // target 可以是 parent/main，也可以是子轮次标识；Runtime 只按目标轮次
 // 所在会话投递，不再校验调用方与目标的父子归属。
@@ -264,12 +264,12 @@ type SendMessageTool struct {
 	collaboration *Collaboration
 }
 
-// NewSendMessageTool 创建父子 Agent 共用的消息工具。
+// NewSendMessageTool 创建父子代理 共用的消息工具。
 func NewSendMessageTool(collaboration *Collaboration) *SendMessageTool {
 	return &SendMessageTool{collaboration: collaboration}
 }
 
-// Definition 返回父子 Agent 共用消息工具的描述和参数 schema。
+// Definition 返回父子代理 共用消息工具的描述和参数 schema。
 func (t *SendMessageTool) Definition() agenttool.ToolDefinition {
 	return agenttool.ToolDefinition{
 		Name: "send_message",
@@ -550,7 +550,7 @@ func (m *Collaboration) dispatchToSession(
 	return nil
 }
 
-// CloseSubagent 关闭调用方所属的子 Agent 会话。
+// CloseSubagent 关闭调用方所属的子代理 会话。
 //
 // target 可以是子轮次标识、子会话标识，或 all（关闭调用方会话下全部尚未
 // 关闭的子会话）。子会话仍有运行中的轮次时默认拒绝，避免把还没发出最终
@@ -591,7 +591,7 @@ func (m *Collaboration) CloseSubagent(
 // resolveSubagentSession 把子轮次标识或子会话标识解析为子会话。
 //
 // 进程重启后子轮次的句柄已经不在内存，按子会话标识也能找回目标，
-// 否则模型永远无法回收重启前创建的子 Agent。
+// 否则模型永远无法回收重启前创建的子代理。
 func (m *Collaboration) resolveSubagentSession(
 	ctx context.Context,
 	target string,
@@ -676,7 +676,7 @@ func (m *Collaboration) closeSubagentSession(
 	return result, nil
 }
 
-// ListSubagents 返回调用方会话下全部仍未关闭的子 Agent 会话。
+// ListSubagents 返回调用方会话下全部仍未关闭的子代理 会话。
 //
 // 会话清单来自会话仓储，进程重启后依然可见；轮次状态来自本进程内存中的
 // 轮次句柄，句柄不存在时留空。
@@ -694,7 +694,7 @@ func (m *Collaboration) ListSubagents(
 	}
 	subagents := make([]agentcollab.SubagentEntry, 0, len(entries))
 	for _, entry := range entries {
-		// SessionTree 首项是根会话，不是子 Agent。
+		// SessionTree 首项是根会话，不是子代理。
 		if entry.Session.ID == callerSessionID {
 			continue
 		}
@@ -711,18 +711,18 @@ func (m *Collaboration) ListSubagents(
 	return subagents, nil
 }
 
-// ListSubagentsTool 列出调用方会话下仍未关闭的子 Agent 会话。
+// ListSubagentsTool 列出调用方会话下仍未关闭的子代理 会话。
 type ListSubagentsTool struct {
 	// collaboration 是读取会话树并组合轮次状态的 Runtime。
 	collaboration *Collaboration
 }
 
-// NewListSubagentsTool 创建列出子 Agent 的工具。
+// NewListSubagentsTool 创建列出子代理 的工具。
 func NewListSubagentsTool(collaboration *Collaboration) *ListSubagentsTool {
 	return &ListSubagentsTool{collaboration: collaboration}
 }
 
-// Definition 返回列出子 Agent 工具的描述和参数 schema。
+// Definition 返回列出子代理 工具的描述和参数 schema。
 func (t *ListSubagentsTool) Definition() agenttool.ToolDefinition {
 	return agenttool.ToolDefinition{
 		Name: "list_subagents",
@@ -736,12 +736,12 @@ func (t *ListSubagentsTool) Definition() agenttool.ToolDefinition {
 	}
 }
 
-// IsConcurrencySafe 报告列出子 Agent 可以与其他工具并发调用。
+// IsConcurrencySafe 报告列出子代理 可以与其他工具并发调用。
 func (t *ListSubagentsTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return true
 }
 
-// Execute 列出调用方会话下仍未关闭的子 Agent 会话。
+// Execute 列出调用方会话下仍未关闭的子代理 会话。
 func (t *ListSubagentsTool) Execute(
 	ctx context.Context,
 	execution tool.ToolExecutionContext,
@@ -755,9 +755,9 @@ func (t *ListSubagentsTool) Execute(
 		return agenttool.ToolResult{Content: err.Error(), IsError: true}
 	}
 	data, err := json.Marshal(struct {
-		// Subagents 是仍未关闭的子 Agent 会话。
+		// Subagents 是仍未关闭的子代理 会话。
 		Subagents []agentcollab.SubagentEntry `json:"subagents"`
-		// Count 是子 Agent 会话数量。
+		// Count 是子代理 会话数量。
 		Count int `json:"count"`
 	}{
 		Subagents: subagents,
@@ -769,18 +769,18 @@ func (t *ListSubagentsTool) Execute(
 	return agenttool.ToolResult{Content: string(data)}
 }
 
-// CloseSubagentTool 允许父 Agent 关闭并移除子 Agent 会话。
+// CloseSubagentTool 允许父 Agent 关闭并移除子代理 会话。
 type CloseSubagentTool struct {
 	// collaboration 是取消子轮次并标记会话关闭的 Runtime。
 	collaboration *Collaboration
 }
 
-// NewCloseSubagentTool 创建关闭子 Agent 的工具。
+// NewCloseSubagentTool 创建关闭子代理 的工具。
 func NewCloseSubagentTool(collaboration *Collaboration) *CloseSubagentTool {
 	return &CloseSubagentTool{collaboration: collaboration}
 }
 
-// Definition 返回关闭子 Agent 工具的描述和参数 schema。
+// Definition 返回关闭子代理 工具的描述和参数 schema。
 func (t *CloseSubagentTool) Definition() agenttool.ToolDefinition {
 	return agenttool.ToolDefinition{
 		Name: "close_subagent",
@@ -799,12 +799,12 @@ func (t *CloseSubagentTool) Definition() agenttool.ToolDefinition {
 	}
 }
 
-// IsConcurrencySafe 报告关闭子 Agent 可以与其他工具并发调用。
+// IsConcurrencySafe 报告关闭子代理 可以与其他工具并发调用。
 func (t *CloseSubagentTool) IsConcurrencySafe(_ json.RawMessage) bool {
 	return true
 }
 
-// Execute 解析参数并关闭指定子 Agent 会话。
+// Execute 解析参数并关闭指定子代理 会话。
 func (t *CloseSubagentTool) Execute(
 	ctx context.Context,
 	execution tool.ToolExecutionContext,
@@ -833,7 +833,7 @@ func (t *CloseSubagentTool) Execute(
 		return agenttool.ToolResult{Content: err.Error(), IsError: true}
 	}
 	data, err := json.Marshal(struct {
-		// Results 是每个目标子 Agent 的关闭结果。
+		// Results 是每个目标子代理 的关闭结果。
 		Results []agentcollab.SubagentCloseResult `json:"results"`
 	}{Results: results})
 	if err != nil {

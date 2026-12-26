@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/jiawei666/egent/application"
+	"github.com/jiawei666/egent/pkg/buildid"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
 	egentv2connect "github.com/jiawei666/egent/proto/egent/v2/egentv2connect"
 	"github.com/jiawei666/egent/server"
@@ -21,6 +23,7 @@ func (stop shutdown) ShutdownKernel(instanceID string) error {
 	if instanceID == "" {
 		return apperrors.ErrRuntimeInvalidShutdownTarget
 	}
+	slog.Info("kernel shutdown requested", "instance_id", instanceID)
 	stop()
 	return nil
 }
@@ -70,6 +73,9 @@ func (h *host) handler(manager *application.Manager, stop func()) http.Handler {
 		LogPath:          h.logPath,
 		Capabilities:     []string{"session", "conversation", "turn", "goal", "event"},
 		MCP:              h.mcpStatus,
+		// 客户端靠这两个字段判断现有内核是不是当前构建启动的。
+		BuildID: buildid.Self(),
+		PID:     uint32(os.Getpid()),
 	}
 	skillsFor := func(directory string) server.SkillExpander {
 		return h.skills.Catalog(directory)

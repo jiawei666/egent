@@ -86,6 +86,11 @@ type model struct {
 	selection textSelection
 	// composer 是底部多行输入框。
 	composer textarea.Model
+	// composerWrap 缓存草稿上一次的软换行结果，键是草稿原文和换行宽度。
+	//
+	// 每帧都要拿显示行：滚动、心跳、每次按键都会重绘固定栏。草稿没变时
+	// 复用上次结果，否则粘贴进来的长文本每帧都要按整段内容重新折一次行。
+	composerWrap composerWrapCache
 	// inputHistory 保存成功发送过的用户输入，最新输入位于末尾。
 	inputHistory []string
 	// historyIndex 是当前回放的历史位置，-1 表示不在历史回放中。
@@ -1147,14 +1152,14 @@ func (m *model) handleSessionEvent(sessionEvent *egentv2.SessionEvent) tea.Cmd {
 		m.activateQueuedBlocks()
 		// 上一轮遗留的插话会被内核升级进这一轮，此时才算真正送达。
 		m.commitPendingSteersExcept(turnID)
-		// 本轮新增输入里前端没参与的那部分（子 Agent 或 Agent 写进日志的消息）
+		// 本轮新增输入里前端没参与的那部分（子代理 或 Agent 写进日志的消息）
 		// 跟着轮次开始事件一起到达，直接建成块；用户自己提交的输入已经回显过。
 		for _, input := range payload.TurnStarted.GetNewMessages() {
 			m.addInjectedMessage(input)
 		}
 
 	case *egentv2.SessionEvent_InputInjected:
-		// 只有用户插话才认领待插入块；子 Agent 消息不能把仍在排队的
+		// 只有用户插话才认领待插入块；子代理 消息不能把仍在排队的
 		// 用户输入误标成已送达。
 		message := payload.InputInjected
 		kind := message.GetSource().GetKind()

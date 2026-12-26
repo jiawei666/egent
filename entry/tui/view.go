@@ -1192,7 +1192,7 @@ func (m *model) composerBodyLines() []string {
 	if value == "" {
 		return m.composerPlaceholderLines()
 	}
-	visualLines := composerVisualLines(value, m.composer.Width())
+	visualLines := m.composerVisualLines(value, m.composer.Width())
 	total := 0
 	for _, wrapped := range visualLines {
 		total += len(wrapped)
@@ -1269,6 +1269,32 @@ func (m *model) composerCursorLine(line string, column int) string {
 	return m.theme.text.Render(before) +
 		m.theme.text.Reverse(true).Render(cursor) +
 		m.theme.text.Render(after)
+}
+
+// composerWrapCache 保存一次草稿软换行的结果。
+type composerWrapCache struct {
+	// value 是折行时使用的草稿原文。
+	value string
+	// width 是折行时使用的显示宽度。
+	width int
+	// rows 是折行后的显示行，按逻辑行分组。
+	rows [][]string
+}
+
+// composerVisualLines 返回草稿的显示行；草稿和宽度都没变时复用上次结果。
+//
+// 固定栏每帧都要拿显示行，心跳、滚动、打字都会走到这里。整段草稿重新折行
+// 的代价与草稿长度成正比（长文本粘贴后每帧几十毫秒），草稿不变时直接复用
+// 才是每帧的成本上限。
+func (m *model) composerVisualLines(value string, width int) [][]string {
+	if m.composerWrap.rows != nil &&
+		m.composerWrap.width == width &&
+		m.composerWrap.value == value {
+		return m.composerWrap.rows
+	}
+	rows := composerVisualLines(value, width)
+	m.composerWrap = composerWrapCache{value: value, width: width, rows: rows}
+	return rows
 }
 
 // composerVisualLines 按显示宽度拆分每个逻辑输入行。

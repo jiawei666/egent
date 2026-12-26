@@ -1,6 +1,6 @@
 # egent 内核整体设计
 
-这份文档说明内核的运行方式和已确定的领域边界。领域包按 [ADR 0007](adr/0007-agent-conversation.md) 的目标结构列出，迁移验收以[路线图](refactoring/roadmap.md)为准。业务术语见[通用语言](../GLOSSARY.md)，决策原因见`docs/adr/`，施工进度见[重构文档](refactoring/README.md)（临时，完成后删除）。
+这份文档说明内核的运行方式和已确定的领域边界。领域包按 [ADR 0007](adr/0007-agent-conversation.md) 划分，业务术语见[通用语言](../GLOSSARY.md)，决策原因见`docs/adr/`。
 
 `main.go` 分派内核服务（`kernel/`）、命令行（`entry/cli/`）和终端入口（`entry/tui/`）；后两者通过 `entry/client/` 发现或启动共享内核。
 
@@ -43,7 +43,7 @@ flowchart LR
 | 领域 | `domain/` | 智能体（Agent）与对话（Conversation）的业务规则和公开值类型 |
 | 基础设施 | `infrastructure/` | SQLite 与目录锁、模型提供商、工具、技能发现、工作区、MCP 与观测 |
 
-`kernel/` 装配应用、Agent 和具体实现，并构造协议服务、挂载路由。`server/` 只实现各 RPC 并调用应用用例。应用与领域均不导入协议、服务端或基础设施。协议客户端 `entry/client/`、`entry/tui/`、`entry/cli/` 只依赖 `proto/egent/v2`、`config` 与 `pkg`（见 [ADR 0010](adr/0010-clients-depend-on-proto-only.md) 与 [ADR 0011](adr/0011-client-and-kernel-directories.md)）；分层依赖由 `guardrail/layers_test.go` 检查。目录与接口归属见 [ADR 0003](adr/0003-kernel-layers.md) 和 [ADR 0004](adr/0004-consumer-interfaces.md)。
+`kernel/` 装配应用、Agent 和具体实现，并构造协议服务、挂载路由。`server/` 只实现各 RPC 并调用应用用例。客户端一侧见 [ADR 0010](adr/0010-clients-depend-on-proto-only.md) 与 [ADR 0011](adr/0011-client-and-kernel-directories.md)。目录与接口归属见 [ADR 0003](adr/0003-kernel-layers.md) 和 [ADR 0004](adr/0004-consumer-interfaces.md)。
 
 `application/` 按六个用例入口分包，另有一个共享运行时包和执行支撑包：
 
@@ -55,14 +55,14 @@ application/
 ├── turns/           Turns：StartTurn/StartTurns、插话、取消、等待、清单与结算
 ├── goals/           Goals：目标生命周期、首轮补偿、目标续行与工具入口
 ├── events/          Events：会话事件订阅与广播
-├── collaboration/   Collaboration：子 Agent 委派、消息投递、等待与回收
+├── collaboration/   Collaboration：子代理委派、消息投递、等待与回收
 ├── modelcontext/    ModelContext：估算与主动压缩
 ├── agent/           执行器：ReAct Agent、模型步骤、工具调用与压缩执行
 ├── model/           模型调用端口
 └── tool/            工具注册与调用端口
 ```
 
-依赖只能向下：`collaboration → turns → {sessions, events, goals}`，`modelcontext → sessions`，用例包与 `runtime` 再依赖 `agent`、`tool`；根包 `application` 只做装配。目标续行要启动轮次、轮次结算又要问目标能否续行，用 `goals.Starter` 端口注入打断循环。允许的边登记在 `guardrail/application_test.go`，见 [ADR 0009](adr/0009-application-use-case-packages.md)。
+根包 `application` 只做装配。目标续行要启动轮次、轮次结算又要问目标能否续行，用 `goals.Starter` 端口注入打断循环，见 [ADR 0009](adr/0009-application-use-case-packages.md)。
 
 `application.Manager` 只负责装配、注册与生命周期。`NewManager` 和 `NewManagerWithRepositories` 都创建唯一的 `runtime.State`，统一保护会话缓存、启动名额、轮次句柄、父子索引与工具就绪。`kernel` 按用例注入仓储端口。历史查询由 `sessions.Sessions` 提供，协作工具使用 `collaboration.Collaboration`。
 
@@ -72,7 +72,7 @@ application/
 
 内核是一个限界上下文，两个核心子域的依赖方向为 **Agent → Conversation**。
 
-子域是业务划分，Go 包是封装与依赖边界：一个子域由若干包组成，包之间同样单向依赖。
+子域是业务划分，Go 包是封装与依赖边界：一个子域由若干包组成。
 
 ```text
 domain/agent/                    智能体子域
@@ -96,15 +96,9 @@ domain/conversation/             对话子域
 | 智能体（Agent） | `domain/agent/` | 会话与轮次生命周期、目标、协作、完整模型请求、智能体循环、工具调度与结果顺序 |
 | 对话（Conversation） | `domain/conversation/` | 消息追加与关联、模型可见历史、预算、估算、裁剪、压缩检查点与用量锚 |
 
-`guardrail/domain_test.go` 登记每个包的允许依赖，新增领域包必须同时登记。依赖只向下：
-`conversation/message` 无内部依赖；`conversation/modelcontext` 依赖 `message`，`conversation/history`
-依赖 `message` 与 `modelcontext`。智能体子域里 `tool` 只依赖 `message`，`session` 只依赖对话子域，
-`model` 依赖 `tool` 与对话子域，`turn` 依赖 `session`、`model`、`tool` 与对话子域，`loop` 依赖
-`turn`、`model`、`tool`，`collaboration` 只依赖 `turn` 与 `message`。
-
 智能体有两个主要聚合根。**会话（Session）** 管理跨轮次的目标（Goal）和续行额度。**轮次（Turn）** 管理本轮清单（TurnPlan）、收件箱（Inbox）和推理步骤（Step）。新轮次可以延续同一目标，但清单从空开始。聚合归属不要求所有成员作为字段一起加载或存入同一张表。
 
-两处跨聚合的依赖按「跟着规则走」处理：会话条目 `turn.SessionEntry`（会话与其活动轮次）随最近轮次状态归轮次包，`TurnInfo.CheckDelegation` 的方法声明也留在轮次包；会话包不反向依赖轮次包。
+两处跨聚合的依赖按「跟着规则走」处理：会话条目 `turn.SessionEntry`（会话与其活动轮次）随最近轮次状态归轮次包，`TurnInfo.CheckDelegation` 的方法声明也留在轮次包。
 
 `model.LLMRequest.HistoryRequest()` 从完整请求提取 `modelcontext.HistoryRequest`。`PromptTokens` 是非历史部分的原始估算，`Envelope` 是请求指纹。对话结合消息、用量锚、输出上限及摘要所需的模型与基础指令，计算预算并返回模型可见历史。智能体通过 `LLMRequest.WithHistory` 将可见消息和输出上限装回完整请求，保留工具定义、指令与搜索配置。对话无需导入智能体或解释可执行工具。
 
@@ -138,8 +132,8 @@ domain/conversation/             对话子域
 4. **历史只追加。** 消息一旦写入不被改写，裁剪与摘要只影响模型上下文。
 5. **上下文可裁剪不回写。** 同一份历史可以为不同模型生成不同模型上下文，压缩检查点与用量锚归对话子域。
 6. **额度随接受扣减。** 目标续行额度在轮次接受事务内核验并扣减，会话忙或提交失败不扣。
-7. **委派最多一层。** 子智能体不再委派，也不能使用目标与轮次清单工具。
-8. **一种数据一个写入口。** 其他模块通过所有者提供的能力变更，业务工具只能经应用用例写入。
+7. **委派最多一层。** 子代理不再委派，也不能使用目标与轮次清单工具。
+8. **一种数据一个写入口。** 其他模块通过所有者提供的能力变更，目标、清单与协作工具只能经应用用例写入。
 9. **断开不等于取消。** 客户端断开、订阅结束、等待超时都不取消已接受轮次，取消必须是显式命令。
 
 ### 独占关系
@@ -181,11 +175,11 @@ stateDiagram-v2
 | 数据 | 唯一写入方 | 其他模块的方式 |
 | --- | --- | --- |
 | 会话 | 启动路径（会话管理） | 持有会话、读取快照 |
-| 轮次、收件箱、轮次清单 | 启动路径与业务工具用例（轮次编排） | 接受事务、注入输入、显式取消 |
+| 轮次、收件箱、轮次清单 | 启动路径与工具用例（轮次编排） | 接受事务、注入输入、显式取消 |
 | 消息与历史 | 追加用例（对话历史） | 追加批次，读取原始顺序 |
 | 模型可见历史、检查点、用量锚 | 推理与压缩用例（对话） | 请求投影，不写历史 |
 | 目标与额度 | 目标用例（目标管理） | 接受事务内的额度条件写入 |
-| 委派关系 | 委派与回收用例（协作） | 投递消息与报告 |
+| 委派关系 | 委派与回收用例（协作） | 投递消息与回报 |
 
 ## 7 索引
 
@@ -195,10 +189,11 @@ stateDiagram-v2
 | [ADR 0001](adr/0001-agent-kernel-responsibilities.md) | 智能体与内核的分工 | 永久 |
 | [ADR 0002](adr/0002-turn-acceptance.md) | 轮次接受事务 | 永久 |
 | [ADR 0003](adr/0003-kernel-layers.md) | 四层结构与目录可见性 | 永久 |
-| [ADR 0004](adr/0004-consumer-interfaces.md) | 接口归属、模型与摘要分离、业务工具 | 永久 |
+| [ADR 0004](adr/0004-consumer-interfaces.md) | 接口归属、模型与摘要分离、工具归属 | 永久 |
 | [ADR 0005](adr/0005-connectrpc-clients.md) | 统一协议、独立内核与客户端生命周期 | 永久 |
-| [ADR 0006](adr/0006-single-kernel-instance.md) | 一个数据目录一个内核进程，取消会话租约 | 永久 |
+| [ADR 0006](adr/0006-single-kernel-instance.md) | 一个数据目录一个内核进程 | 永久 |
 | [ADR 0007](adr/0007-agent-conversation.md) | 一个限界上下文、两个核心子域与聚合归属 | 永久 |
-| [协议设计](protocol/README.md) | 第二稿 Proto 与错误语义 | 施工期，定稿后提炼为 `docs/protocol.md` |
-| [重构文档](refactoring/README.md) | 迁移顺序、用例、测试矩阵 | 施工期，逐领域完成后删除 |
-| [资源实测](resource-usage.md) | 运行时开销数据 | 按需更新 |
+| [ADR 0008](adr/0008-domain-owned-repositories.md) | 仓储端口归领域，领域方法自己落库 | 永久 |
+| [ADR 0009](adr/0009-application-use-case-packages.md) | 应用层按用例入口分包，共享运行时状态 | 永久 |
+| [ADR 0010](adr/0010-clients-depend-on-proto-only.md) | 协议客户端只依赖 proto | 永久 |
+| [ADR 0011](adr/0011-client-and-kernel-directories.md) | 内核装配根归 kernel，协议实现留 server | 永久 |

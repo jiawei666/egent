@@ -1,60 +1,34 @@
-# 04 智能体执行（Agent Execution）
+# 智能体循环（Agent Loop）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+智能体循环负责推进一个已接受轮次内的推理步骤：每一步发出一次逻辑推理，可包含一次或多次请求尝试与零次或多次工具调用。领域规则在 `domain/agent/loop`，模型、工具、持久化与事件适配在 `application/agent` 的 `ReActAgent`。
 
-## 边界与共识
+## 领域规则
 
-智能体循环属于[智能体（Agent）](context-map.md)，负责推进一个已接受的轮次。按[通用语言](../../GLOSSARY.md#执行)，步骤（Step）是一次逻辑推理及其引发的零到多次工具调用。请求尝试（Attempt）按实际发出的推理请求计。重试沿用输入和步骤，纠错追加反馈并开启新步骤。重试两次后成功并调用三个工具，仍计一步、三次尝试。
+- `Loop` 持有 `StepBudget`、当前步号、阶段、`StepDecision`、待回填的调用标识与累计 `LLMUsage`；`NewLoop` 在目标续行时改用固定预算。`Run` 反复推进 `Step`，直到轮次结算或出错。
+- `Step` 是本步模型请求可用的工具定义与运行时提醒；`Inference` 是一次成功推理的输出、停止原因、输出上限与用量；`StepExecution` 是单步外部能力端口：`Infer`、`RecordResponse`、`ExecuteTools`、`StepCompleted`；`StepResult` 只在循环结束时携带 `TurnResult`。
+- `ExecuteStep` 按推理、累计用量、接受响应、记录响应、执行工具、接受工具结果的顺序执行；`AcceptResponse` 只接受一次成功响应，`AcceptToolResults` 要求结果数量与顺序匹配本步调用，失败结果同样算反馈。
+- `StepBudget` 保存严格递增的步数阈值，末项同时是硬停点；`NewStepBudget` 校验阈值，`ForTurn` 对目标续行切换到 `goalStepBudgetWarnings`（300、400），普通轮次默认使用 `defaultStepBudgetWarnings`（100、250、450、700、1024）；`HardStop`、`IsFinal` 与 `Notice` 决定提醒和硬停。
+- `StepDecision` 取 `Finish`、`ExecuteTools`、`Recover`、`FinalAnswer` 与 `Exhausted`；`Decide` 先检查硬停，硬停步只能提交正文或直接失败，其次检查 `NeedsRecovery`。`NeedsRecovery` 覆盖截断、工具参数无法归一化、提供商暂停与未知停因，`RecoveryNotice` 生成要追加的纠错反馈。
+- 一次推理的多次请求尝试属于同一步骤；`agentmodel` 的 `MaxAttempts` 为 3，`RetryDelay` 只在错误可重试且尚未产生流式增量时给出退避，纠错则基于新反馈开启新的 `Step`。步骤、尝试与纠错的区分见[通用语言](../../GLOSSARY.md#执行)。
 
-- 按 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md) 和 [ADR 0002](../adr/0002-turn-acceptance.md)，应用层在接受事务提交后启动循环。轮次管理执行身份和状态转换，应用层协调取消、结算和后续调度。执行成功不能推导目标达成。
-- 循环决定本步能否调用工具，[工具执行](tool-execution.md)负责调度。对话管理历史追加、模型可见历史、压缩检查点和用量锚。智能体负责完整模型请求。按 [ADR 0004](../adr/0004-consumer-interfaces.md)，循环声明推理和工具需求，摘要另设接口。模型消息、工具结果、收尾助手消息与下一步收件箱消息由 `application/agent` 写入，会话元数据、轮次序号与本轮初始输入由应用用例写入。
+## 应用层执行
 
-## 循环与执行的分工
+- `ReActAgent` 由 `ReActConfig` 构造，`Turn` 在独立协程中执行并返回单消费者 `TurnStream`；`EventStream` 提供 `Recv`、`Collect`、`Close`，`eventWriter` 串行分配事件序号并保证只写入一个终态事件。
+- `TurnContext` 保存轮次身份与工作目录、`GoalTurn`、`DirectHuman`；应用层中间件 `Middleware` 可包装 `WrapTurn`、`WrapStep`、`WrapModel` 与 `WrapTool`，`BaseMiddleware` 提供空实现，组合时首个中间件位于最外层。
+- `stepExecution` 的 `Infer` 先消费收件箱中的下一步输入并持久化，再注入步数提醒，随后发出 `EventStepStarted`，用 `contextRequest` 构造请求、`prepareContext` 做预算投影与可选压缩，再经 `callStepModel` 调用模型。
+- `modelCall` 按 `Streaming` 选择 `Stream` 或 `Generate`；`callModelWithRetry` 在外层执行有限重试并发出 `EventModelRetry`；成功后调用 `ObserveUsage` 校准估算，只有真实输入用量大于零才更新内存用量锚，并发出 `EventModelCompleted`。
+- `applyPreparation` 把压缩检查点反映到本轮可见消息并作废内存锚；工具结果与助手消息经 `RecordResponse` 与 `ExecuteTools` 写入消息日志，事件流由轮次应用层消费。
+- `toolCall` 从 `TurnContext` 生成 `ToolExecutionContext` 并隔离工具 panic；`executeToolCalls` 按 `Batches` 分批并以 `MaxParallelToolCalls` 限制并发，详见[工具执行](tool-execution.md)。
+- 轮次接受、取消与终态结算归[轮次](turn.md)，上下文预算与压缩归[模型上下文](modelcontext.md)，领域边界见 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md) 与 [ADR 0004](../adr/0004-consumer-interfaces.md)。
 
-每轮创建一个 `domain/agent` 中的 `Loop`。`BeginStep` 分配步号、选择提醒并在硬停步撤下工具。`AcceptResponse` 只接收一次成功响应，按优先级给出可执行的调用或纠错反馈。`CompleteStep` 在动作完成后根据本步决策和插话情况决定继续、结束或报告预算耗尽。重复提交、跳步和结束后再启动都会失败。
+## 事件、取消与结果
 
-`application/agent` 在步骤内准备模型上下文、重试请求、保存消息、执行工具和发布事件。只有步骤完成事件发出后才读取下一步输入是否存在，交给循环判断。模型调用或持久化失败直接结束执行，不推进下一步。
+- 轮次事件类型定义在 `domain/agent/turn` 的 `TurnEventType`：`EventTurnStarted`、`EventStepStarted`、`EventModelDelta`、`EventModelRetry`、`EventModelCompleted`、`EventToolStarted`、`EventToolCompleted`、`EventContextCompacted`、`EventContextCompactionFailed`、`EventStepCompleted`、`EventStepFailed`、`EventTurnCompleted`、`EventTurnFailed` 与 `EventInputInjected`。
+- 模型流式增量先经 `deltaCoalescer` 合并，再以 `EventModelDelta` 发出；终态事件只写入一次，取消通过 `TurnHandle` 的 `Cancel` 关闭事件流并由上层结算。
+- `ReActAgent` 的 `Compact` 复用 `CompactSession` 与 `persistCompaction`，在轮次外压缩消息日志并返回本次检查点；消息日志为空或没有收益时返回空结果。
+- 步数硬停并不直接杀死轮次：命中硬停的步骤不再提供工具，若响应含正文则以 `FinalAnswer` 收尾，否则以 `Exhausted` 结束。
 
-## 现状与调用路径
+## 与相邻领域的衔接
 
-1. `kernel/agent.go` 的 `registerAgent` 按类型创建共享的上下文管理器，每轮读取模型、窗口和摘要器。`application/turns/turn_start.go` 的 `Turns.StartTurn` 经 `PrepareSessionAgent` 构造会话 Agent，传 `turn.TurnInput` 调 `Turn`。`application/agent/react.go` 的 `Turn` 同步拒绝空 `TurnID` 或空 `Messages`，先发带 `NewMessages` 的 `EventTurnStarted`，再异步执行 `reActTurn`。
-2. 步号从 1 开始。先取 `DrainNextStep`、追加并逐条发 `EventInputInjected`，再按预算注入提醒，然后发 `EventStepStarted`。`application/agent/compact.go` 的 `prepareContext` 用本轮可见历史准备请求并保存新检查点。`turn_state.go` 的 `applyPreparation` 在压缩成功时替换可见历史并清空旧锚点，摘要失败且可回退时发 `EventContextCompactionFailed` 继续。
-3. `middleware.go` 按注册顺序从外到内包装。`WrapStep` 每步一次，派生的 Go 上下文贯穿模型和工具。`callStepModel` 将准备好的请求交给 `callModelWithRetry`，每次尝试都经过 `WrapModel`。成功响应累加用量，有新锚点和正输入用量时以实测值校准。`EventModelCompleted` 早于助手消息追加，不能用作落库凭据。
-4. 末步优先收尾。其余步骤先看纠错，再看本次助手消息的工具调用。执行后追加结果、发 `EventStepCompleted` 并继续。无调用且无需纠错时也发步骤完成，若写正文期间已有下一步输入则继续，否则返回最终消息、累计用量和有效锚点。下一轮队列留给应用层处理。
-5. `application/agent/stream.go` 串行分配轮内事件 `Sequence`，与 `StepIndex`、消息 `StepSeq` 分开。`application/events/events.go` 的 `DrainTurn` 独占消费并广播，客户端先 `SubscribeSession` 再 `StartTurn`，用 `TurnHandle.Wait` 取结果。正常流只有一个成功或失败终态。取消可中断写入，缺终态就关闭时 `DrainTurn` 按 `io.ErrUnexpectedEOF` 调用 `finish`。
-
-### 判断规则
-
-| 决策 | 当前实现 |
-| --- | --- |
-| 重试 | 仅错误链命中 `ErrLLMRetryable`、上下文有效且本次未成功交付非空增量时可重试。总共至多 3 次，先发 `EventModelRetry` 预告第 2、3 次，再分别等待 100、200 ms。等待可取消，预告数不能直接换算为实际尝试数。 |
-| 错误分类 | `infrastructure/llm/retry.go` 标记 HTTP 408、409、429、≥500 和无状态码时的 EOF、意外 EOF、网络错误。`openai.go`、`anthropic.go` 关闭 SDK 重试，除 `MaxTokens` 外，若转换后无非空正文、工具调用或搜索结果，也返回可重试错误。仅含非法参数的调用被移除后可能走此路径。 |
-| 增量 | `delta_coalescer.go` 忽略空增量，首条立即发。正文、推理和推理摘要各自合并，下次收到增量时检查 40 ms 或累计 256 字节，模型返回时即使报错也尝试发完余量。 |
-| 纠错 | `domain/agent/loop/recovery.go` 对成功返回的 `MaxTokens`、`InvalidOutput`、`Pause`、`Other` 跳过全部调用。非末步将非空助手分段与反馈按序一次追加，反馈归原步骤，下一步可见。适配器负责过滤不宜保留的调用分段。 |
-| 步数 | `domain/agent/loop/budget.go` 普通默认阈值为 100、250、450、700、1024，自定义值须 ≥2 且严格递增。`GoalTurn > 0` 固定用 300、400。命中即提醒，末项撤下函数工具定义，忽略调用且不再纠错。`WebSearch` 仍独立配置。末步有非空白 `TextPart` 方可成功。 |
-| 同参调用 | 每次调用独立执行，不维护重复计数，也不生成额外提醒。步数预算仍生效。 |
-
-## 测试矩阵
-
-LOOP-01…12 曾通过行为测试，见[验收证据](../refactoring/evidence.md#智能体执行)。
-
-领域测试用可控响应、时钟和工具结果。集成测试用假模型记录请求、单消费者收集事件，涉及重载时用临时 SQLite。以下刻画现状，不代表已有覆盖。
-
-| ID | 层次 | 前置与操作 | 可观察断言 |
-| --- | --- | --- | --- |
-| LOOP-01 | 领域 | 前两次临时错误，第三次返回两项调用 | 三份请求相同，两次预告携带目标尝试号和退避值，调用同属第 1 步 |
-| LOOP-02 | 领域 | 分别返回普通错误、非空推理增量后临时错误、连续临时错误、首个退避时取消 | 实际调用次数分别为 1、1、3、1，最后一例返回取消错误 |
-| LOOP-03 | 领域 | 非末步分别返回四种纠错原因及工具调用，下一次返回正文 | 工具零执行，下一请求含对应反馈，步号增加，未发重试 |
-| LOOP-04 | 领域 | 传 `[1]`、`[2,2]`、`[3,2]`，再分别以普通和目标续行检查阈值 | 非法配置被拒，普通空配置使用默认序列，目标只在 300、400 提醒，400 为末步 |
-| LOOP-05 | 集成 | 同一工具跨步骤连续调用 8 次，参数相同 | 每次都执行，不额外注入重复提醒 |
-| LOOP-06 | 领域 | 首条之后连续送入不同字段增量，推进时钟、累计字节并结束 | 首条即时，时间或大小任一命中即发，尾段仅发一次，各字段拼接无丢失 |
-| LOOP-07 | 集成 | 假模型先临时失败再返回截断正文，下一步完成，记录中间件与历史 | 一轮两步三次模型调用，反馈紧跟截断正文且来源为 `agent`，无对应注入事件，用量等于两份成功响应之和 |
-| LOOP-08 | 集成 | 无工具响应生成时投递下一步消息，另测收件箱追加失败 | 成功时下一请求含插话，注入早于第二步开始。失败时发步骤失败、轮次失败，不再请求模型 |
-| LOOP-09 | 集成 | 阈值 `[2,3]`，前两步调工具，末步分别给正文或仅空白 | 第二步仍执行，第三步无函数定义，两次均先完成第三步，随后分别轮次成功或预算耗尽失败 |
-| LOOP-10 | 集成 | 应用层无订阅执行一次，再先订阅后启动并使助手追加失败 | 前者可等待成功，后者事件序号递增，模型完成后步骤失败、轮次失败，未调工具 |
-| LOOP-11 | 集成 | 第二次调用时投递一条协作输入，再连续调用六次 | 仅该输入触发一次注入事件，轮次正常完成 |
-| LOOP-12 | 集成 | 本地 HTTP 模拟两家协议，分别返回仅推理、空截断、非法调用附正文 | 非流式仅推理走重试，空截断和附正文的非法调用走新步纠错，均无工具副作用 |
-
-## 待决
-
-步数提醒经 `injectNotice` 发注入事件，纠错随助手消息追加。是否补发会影响订阅者展示。末步无正文先发步骤完成再报轮次失败，调整会改变事件序列。上述差异及重试分类、上限的后续调整需按[路线图](../refactoring/roadmap.md)单独确认。
+- 步骤内的工具调用按 `Batches` 分批，结果经 `AcceptToolResults` 回到循环；工具执行细节见[工具执行](tool-execution.md)。
+- 预算提醒与纠错反馈都作为 `MessageSourceAgent` 的运行时反馈写入消息，不作为人类输入。

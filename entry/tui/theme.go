@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
@@ -372,6 +373,10 @@ type theme struct {
 	diffContext lipgloss.Style
 	// diffLineNumber 是 diff 行号样式。
 	diffLineNumber lipgloss.Style
+	// statAdd 是 +N 改动统计的弱化样式。
+	statAdd lipgloss.Style
+	// statRemove 是 −N 改动统计的弱化样式。
+	statRemove lipgloss.Style
 	// tableHeader 是 Markdown 表格表头样式。
 	tableHeader lipgloss.Style
 	// help 是帮助面板样式。
@@ -444,6 +449,10 @@ func newTheme() theme {
 			Foreground(lipgloss.Color(colors.muted)),
 		diffLineNumber: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.faint)),
+		statAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blendHex(colors.success, colors.text, 0.30))),
+		statRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blendHex(colors.error, colors.text, 0.20))),
 		tableHeader: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colors.markdownHeading2)).
 			Bold(true),
@@ -573,69 +582,35 @@ func trimRendered(value string) string {
 	return strings.TrimRight(strings.Join(lines, "\n"), "\r\n")
 }
 
-// trimStyledRight 去除行尾空白，同时保留空白之后的 ANSI 结束序列。
+// trimStyledRight 去掉行尾空白，连同只为这片空白补位的 ANSI 序列。
+//
+// Glamour 把段落每一行都补齐到换行宽度，每个补位空格单独带一对前景色序列：
+// 宽终端上一行普通正文就有十几 KB 的序列。这些空白不显示任何内容，留着却让
+// 整段 transcript、每帧发往终端的字节和每行宽度测量一起放大一个量级——滚动
+// 和展示长文案因此变慢。裁到最后一个可见字符，丢了闭合样式的补一个重置。
 func trimStyledRight(value string) string {
-	suffix := ""
-	for {
-		if start := trailingANSIStart(value); start >= 0 {
-			suffix = value[start:] + suffix
-			value = value[:start]
+	end := 0
+	seenEscape := false
+	styled := false
+	for index := 0; index < len(value); {
+		if value[index] == 0x1b {
+			seenEscape = true
+			index = escapeSequenceEnd(value, index)
 			continue
 		}
-
-		trimmed := strings.TrimRight(value, " \t")
-		if trimmed == value {
-			break
-		}
-		value = trimmed
-	}
-	return value + suffix
-}
-
-// trailingANSIStart 返回文本末尾 CSI 或 OSC 序列的起始字节位置。
-func trailingANSIStart(value string) int {
-	if value == "" {
-		return -1
-	}
-
-	last := len(value) - 1
-	if value[last] == '\x07' {
-		if start := strings.LastIndex(value[:last], "\x1b]"); start >= 0 {
-			if !strings.ContainsRune(value[start:last], '\x07') {
-				return start
-			}
+		current, size := utf8.DecodeRuneInString(value[index:])
+		index += size
+		if current != ' ' && current != '\t' {
+			end = index
+			styled = seenEscape
 		}
 	}
-	if strings.HasSuffix(value, "\x1b\\") {
-		terminator := len(value) - 2
-		if start := strings.LastIndex(value[:terminator], "\x1b]"); start >= 0 {
-			if !strings.ContainsRune(value[start:terminator], '\x07') {
-				return start
-			}
-		}
+	if end == len(value) {
+		return value
 	}
-
-	final := value[last]
-	if final < 0x40 || final > 0x7e {
-		return -1
+	trimmed := value[:end]
+	if styled {
+		trimmed += "\x1b[0m"
 	}
-	start := strings.LastIndexByte(value, '\x1b')
-	if start < 0 ||
-		start+2 > last ||
-		value[start+1] != '[' {
-		return -1
-	}
-
-	seenIntermediate := false
-	for index := start + 2; index < last; index++ {
-		current := value[index]
-		switch {
-		case current >= 0x30 && current <= 0x3f && !seenIntermediate:
-		case current >= 0x20 && current <= 0x2f:
-			seenIntermediate = true
-		default:
-			return -1
-		}
-	}
-	return start
+	return trimmed
 }

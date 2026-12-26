@@ -1,60 +1,33 @@
-# 05 模型上下文管理（Model Context Management）
+# 模型上下文（Model Context）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+模型上下文是对话子域的职责：在模型窗口内决定一次推理能看到的模型可见历史，管理预算、裁剪、上下文压缩与用量锚。它不修改只追加的消息日志，也不执行工具；提供商协议转换属于基础设施。
 
-## 边界与不变量（共识）
+## 预算与估算
 
-[对话（Conversation）](conversation.md)保留原始历史，决定一次推理能看到哪些历史。它维护预算、裁剪、摘要、压缩检查点和用量锚的保存与恢复规则。[智能体（Agent）](context-map.md)负责完整模型请求、推理循环和工具调度。提供商适配器处理协议。
+- `ModelLimits` 描述模型能力：`ContextWindow` 与 `MaxOutputTokens`；`Config` 保存触发比例、余量比例、保留比例、单条工具结果字节上限与摘要输出上限，`normalizeConfig` 补全默认策略。
+- `Budget` 由 `resolveBudget` 计算：输出预留取请求输出上限或模型上限，输入硬限为窗口减输出预留，目标为触发比例乘窗口向下取整再减向上取整的余量并封顶到输入硬限，保留量按窗口比例计算且不超过目标；模型限制无效时返回 `ErrContextInvalidLimits`。
+- `tokenEstimator` 估算消息与分段，`EstimateText` 按 ASCII 四分之一、非 ASCII 一个 token 估算，`EstimateTokens` 提供不带校准的静态估算。`ReasoningPart` 只估算会回传提供商的 `ProviderData`，不估算给人看的正文。
+- `Manager` 的 `applyLimits` 在模型限制变化时重置估算校准，`ObserveUsage` 用真实用量平滑校准；`AdmitToolResult` 按字节上限裁剪工具结果副本并返回 `ToolAdmission`，不改原始结果。
 
-- [模型上下文与模型请求](../../GLOSSARY.md#对话与上下文)　前者包含系统指令、运行环境、可见历史和工具定义。后者还带模型、输出上限、推理与搜索等参数。同一历史可因模型限制不同产生不同投影。
-- **预算与裁剪**　模型窗口和最大输出是能力，触发比例和保留比例是策略。只在请求副本上截断结果、移除旧消息，保留工具调用与连续结果的完整组。最新组仍放不下时明确报错。
-- **压缩检查点**　用摘要在推理视图中替代旧历史。重建时只用最新摘要，合并全部检查点遮蔽的消息 ID。原始消息保持可读。摘要使用 `user` 角色、`compaction` 来源，不代表人类输入。
-- **摘要消息的序号**　检查点摘要消息占被替代范围的起始序号。内存构造与仓储重载必须一致，否则压缩后的下一步会把真实用量与全量估算叠加。
-- **用量锚**　记录真实输入 token 数、覆盖到的消息序号和请求指纹。有效且匹配时只估算新增部分。只覆盖已持久化的正序号消息：未落库消息没有可比较的位置，算进覆盖范围等于把它们的 token 当作免费额度。无可用锚时全量估算。估算倍率是内存校准值，独立于持久化锚。
+## 请求投影与压缩
 
-## 现状与源码入口
+- `HistoryRequest` 只携带模型可见历史投影需要的输入：模型、基础指令、消息、输出上限、`ContextAnchor`、非消息部分的 `PromptTokens` 与信封指纹 `Envelope`。`LLMRequest` 的 `HistoryRequest` 构造它，`WithHistory` 把投影结果装回完整请求。
+- `Manager` 的 `PrepareRequestWithCompaction` 返回 `Preparation`：投影后的 `Request`、`Budget`、估算输入量、丢弃消息数、截断统计、可选 `Compaction`、`CompactionError` 与锚候选 `Anchor`。
+- `truncateToolResults` 处理消息副本；`groupMessages` 把工具调用及连续工具结果合并为不可拆分单元；`projectMessages` 从旧到新丢弃整组，至少保留最新组，最新组仍放不下时返回 `ErrContextBudgetExceeded`。
+- `ContextCompaction` 记录摘要消息、遮蔽范围与统计；摘要消息占用被替代范围的起始序号，使用 `RoleUser` 角色和 `MessageSourceCompaction` 来源，`FrameSummary`、`CheckpointPreamble`、`CompactionInstruction` 固定摘要格式。`applyCompaction` 在摘要不小于被替换的消息、压缩后仍超输入硬限或摘要调用失败时保留确定性投影并设置 `CompactionError`；无收益返回 `ErrContextCompactNoGain`。
+- 自动压缩在超过目标且确实丢弃消息后触发，并一次裁到保留水位；`CompactSession` 用于轮次外主动压缩，不看窗口阈值，按消息日志自身的保留比例 `compactRetainRatio`（两成）与最小可压量 `compactMinDropTokens` 判断收益，无收益静默返回。
+- `Summarizer` 的 `Summarize` 接收 `SummaryRequest` 并返回 `SummaryResult`；摘要消息与范围经 `Checkpoints` 追加到 `CheckpointStore`，原始消息不动。
+- `ContextAnchor` 记录真实输入 `Tokens`、覆盖到的最后序号 `Sequence` 与请求信封 `Envelope`；`CoveredMessageCount` 只把已持久化、序号为正且不晚于锚位置的消息算作被覆盖，`AnchorCandidate` 只产生候选，`Valid` 判断可用性。锚覆盖的请求在 `Checkpoints` 与 `Session` 的 `ContextAnchor` 中恢复，发生压缩后旧锚作废。
 
-| 入口 | 当前行为 |
-| --- | --- |
-| `domain/conversation/modelcontext/budget.go`、`context_estimate.go` | `resolveBudget` 计算硬限为窗口减输出预留。目标为触发比例乘窗口向下取整，减去向上取整的余量，再取不超过硬限的值。保留量按窗口比例算且不超过目标。`ObserveUsage` 平滑校准，模型限制变化时重置 |
-| `domain/conversation/modelcontext/prune.go`、`context_manager.go`、`context_compact.go` | `truncateToolResults` 处理副本。`groupMessages` 将调用与后续连续 `tool` 消息成组。`projectMessages` 先按目标裁旧组，必要时突破保留量满足硬限，至少留最新组。`applyCompaction` 比较摘要与替代部分的大小并复查总输入 |
-| `domain/conversation/modelcontext/compact.go`、`application/agent/compact.go`、`turn_state.go` | 领域通过 `Summarizer` 请求摘要，应用层的 `application/agent/summarizer.go` 适配模型。`prepareContext` 读本轮内存，`persistCompaction` 保存后 `applyPreparation` 更新可见消息、清内存锚并发事件。`application/modelcontext/modelcontext.go` 的 `CompactSession` 在轮外重新加载历史，成功后再次重载 |
-| `domain/conversation/modelcontext/checkpoint.go`、`domain/conversation/history/visible.go`、`application/sessions/session.go` | 投影规则归 `history.VisibleMessages`：按 `CreatedAt` 选最新检查点，在其起始序号插入摘要，跳过其闭区间并过滤历次遮蔽 ID。应用层直接调用领域函数。客户端 `LoadSession` 仍读原文 |
-| `domain/conversation/modelcontext/anchor.go`、`application/agent/react.go`、`application/turns/turn.go` | 锚只覆盖已持久化的正序号消息，末条无序号不生成候选，成功压缩当步无候选。响应有正输入用量才填锚，轮次成功结束后保存有效锚。读写锚失败只降级或告警 |
-| `infrastructure/sqlite/compaction.go`、`session.go` | `CompactionStore.Append/List` 单独保存摘要消息、范围、遮蔽 ID、模型与用量，不保存 `ShadowedMessages` 快照。`SessionStore.SaveContextAnchor` 写会话表三列 |
+## 模型可见历史与跨包协作
 
-## 目标接口与用例
+- `VisibleMessages` 只用创建时间最新的检查点插入摘要，跳过其 `StartSequence` 到 `EndSequence` 的范围，并过滤所有已有检查点的 `ShadowedMessageIDs` 并集；没有检查点时按原顺序返回。
+- `application/agent` 的 `prepareContext` 与 `persistCompaction` 在轮次内把投影、摘要与检查点写入串起来，`LLMSummarizer` 实现 `Summarizer` 并拒绝被截断或空白的摘要；`Compact` 复用同一路径。
+- `application/modelcontext` 的 `ModelContext` 提供 `CompactSession` 与 `ContextEstimate`：会话有运行中轮次时返回 `ErrRuntimeSessionBusy`，压缩成功后重新加载模型可见历史，估算按模型可见历史计算。
+- `application/sessions` 的 `ListMessages` 与 `ListCheckpoints` 提供原始消息日志与检查点读取；`Checkpoints` 持有 `CheckpointStore`，由装配根 `kernel` 注入，基础策略来自 `Config`。
+- 对话与消息日志见[对话](conversation.md)，数据所有权见[限界上下文地图](context-map.md)，概念定义见[通用语言](../../GLOSSARY.md#对话与上下文)，消费方接口按 [ADR 0004](../adr/0004-consumer-interfaces.md)。
 
-按 [ADR 0004](../adr/0004-consumer-interfaces.md) 由消费方定义能力。`model.LLMRequest.HistoryRequest()` 构造 `modelcontext.HistoryRequest`，传入 `PromptTokens`（非历史部分的原始估算）、`Envelope`（请求指纹）、`Messages`、`ContextAnchor`、`MaxTokens` 及摘要所需模型和基础指令。对话不依赖完整请求或工具定义。应用层协调加载、保存和事件发布。
+## 限制与失败
 
-1. **恢复**　`重建(原始消息, 检查点列表) → 可见消息`。应用层只需读取历史、列出和追加检查点、读取和保存锚的能力。检查点加载失败向上传递，不能当成从未压缩。
-2. **准备推理**　`准备(HistoryRequest, 模型限制) → 投影、预算、裁剪统计、可选检查点与锚候选或错误`。使用含最新插话和结果的内存消息。超过目标且实际丢组后才尝试摘要，成功时一次压到保留量，失败时沿用确定性投影并报告失败。检查点写入失败则停止该步。
-3. **主动压缩**　空闲会话从存储重建可见消息，跳过触发阈值，按历史自身估算量保留最近约 20%。当前可替换部分不足 4000 token、只保留最后一组或没有收益时返回空结果。摘要调用失败返回错误。成功的检查点只归属会话。
-4. **共用摘要与校准**　领域消费 `Summarizer.Summarize(旧消息, 基础指令, 模型, 输出上限) → 文本、模型、用量或错误`，基础设施可复用推理提供商。主请求返回后依据真实输入量校准并更新锚。摘要用量随检查点记录。
-
-## 验收清单
-
-CTX-01…15 都曾通过行为测试，测试函数见[验收证据](../refactoring/evidence.md#模型上下文)。领域用固定消息和可控估算输入，用例用假摘要器和记录请求的假模型。持久化集成用临时 SQLite 文件执行 Goose 迁移，关闭重开核对。
-
-| ID | 层次与场景 | 前置 | 操作 | 可观察断言 |
-| --- | --- | --- | --- | --- |
-| CTX-01 | 领域·正常 | 窗口 10000，最大输出 1000，触发、余量、保留比例为 80%、5%、16% | 未指定输出上限，准备恰好 7500 token 的输入 | 输出预留 1000，硬限 9000，目标 7500，保留量 1600，不丢消息、不调摘要 |
-| CTX-02 | 领域·失败 | 输出超模型上限或预留耗尽窗口，另测仅指令或最新组超硬限 | 准备推理 | 前两者返回 `ErrContextInvalidLimits`，后两者返回 `ErrContextBudgetExceeded`，不发送主请求 |
-| CTX-03 | 领域·边缘 | 旧调用带连续多条结果，末尾一条新输入 | 同一历史分别用大、小窗口投影，令小窗口裁剪点落入调用组 | 大窗口保留全组，小窗口整组移除，新输入和原始分段不变 |
-| CTX-04 | 领域·边缘 | 工具返回超长中文和附件，字节限额足够容纳标记 | 分别按值和指针分段裁剪 | 结果首尾 UTF-8 完整，有省略标记和统计，附件、调用 ID、失败标记和原文不变 |
-| CTX-05 | 领域·正常 | 固定 `ReasoningPart.ProviderData` | 加长思考正文，再增大回传数据 | 第一次估算不变，第二次增加。零用量不校准，正用量可校准，改变模型限制后恢复初始倍率 |
-| CTX-06 | 领域·边缘 | 有效锚覆盖前两条，新增第三条 | 保持指纹，再分别改模型、系统指令、环境、搜索开关或工具定义 | 匹配时为真实用量加第三条估算，变化时与无锚全量估算一致。末条无正序号时无新候选 |
-| CTX-07 | 领域·正常 | 旧检查点遮蔽 1–2，新检查点遮蔽 3–4，另有 5，列表逆序 | 重建可见消息 | 仅出现新摘要和 5，无旧摘要和被替代原文。空检查点列表返回原序 |
-| CTX-08 | 用例·正常 | 本轮内存含新插话，超目标且可裁到保留量，假摘要足够短 | 自动准备并执行下一步 | 摘要收到完整旧组，主请求含摘要、近期组和插话。检查点带轮次，发 `EventContextCompacted`，旧内存锚失效 |
-| CTX-09 | 用例·失败 | 自动压缩时摘要报错、空白、被截断、长度不降或压后仍超硬限 | 对照禁用摘要的同一请求 | 发 `EventContextCompactionFailed`，主请求与确定性投影一致，无检查点，原历史不变 |
-| CTX-10 | 用例·边缘 | 会话运行中，或空闲但历史为空、可替换部分不足 4000 token、只留最后一组 | 主动压缩 | 忙时返回 `ErrRuntimeSessionBusy`，其他情况空结果且无错误，均不调摘要 |
-| CTX-11 | 用例·正常与失败 | 空闲会话低于自动阈值，有足够旧组 | 主动压缩分别返回短摘要、无收益摘要和模型错误 | 成功保留近期约两成并重载，检查点无轮次。无收益返回空，模型错误向上传递 |
-| CTX-12 | 用例·失败 | 有效摘要但检查点写入失败，另测恢复读取失败 | 准备当前步或加载下轮历史 | 写失败不发成功事件、不调用主模型，读失败不重复发送原文 |
-| CTX-13 | 持久化集成·正常 | 同会话连续压缩两次，另有独立会话 | 重开库，读取检查点、客户端历史及下一次模型输入 | 范围、遮蔽 ID、摘要来源、模型与用量可恢复，仅最新摘要可见，原始工具结果完整，另一会话不变 |
-| CTX-14 | 持久化集成·边缘 | 旧会话升级迁移，初始无锚 | 完成一次有真实用量的轮次，重开后追加输入，再显式保存零锚 | 初始全量估算，重开后按保存的序号、指纹和真实用量增量估算，清零后恢复全量估算，无新增外键 |
-| CTX-15 | 持久化集成·失败 | 已有合法检查点 | 重复写同 ID，再单独构造损坏的遮蔽 ID JSON | 重复写失败且原记录完整，损坏数据重载报出检查点 ID，原始消息仍可读取 |
-
-## 待决
-
-- [ADR 0002](../adr/0002-turn-acceptance.md) 已明确保留接受后失败的输入。它是否进入后续推理、如何处理缺结果的历史调用仍待确定。模型上下文与模型请求是否分成两个 Go 类型也未定。
-- 持久化旧锚可能跨压缩复用。手动压缩和自动压缩后未产生新锚的轮次都没有显式清库中旧锚，请求指纹也不含检查点身份。建议用相同指纹重启复现，确认是否随检查点提交清锚，评估对旧会话首次估算与压缩时机的影响，再固定断言。
+- 配置与模型限制在 `Manager` 构造与每次调用时校验，比例或字节上限非法返回 `ErrContextInvalidLimits`；压缩失败不改变原始消息日志。
+- 估算器按模型分别校准，切换模型后下一次调用会重置倍率；`EstimateTokens` 不参与校准，只用于展示。

@@ -252,8 +252,12 @@ type GetInfoResponse struct {
 	WorkingDirectory string                 `protobuf:"bytes,6,opt,name=working_directory,json=workingDirectory,proto3" json:"working_directory,omitempty"`
 	LogPath          string                 `protobuf:"bytes,7,opt,name=log_path,json=logPath,proto3" json:"log_path,omitempty"`
 	Capabilities     []string               `protobuf:"bytes,8,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// build_id 标识服务进程的可执行文件；客户端据此发现由另一个构建启动的内核。
+	BuildId string `protobuf:"bytes,9,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	// pid 是服务进程的操作系统进程号，用于提示用户停掉哪个进程。
+	Pid           uint32 `protobuf:"varint,10,opt,name=pid,proto3" json:"pid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetInfoResponse) Reset() {
@@ -340,6 +344,20 @@ func (x *GetInfoResponse) GetCapabilities() []string {
 		return x.Capabilities
 	}
 	return nil
+}
+
+func (x *GetInfoResponse) GetBuildId() string {
+	if x != nil {
+		return x.BuildId
+	}
+	return ""
+}
+
+func (x *GetInfoResponse) GetPid() uint32 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
 }
 
 type ListModelsRequest struct {
@@ -825,7 +843,7 @@ const file_egent_v2_system_proto_rawDesc = "" +
 	"\x05tools\x18\x03 \x01(\rR\x05tools\x12\x1a\n" +
 	"\bfailures\x18\x04 \x03(\tR\bfailures\x12+\n" +
 	"\afailure\x18\x05 \x01(\v2\x11.egent.v2.FailureR\afailure\"\x10\n" +
-	"\x0eGetInfoRequest\"\xd1\x02\n" +
+	"\x0eGetInfoRequest\"\xfe\x02\n" +
 	"\x0fGetInfoResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12)\n" +
 	"\x10protocol_version\x18\x02 \x01(\tR\x0fprotocolVersion\x12,\n" +
@@ -834,7 +852,10 @@ const file_egent_v2_system_proto_rawDesc = "" +
 	"\x03mcp\x18\x05 \x01(\v2\x13.egent.v2.McpStatusR\x03mcp\x12+\n" +
 	"\x11working_directory\x18\x06 \x01(\tR\x10workingDirectory\x12\x19\n" +
 	"\blog_path\x18\a \x01(\tR\alogPath\x12\"\n" +
-	"\fcapabilities\x18\b \x03(\tR\fcapabilities\"\x13\n" +
+	"\fcapabilities\x18\b \x03(\tR\fcapabilities\x12\x19\n" +
+	"\bbuild_id\x18\t \x01(\tR\abuildId\x12\x10\n" +
+	"\x03pid\x18\n" +
+	" \x01(\rR\x03pid\"\x13\n" +
 	"\x11ListModelsRequest\"p\n" +
 	"\x12ListModelsResponse\x12+\n" +
 	"\x06models\x18\x01 \x03(\v2\x13.egent.v2.ModelInfoR\x06models\x12-\n" +

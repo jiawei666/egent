@@ -29,7 +29,7 @@ type Session struct {
 	// WorkingDir 是创建会话时的工作目录快照；会话列表按它分组成项目。
 	// 工具执行时用它解析相对路径。
 	WorkingDir string
-	// ParentSessionID 是创建子 Agent 会话时的父会话标识，普通会话为空。
+	// ParentSessionID 是创建子代理 会话时的父会话标识，普通会话为空。
 	ParentSessionID string
 	// AgentType 是会话绑定的 Agent 类型；恢复会话时使用该值选择执行配置。
 	AgentType AgentType
@@ -41,7 +41,7 @@ type Session struct {
 	TurnCount uint64
 	// ContextAnchor 是最近一次真实模型请求覆盖到的历史位置和实际用量。
 	ContextAnchor modelcontext.ContextAnchor
-	// ClosedAt 是子 Agent 会话被关闭的时间；零值表示会话仍然可用。
+	// ClosedAt 是子代理 会话被关闭的时间；零值表示会话仍然可用。
 	ClosedAt time.Time
 	// CreatedAt 是会话创建时间。
 	CreatedAt time.Time

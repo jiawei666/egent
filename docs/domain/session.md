@@ -1,66 +1,33 @@
-# 01 会话管理（Session Management）
+# 会话（Session）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+会话（Session）是智能体子域的聚合根，承载跨轮次的工作身份：控制开放与关闭、绑定 `AgentType`、保存工具引用快照、记录工作目录与轮次序号计数，并持有当前 `Goal` 与用量锚。判断一次操作能否开始时分别回答：会话是否开放、当前客户端是否持有它、本会话能否取得轮次名额。
 
-会话承载跨轮次的工作身份。判断能否启动任务时要分别回答三个问题：会话是否开放、当前客户端是否持有它、本会话能否取得轮次名额。会话开放规则归智能体，轮次名额由应用层维护，客户端持有权归协议层，见[客户端持有权](../../GLOSSARY.md#智能体与会话)。
+## 领域模型与规则
 
-## 边界与状态
+- `Session` 保存 `ID`、`Title`、`WorkingDir`、`ParentSessionID`、`AgentType`、`ToolRefs`、`InitialInstruction`、`TurnCount`、`ContextAnchor`、`Goal`、`ClosedAt` 与时间戳。
+- `IsOpen` 判断 `ClosedAt` 是否为零；`Close` 只记录首次关闭时间，重复关闭保留原值。关闭后仍可读取消息日志，但拒绝新轮次。
+- `AgentTypeMain` 与 `AgentTypeSub` 是仅有的两层 Agent 类型；子会话通过 `ParentSessionID` 挂到父会话。
+- `ToolRef` 只保存工具名称和类型，`ToolKindFunction` 是当前唯一受支持类型。`RestorableToolRefs` 按快照顺序挑选目录中仍存在的函数工具：重名只取第一次、缺失或类型不支持的出现项跳过，并返回被跳过的引用供调用方告警。
+- `SessionSnapshot` 由会话、按序原始消息和 `SessionOccupancy` 组成；`TreeRoot` 在只有主、子两层时最多向上取一层父会话，父会话读取失败则退回当前会话作根。
+- 会话最多持有一个 `Goal`，目标状态与额度规则见[目标管理](goal.md)。用量锚记录最近一次真实模型请求覆盖到的消息位置，详见[模型上下文](modelcontext.md)。
 
-按[子域地图](subdomain-map.md)和[数据所有权](context-map.md)，会话（Session）是智能体的聚合根，维护有序工具引用和跨轮次的[目标](goal.md)。协作（Collaboration）决定委派与回收，对话负责原始消息、模型可见历史、压缩检查点与用量锚。会话表中保存了锚点和轮次计数，表结构不决定业务归属。
+## 领域方法与仓储端口
 
-| 维度 | 状态与约束 | 容易误判的场景 |
-| --- | --- | --- |
-| 会话身份 | 创建后开放，写入 `ClosedAt` 后关闭。关闭保留元数据和历史，当前没有重新开放操作 | 恢复历史只读取事实。已关闭会话仍可读取，[ADR 0002](../adr/0002-turn-acceptance.md) 已确认不能接受新轮次 |
-| 内核实例 | 一个数据目录一个内核进程，启动时取到目录锁才开始服务 | 第二个 `egent` 进程不执行轮次，而是连接已有内核；见 [ADR 0006](../adr/0006-single-kernel-instance.md) |
-| 客户端持有权 | 同一会话同时只允许一个客户端发起变更，其他客户端只读 | 持有权属于客户端，不属于进程。客户端断开后，已接受的轮次继续执行 |
-| 本地轮次 | 空闲、正在启动或有非终态句柄。名额覆盖启动窗口 | 持有权不代替轮次名额，同一客户端仍要拒绝第二个并发轮次。列表里的空闲只反映当前 Manager |
+- `Sessions` 是会话聚合暴露给应用层的领域方法，构造时注入 `SessionStore`：`Load`、`List`、`ListChildren`、`Create`、`Close`、`SaveContextAnchor`、`NextTurnSequence` 与 `Persistent`。
+- `SessionStore` 由领域包定义、基础设施实现、装配时注入；`NextTurnSequence` 为会话分配单调递增的轮次序号，关闭时间由聚合规则决定后再落库。
+- `application/sessions` 的 `Sessions` 组织用例：`CreateSession` 在工具仍在加载时返回 `ErrRuntimeToolsLoading`，要求 Agent 类型已注册，并保存创建时的工具引用快照；创建本身不写消息、不分配轮次、不取得客户端持有权。
+- `HoldSession` 只检查会话存在且开放；`LoadSession` 返回原始消息快照；`ListSessionEntries` 过滤已关闭会话并按更新时间倒序返回；`SessionTree` 返回根会话与未关闭的直接子会话；`CloseSession` 先写入关闭时间，再取消本进程内运行中的轮次。
+- `RequireSession` 把持久化事实同步到内存缓存；`PrepareSessionAgent` 按保存顺序从当前工具目录重建 Agent，存在工具引用却没有工厂时失败；`Reload` 通过 `VisibleMessages` 组装模型可见历史。
 
-## 现状与源码入口
+## 跨包协作与装配
 
-以下按启用 SQLite 的路径说明。`domain/agent/session/session.go` 定义会话，`application/sessions/session.go` 实现用例，`server/control.go` 维护客户端持有权。客户端统一经 Connect 使用内核：`entry/client/connect.go` 负责发现或启动内核，TUI 与 `egent -p` 都通过 `client` 调用。
+- 客户端持有权属于协议层：`server` 的 `SessionControl` 在同一内核的变更入口间共享，按 `Egent-Client-Id` 区分客户端实例，用 `Egent-Session-Control` 保持心跳，`controlTimeout` 为 20 秒；只约束变更，读取与订阅不受限，客户端标识不是认证凭据。
+- 同一会话同时只允许一个轮次名额，由 `application/runtime` 的 `State` 在内存中判定；重复启动返回 `ErrRuntimeSessionBusy`。
+- 单实例约束来自数据目录锁而非会话聚合；第二个内核进程由 `infrastructure/instancelock` 与 `sqlite.Open` 拒绝，见 [ADR 0006](../adr/0006-single-kernel-instance.md)。
+- 装配根 `kernel` 创建 `application.Manager` 与仓储，把 `manager.Sessions` 交给协议层；`server` 只做协议转换和持有权检查。
+- 接受轮次时的会话序号、初始输入与目标额度由应用层 `TurnAcceptor` 在一个短事务中写入，见 [ADR 0002](../adr/0002-turn-acceptance.md)、[ADR 0004](../adr/0004-consumer-interfaces.md) 与[子域地图](subdomain-map.md)；节点归属见[限界上下文地图](context-map.md)。
 
-| 应用用例 | 当前路径与结果 |
-| --- | --- |
-| 创建 | `CreateSession` 整理 ID，空值生成新 ID。要求类型非空且已注册，快照保存标题、工作目录、父会话 ID、类型、基础指令和工具引用。工具仍在加载时拒绝创建，不写入会话。加载结束后创建会话时固定可用工具快照。仓储创建成功后才登记缓存。创建本身不追加消息、不分配轮次、不取得持有权 |
-| 列出与定位 | `ListSessionEntries` 先按更新时间、创建时间倒序取限量记录，再排除已关闭项，结果可能少于上限。`SessionTree` 最多上溯一层，保留根及未关闭的直接子会话，子会话按创建时间、ID 升序。父读取失败时退回当前会话作根 |
-| 恢复观察 | `LoadSession` 读取元数据、按序原始消息和占用提示。会话或消息读取出错则返回错误，占用提示可能过时，不能据此授权写入 |
-| 恢复执行条件 | `RequireSession` 刷新轮次计数、类型、工具引用和工作目录。`PrepareSessionAgent` 按保存顺序从当前目录解析工具，缺失、重复或类型不支持时跳过并告警。有引用但缺少构造工厂时失败。`Reload` 通过 `history.VisibleMessages` 组装模型可见历史 |
-| 持有 | `HoldSession` 只检查会话存在且开放，客户端持有权在协议层判定。持有权按请求头 `Egent-Client-Id` 区分客户端实例，心跳每 5 秒续期，20 秒无心跳失效，显式断开立即交接 |
-| 关闭 | `CloseSession` 先持久化首次关闭时间，再取消本地轮次。写失败保留执行且可以重试，重复关闭保留历史。关闭期间由 `runtime.State` 的启动名额拒绝新的启动与目标续行。强制回收子会话见 `application/collaboration/collaboration.go` |
+## 会话读取与恢复
 
-## 单实例与恢复
-
-- `sqlite.Open` 先对数据库所在目录加排他文件锁，再打开、迁移并恢复。取不到锁直接失败，不进入服务状态。锁随进程退出由操作系统释放，锁文件保留，避免同路径新建文件绕过互斥。
-- 启动时调用 `TurnStore.RecoverInterruptedTurns` 把所有遗留的运行中轮次标记为中断。单实例已经证明没有其他进程在推进它们，不需要逐个判断持有者是否存活。
-- 迁移 `00022` 删除 `session_leases`。不再有租约心跳、过期、接管与失租清理，也就不存在"检查后已被接管"的写入窗口。
-- 数据库只由内核进程读写，进程内 `SetMaxOpenConns(1)` 加 `_txlock=immediate` 保证先读后写的事务不让 WAL 直接返回忙。
-
-## 已确认的交接要求
-
-按 [ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md)，接受用例保护会话开放与轮次互斥：序号、轮次记录、未记录输入及适用额度共同提交。回滚归还启动名额。接受事务拒绝已关闭会话，旧调用方仍可读历史。
-
-按 [ADR 0003](../adr/0003-kernel-layers.md)，应用层协调创建、加载、持有、关闭与退出，领域层维护合法状态，基础设施实现并发写入。按 [ADR 0005](../adr/0005-connectrpc-clients.md)，独立内核持有已接受的任务，客户端断开不等同于内核退出。
-
-## 待决与兼容性风险
-
-- **客户端标识不是认证。** 当前没有身份验证，`Egent-Client-Id` 由客户端自报。同一台机器上的普通客户端据此协调使用，不能当作授权依据；[ADR 0005](../adr/0005-connectrpc-clients.md) 要求监听保持在回环接口上直到授权方案确定。
-- **持有权范围。** 目前只有显式的会话变更有客户端持有权约束，读取与订阅不受限。是否把持有权扩展到更多只读入口，等实际使用反馈再定。
-
-## 故障与恢复测试矩阵
-
-会话用例在 `application/session*.go`，单实例与恢复在 `infrastructure/sqlite/storage.go`，客户端持有权由 `entry/client/control.go` 与 `server/control.go` 协调。
-
-| ID | 层次与口径 | 前置 | 动作 | 可观察断言 |
-| --- | --- | --- | --- | --- |
-| SES-01 | 用例 · 保留 | 已注册主类型 | 创建指定 ID，再重复创建并尝试未知类型 | 首次元数据可读，重复 ID 和未知类型失败，原快照不变，消息与轮次均为空 |
-| SES-02 | 领域 · 保留 | 引用含重复、缺失和不支持的类型，目录新增工具 | 按引用重建工具集 | 只出现快照中可用的工具，各一次，顺序与快照一致 |
-| SES-03 | 跨域 · 保留 | 带工作目录、工具引用和压缩检查点的旧会话 | 换 Manager 加载并启动，捕获假 Agent 输入 | 界面能读取全部原文，执行收到原目录、绑定类型和压缩后历史，被替代消息不重发 |
-| SES-04 | 用例 · 保留 | 会话开放 | 打开会话、查询占用，再用不存在的 ID 重复 | 首次成功且占用为自由，不存在的 ID 返回未找到 |
-| SES-05 | 集成 · 保留 | 同一数据库路径 | 打开内核存储后再次打开，关闭首个后重试 | 第二次返回目录锁冲突，关闭后可重新打开，重复关闭不报错 |
-| SES-06 | 集成 · 保留 | 库中有运行中轮次 | 关库后重新打开 | 恢复把轮次标记为中断，结束时间与原因写入，输入与额度保留 |
-| SES-07 | 跨域 · 保留 | 客户端 A 持有会话并启动轮次 | A 断开后由 B 接管，同时内核继续执行 | A 的轮次不取消，B 可以继续观察与变更 |
-| SES-08 | 集成 · 保留 | 根与两个子会话，子会话有历史 | 重复关闭其中一个子会话，重开库查询列表、树与历史 | 首次关闭时间不变，列表和树排除已关闭子项，另一子项和原历史可读 |
-| SES-09 | 用例 · 已确认 | 本地有运行轮次，注入关闭写入错误 | 关闭并重读会话和轮次 | 返回写错误，原轮次继续、会话仍开放，重试提交成功后取消原轮次 |
-| SES-10 | 跨域 · 已确认 | 会话已关闭，或预读后关闭先提交 | 直接启动普通及目标轮次 | 拒绝接受，不调用 Agent，序号、消息、额度均不变 |
-| SES-11 | 用例 · 已确认 | 客户端持有会话后停止心跳 | 超过 20 秒后另一客户端尝试变更 | 旧持有者心跳失效后交接，内核与已接受的轮次不受影响 |
-| SES-12 | 跨域 · 已确认 | 两个客户端同时变更同一会话 | 并发启动、关闭与目标操作 | 同一时刻只有一个客户端成功，另一方收到 `failed_precondition` |
+- `LoadSession` 同时读取会话元数据与全部原始消息，供界面重绘消息日志；`SessionOccupancy` 只表示占用提示，过时值不能作为授权依据。
+- 列表与树只返回尚未关闭的会话项，但根会话即使已关闭也保留；已关闭会话的消息日志仍可按标识读取。

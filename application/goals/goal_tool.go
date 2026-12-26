@@ -11,7 +11,7 @@ import (
 // CreateGoalFromTool 以模型工具身份创建目标。
 //
 // 人类入口与工具入口共享创建行为，但资格分别判定：开新目标必须由直接人类输入
-// 发起，自动续行、子 Agent 和普通报告轮都可以调工具，但不能替人开目标。
+// 发起，自动续行、子代理 和普通报告轮都可以调工具，但不能替人开目标。
 func (m *Goals) CreateGoalFromTool(
 	ctx context.Context,
 	request agentsession.GoalToolRequest,

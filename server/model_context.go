@@ -112,5 +112,7 @@ func compactionMessage(compaction *modelcontext.ContextCompaction) *egentv2.Comp
 		BeforeTokens: uint64(max(0, compaction.BeforeTokens)),
 		AfterTokens:  uint64(max(0, compaction.AfterTokens)),
 		Model:        compaction.Model,
+		Usage:        usageMessage(compaction.Usage),
+		CreatedAt:    timestamp(compaction.CreatedAt),
 	}
 }

@@ -11,18 +11,18 @@ import (
 	"github.com/jiawei666/egent/infrastructure/tools"
 )
 
-// toolRegistries 是主/子 Agent 各自的同步工具集合。
+// toolRegistries 是主/子代理 各自的同步工具集合。
 //
-// 两张表故意不同：子 Agent 只有编码工具、技能与 send_message，拿不到委派、
+// 两张表故意不同：子代理 只有编码工具、技能与 send_message，拿不到委派、
 // 目标与清单工具，子轮次因此不能再次委派、改判据或替换本轮计划。
 type toolRegistries struct {
 	// Main 是主 Agent 的工具：编码、技能、目标、清单、委派与父子消息。
 	Main *tool.ToolRegistry
-	// Subagent 是子 Agent 的工具：编码、技能与 send_message。
+	// Subagent 是子代理 的工具：编码、技能与 send_message。
 	Subagent *tool.ToolRegistry
 }
 
-// newToolRegistries 注册主/子 Agent 的内置工具；MCP 工具在启动后另行加入。
+// newToolRegistries 注册主/子代理 的内置工具；MCP 工具在启动后另行加入。
 //
 // 目标与清单工具经应用用例读写，工具不直接碰仓储。函数不启动后台加载：
 // 调用方必须在所有同步注册完成之后再启动 MCP，注册表没有并发写保护。
@@ -49,7 +49,7 @@ func newToolRegistries(
 		return toolRegistries{}, fmt.Errorf("register subagent skill tool: %w", err)
 	}
 
-	// goal 工具只注册给主 Agent：子 Agent 接的是被委派的单轮任务，
+	// goal 工具只注册给主 Agent：子代理 接的是被委派的单轮任务，
 	// 跨轮目标属于会话级别的决定。
 	goalTools, err := tools.NewGoalTools(manager.Goals)
 	if err != nil {
@@ -61,7 +61,7 @@ func newToolRegistries(
 		}
 	}
 
-	// 清单也只在主 Agent：子 Agent 接的是被委派的单轮任务，界面上的"本轮计划"
+	// 清单也只在主 Agent：子代理 接的是被委派的单轮任务，界面上的"本轮计划"
 	// 属于正在和人对齐的那个会话。
 	todoTool, err := tools.NewTodoTool(manager.Turns)
 	if err != nil {
@@ -85,7 +85,7 @@ func newToolRegistries(
 		return toolRegistries{}, fmt.Errorf("register subagent tool: %w", err)
 	}
 
-	// 父子 Agent 共用同一个 send_message 工具：target 填 parent/main 时发给
+	// 父子代理 共用同一个 send_message 工具：target 填 parent/main 时发给
 	// 父 Agent，填子轮次标识时发给对应子代理。
 	sendMessageTool := collaboration.NewSendMessageTool(manager.Collaboration)
 	if err := mainRegistry.Register(sendMessageTool); err != nil {

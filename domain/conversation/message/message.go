@@ -38,7 +38,7 @@ const (
 	MessageSourceUser MessageSourceKind = "user"
 	// MessageSourceAgent 表示消息由 Agent 生成。
 	MessageSourceAgent MessageSourceKind = "agent"
-	// MessageSourceSubagent 表示消息由子 Agent 生成。
+	// MessageSourceSubagent 表示消息由子代理 生成。
 	MessageSourceSubagent MessageSourceKind = "subagent"
 	// MessageSourceCompaction 表示消息是上下文压缩摘要。
 	MessageSourceCompaction MessageSourceKind = "compaction"
@@ -51,14 +51,14 @@ const (
 // MessageSource 记录只存在于宿主机侧的来源信息，不会进入提供商请求的线格式。
 // LLM 适配器只序列化角色和内容。
 //
-// 该字段用于权限判断：Agent 生成的提示或子 Agent 的结果不能被当作直接的人类
+// 该字段用于权限判断：Agent 生成的提示或子代理 的结果不能被当作直接的人类
 // 消息。
 type MessageSource struct {
 	// Kind 是消息来源类别。
 	Kind MessageSourceKind `json:"kind,omitempty"`
 	// ParentTurnID 是产生该消息的父轮次标识。
 	ParentTurnID string `json:"parent_turn_id,omitempty"`
-	// ChildTurnID 是对应子 Agent 轮次的标识。
+	// ChildTurnID 是对应子代理 轮次的标识。
 	ChildTurnID string `json:"child_turn_id,omitempty"`
 	// CompactionID 是产生压缩摘要的检查点标识。
 	CompactionID string `json:"compaction_id,omitempty"`

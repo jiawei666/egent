@@ -298,7 +298,7 @@ type CreateSessionRequest struct {
 	Title string
 	// WorkingDir 是创建会话时的工作目录快照，用于侧边栏按项目分组。
 	WorkingDir string
-	// ParentSessionID 是子 Agent 会话的父会话标识；普通会话留空。
+	// ParentSessionID 是子代理 会话的父会话标识；普通会话留空。
 	ParentSessionID string
 	// AgentType 是会话绑定且必须提供的 Agent 类型。
 	AgentType agentsession.AgentType

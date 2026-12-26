@@ -407,11 +407,7 @@ func turnMessage(record agentturn.TurnRecord) *egentv2.Turn {
 	}
 	if usage := record.Usage; usage.InputTokens != 0 || usage.OutputTokens != 0 ||
 		usage.TotalTokens != 0 {
-		message.Usage = &egentv2.Usage{
-			InputTokens:  uint64(usage.InputTokens),
-			OutputTokens: uint64(usage.OutputTokens),
-			TotalTokens:  uint64(usage.TotalTokens),
-		}
+		message.Usage = usageMessage(usage)
 	}
 	if record.Model != "" {
 		message.Model = record.Model

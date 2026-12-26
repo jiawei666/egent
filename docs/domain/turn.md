@@ -1,87 +1,31 @@
-# 03 轮次编排（Turn Orchestration）
+# 轮次（Turn）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+轮次（Turn）是智能体子域的聚合根，管理一次任务从接受到结算的完整事实：接受凭据、轮次身份、收件箱、轮次清单、终态与事件。轮次接受采用一次短事务，提交成功才成立，见 [ADR 0002](../adr/0002-turn-acceptance.md)。
 
-按[统一语言](../../GLOSSARY.md)，内核正式接受一次执行任务就成立一个轮次。**接受时点是短事务提交成功**：`TurnAcceptor.AcceptTurn` 一次写入会话内轮次序号、轮次记录、尚未记录的初始输入、目标额度与请求凭据，待处理输入在同一事务内消费。轮次记录持久化后，重启仍可由 `GetTurn`、`ListTurns` 查询它是否被接受、如何结束。
+## 领域模型与规则
 
-## 边界与源码入口
+- `TurnAcceptance` 携带会话、轮次标识、父轮次、Agent 类型、触发原因、未记录的初始输入、接受时间、`Owner`、`RequestID` 与要消费的 `PendingInputIDs`；`Validate` 校验最小前提，`RequestFingerprint` 为同键重试生成规范化指纹，`UnrecordedInputs` 按消息标识筛掉已记录输入。
+- `AcceptedTurn` 是提交成功后的事实：`TurnID`、`TurnSequence`、补齐归属的 `Inputs`、`GoalTurnsStarted` 与 `Replayed`。同键同参重试返回原轮次，不写新事实、不重复扣额度。
+- `TurnStatus` 有六种取值：`TurnStatusAccepted`、`TurnStatusRunning`、`TurnStatusCompleted`、`TurnStatusFailed`、`TurnStatusCanceled`、`TurnStatusInterrupted`，`IsTerminal` 判断是否已停止接收输入。`TurnTrigger` 区分 `TurnTriggerInput`、`TurnTriggerGoal` 与 `TurnTriggerDelegated`。
+- `TurnRecord` 是已接受的持久化轮次事实，包含序号、父轮次、Agent 类型、触发原因、状态、`GoalTurn`、用量、模型、起止时间与失败原因；`TurnInfo`、`TurnOutcome`、`TurnResult`、`TurnFinish` 描述运行期身份、终态与成功输出；`FinishOutcome` 从终态生成写入事实。
+- `Turn` 提供 `NewTurn`、`RestoreTurn`、`Info`、`StartedAt`、`Status`、`Cancel`、`Finish`、`Outcome`；`Cancel` 和 `Finish` 只结算一次，显式取消优先于之后到达的结果或错误。
+- `Turn` 还管理本轮收件箱：`Inbox` 返回 `MessageInbox`，`CheckInput` 与 `Enqueue` 只在轮次运行中接收输入；`InboxTarget` 区分 `InboxNextStep` 与 `InboxNextTurn`。`PlanFinish` 在本轮成功后合并两类遗留输入并返回 `FinishAction`：有遗留输入先 `FinishFollowUp`，否则可续行目标走 `FinishGoal`，没有工作时 `FinishIdle`；人类输入始终排在目标续行之前。
+- `TurnInfo.CheckDelegation` 只允许主智能体发起一层委派，子代理或已有父轮次的轮次返回 `ErrRuntimeSubagentDepth`。
 
-轮次（Turn）是[智能体](context-map.md)的聚合根，管理收件箱（Inbox）、轮次清单（TurnPlan）和推理步骤（Step）。应用层协调启动互斥、输入投递、取消、终态写入和后续调度。[会话](session.md)维护身份、工具引用和目标。协作（Collaboration）决定向谁委派或投递。智能体循环推进步骤、请求尝试及工具执行，对话维护消息追加规则和模型可见历史。一次步骤重试、一次插话均不单独分配轮次序号。
+## 领域方法与持久化端口
 
-| 应用用例 | 当前源码入口 |
-| --- | --- |
-| 提交与批量启动 | `entry/tui/commands.go` 与 `entry/cli/run.go` 都经 `client` 的 Connect 客户端调用。`application/turns/turn_start.go` 的 `Turns.StartTurns` 逐项调用 `Turns.StartTurn` |
-| 自动触发 | `application/collaboration/collaboration.go` 的 `StartSubagent`、`dispatchToSession`，`turn.go` 的 `startFollowupWithMessages`，`goal.go` 的 `startGoalTurn` 最终走同一启动路径 |
-| 插话与消费 | `Interject` → `runtime.TurnHandle.Enqueue` → `domain/agent/turn/inbox.go`。`application/agent/react.go` 在步骤开始前取下一步输入，成功结算后由 `domain/agent/turn/finish.go` 的 `Turn.PlanFinish` 安排遗留输入与目标续行的优先级 |
-| 观察与控制 | `application/events/events.go` 的 `SubscribeSession`、`DrainTurn`，`turn.go` 的 `Wait`、`finish`，`turn.go` 的 `CancelTurn`，`shutdown.go` 的 `Shutdown` |
-| 持久化与清单 | `application/sessions/session.go`、`todo.go` 和 `infrastructure/sqlite/` 下的 `session.go`、`message.go`、`goal.go`、`todo.go`、`turn.go`。接受事务、终态写入与中断恢复都在 `TurnStore`（`turns` 表）；终态写入经 `turn.Turns.Settle`。清单只有 `ReplaceTodos`（领域方法 `turn.Todos.Replace`）一个写入口，`infrastructure/tools/todo.go` 经它写入 |
+- `Turns` 持有 `TurnStore`，提供 `Settle`、`Load`、`List` 与 `FinishOutcome`；`PendingInputs` 持有 `PendingInputStore`，提供 `Append` 与 `List`，待处理输入在投递时落库、接受事务成功时消费。
+- `Todos` 持有 `TodoStore`，提供 `Load`、`Replace`、`Clear`；`TurnPlan` 记录当前轮次的 `TodoItem` 列表，`TodoStatus` 取 `TodoPending`、`TodoInProgress`、`TodoDone`，`NormalizeTodos` 拒绝空文本、重复条目和超过一个进行中项，`MaxTodoItems` 是条目上限。
+- `SessionEntry` 是会话列表读模型，由轮次包持有会话元数据与本进程内最近轮次状态；清单只对当前轮次有效，新轮次开始时清空。
+- 轮次接受事务跨会话、轮次、消息与目标四个聚合，端口留在应用层：`TurnAcceptor` 嵌入 `TurnStore` 并声明 `AcceptTurn` 与 `LookupTurnRequest`，实现位于 `infrastructure/sqlite`。
 
-## 现状：从请求到结算
+## 应用层编排
 
-1. **检查请求。** `Turns.StartTurn` 检查调用上下文、会话 ID、需要记录的新增输入及可选父轮次句柄，读取会话、恢复工具并构造本轮 Agent。传入的 `ParentTurnID` 必须在本 Manager 有句柄。会话关闭由接受事务在写事务内复核，拒绝时返回 `ErrRuntimeSessionClosed`。
-2. **取得名额。** 先以 `runtime.State.SessionStarts` 保护启动窗口，再检查同会话非终态句柄。已有启动或运行中的任务返回 `ErrRuntimeSessionBusy`，不排队、不转成插话。检查句柄状态前释放内核锁，避免与入队回调反向加锁。启动失败归还本地名额。
-3. **一次接受。** 先读取待处理输入，按消息标识去重后排在新输入之前。`TurnAcceptor.AcceptTurn` 在同一写事务内分配会话轮次序号、创建轮次记录、追加尚未记录的初始输入、扣减目标额度并消费待处理输入，任一失败整体回滚。`request_id` 命中的重复请求在事务内识别并回放原轮次，不再写输入、扣额度或启动执行。`TurnSequence` 排会话内轮次，消息 `Sequence` 排会话内消息，不能用消息数推导轮次。
-4. **异步执行。** `sessionAgent.Turn(ctx, input)` 成功返回事件流后才登记 `runtime.TurnHandle`，随后归还启动名额，由非终态句柄继续互斥。句柄直接从 `running` 开始；`accepted` 只在协议与客户端映射里出现，接受事务落库写的也是 `running`。`StartTurns` 并发逐项启动，有错误时请求取消已启动项，已写入的数据不会随整批回滚。
-5. **观察与终态。** 应用层独占执行流，先广播再处理终态。会话订阅只接收订阅后的事件，完整观察须先订阅再启动。事件 `Sequence` 是轮内顺序，`DeliverySeq` 是会话 Hub 投递顺序。零订阅仍执行，慢订阅缓冲耗尽仅断开该订阅并返回 `ErrRuntimeSubscriberLagged`。
-6. **结算一次。** 有结果的完成事件进入 `completed`。失败事件、缺少结果的完成事件、流错误或终态前 EOF 进入 `failed`。显式取消先标 `canceled` 并关流，`settled` 防止重复结算。`Wait` 等待收尾回调结束，等待上下文取消只结束此次等待。用独立上下文读取取消结果。句柄结算可能早于 `drained`，进程退出还要限时等流收尾。
-
-### 输入与后续调度
-
-| 时点 | 当前行为与约束 |
-| --- | --- |
-| 入队 | `Interject` 校验目标、轮次和非空消息，默认 `next_step`，缺省来源补为人类。未知轮次报 `ErrRuntimeTurnNotFound`，已终态报 `ErrRuntimeTurnNotRunning`。`next_step` 同步更新内存缓存；`next_turn` 在投递时就写入 `pending_inputs`（迁移 `00024`），下一次接受把它排在新输入之前并同事务删除 |
-| 步骤开始 | Agent 取出 `next_step`，先持久化再加入上下文并发 `EventInputInjected`。写失败导致步骤失败。`EventTurnStarted.NewMessages` 表示起轮时新增输入。识别人类输入看来源，目标提示或智能体报告也可能使用 `user` 角色 |
-| 成功结束 | 更新结果缓存、尝试保存锚点。先取未消费的 `next_step`，再取 `next_turn`，各自保持队内顺序，合并启动一次后续轮次。后续路径传 `recordInput=true`，此时待处理输入已在库里，由接受事务消费。两队都空且未在退出时才尝试目标续行 |
-| 失败或取消 | 不触发上述成功回调中的续行。父轮次完成与子轮次全部结束独立，等待子任务用 `WaitChildren`。后到报告可投递到可用会话，无需改变旧终态 |
-
-## 原子接受与恢复
-
-依据 [ADR 0002](../adr/0002-turn-acceptance.md)、[ADR 0004](../adr/0004-consumer-interfaces.md) 和[路线图](../refactoring/roadmap.md)，下列规则已由 `TurnAcceptor.AcceptTurn` 与 `RecoverInterruptedTurns` 实现，行为证据见[验收证据](../refactoring/evidence.md#覆盖总览)。
-
-| 边界 | 应用与领域责任 | 可恢复事实 |
-| --- | --- | --- |
-| 接受前 | 检查输入，会话存在、开放且能取得执行资格。领域判断目标续行条件，应用层准备共同提交的变更 | 拒绝缺失、关闭、忙或非法请求。无新轮次、序号、输入或额度消耗 |
-| 接受事务 | 接受用例定义 `TurnAcceptor`，一次调用提交。基础设施在短事务内保护并发条件，分配会话内序号、创建轮次记录、经 Conversation 规则追加未记录初始输入。已记录输入建立关联并避免重复追加。目标续行还要复核资格并扣一次额度 | 任一写入失败或目标在预读后已暂停，整体回滚。事务提交后即使尚未发出模型请求，轮次也已成立 |
-| 提交之后 | 应用层启动 Agent Loop，模型、工具和终态等待都在事务外。智能体区分完成、失败、取消和进程中断 | 保留轮次身份、触发原因、起止时间、状态、失败原因、关联消息和用量。启动或模型失败保留输入及已扣额度，不能把失败改成拒绝 |
-| 恢复观察 | 按 [ADR 0005](../adr/0005-connectrpc-clients.md)，独立内核持有已接受任务，客户端断开不隐式取消，显式取消和宿主退出分别处理 | 重连能查到离线期间的终态。内核异常退出后能识别中断，不重放工具或从任意步骤续跑 |
-
-### 现状差异与遗留约束
-
-- 目标续行额度只在接受事务内复核并扣减，会话忙、已关闭或提交失败都不扣，`GoalRepository.BeginTurn` 因没有生产调用方已删除。目标是否完成由 Agent 提出、内核检查状态转换，不能从单轮成功推出，见 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)。
-- 接受事务回滚后不留下序号或输入，但启动失败仍会留下已接受的轮次记录与输入，需要写终态（`FinishTurn`）才能结束，否则重启后会被启动恢复标成中断。中断的轮次不从任意步骤续跑。模型上下文的压缩检查点只用于构建后续请求。迁移需保留旧会话和消息，不能仅凭末条助手消息推断历史轮次成功。
-- 新轮次应从空 `TurnPlan` 开始，待办状态使用 `TodoStatus`。应用层在启动时清空旧清单，失败只告警，可能遗留旧计划。清单写入已统一到 `ReplaceTodos`，工具不再直接使用仓储。
-- 已落地：服务层用 `context.WithoutCancel` 启动轮次，客户端断开或请求上下文取消不影响已接受的轮次；显式取消只走 `CancelTurn`。
-
-## 待决问题
-
-1. 已记录输入按消息标识识别。提交成功但响应丢失的重试用 `Command.request_id`：键为 `(session_id, request_id)`，凭据与请求指纹在接受事务内落库（迁移 `00023`），同键同参返回原轮次且不重复写输入、扣额度或启动执行，异参返回 `REQUEST_CONFLICT`。本期仅验收 `StartTurn` 的请求去重。
-2. 宿主崩溃后的中断由启动恢复确认（`RecoverInterruptedTurns`，取得数据目录锁、迁移完成后、开始收件前运行）；失租与接管理论上已随 [ADR 0006](../adr/0006-single-kernel-instance.md) 删除。仍待定：旧库缺轮次记录的数据如何补齐、客户端如何展示缺失或未知的轮次字段。
-3. 已定：指向下一轮的输入在投递时写入 `pending_inputs`，接受事务消费时同事务删除；后续轮启动失败只记日志，输入留在库里等下一次接受。取消、失败或重启都保留待处理输入。仍待定：`NEXT_STEP` 输入仍是内存语义，长期无人接手时的保留期未定。
-4. 旧清单清理与接受事务如何协调，失败输入是否进入后续模型上下文，仍需分别确定。后者由对话子域决策，保留历史原文的规则不变。
-
-## 故障与恢复测试矩阵
-
-TURN-01…18 曾通过行为测试（TURN-16 由 `kernel` 的独立进程重连测试覆盖，TURN-18 见[待处理输入证据](../refactoring/evidence.md#turn-18-待处理输入持久保留本轮)），见[验收证据](../refactoring/evidence.md#turn-16-独立进程重连本轮)。
-
-下表逐条列出场景与断言，覆盖情况以[验收证据](../refactoring/evidence.md#覆盖总览)为准。用可控 Agent、事件流和同步屏障固定竞争顺序，存储使用临时 SQLite 库，提交前后由独立连接核对计数、记录、输入和额度。
-
-| ID | 层次与口径 | 前置 | 动作 | 可观察断言 |
-| --- | --- | --- | --- | --- |
-| TURN-01 | 用例 · 保留 | 同会话首请求分别停在启动和执行中 | 第二入口启动，再启动不同会话 | 同会话报 `ErrRuntimeSessionBusy`，无额外序号或输入；其他会话可独立运行 |
-| TURN-02 | 集成 · 目标 | 两个客户端竞争同一会话，A 已持有 | B 请求普通轮次和目标续行 | 均被拒绝，B 不启动 Agent，不新增轮次或输入，计数和额度不变 |
-| TURN-03 | 用例 · 目标 | 会话缺失、已关闭或普通请求无输入 | 分别提交 | 返回拒绝，未创建轮次、追加输入或消耗额度 |
-| TURN-04 | 集成 · 目标 | 会话已有历史和一条已记录输入 | 接受含已记录与未记录输入的任务，启动时从另一连接查询 | 启动前提交已可见，序号加一，仅新增未记录消息，两条输入均可追溯至本轮 |
-| TURN-05 | 集成 · 目标 | 可续行目标 | 分别在分配序号、建记录、写输入、扣额后注入事务失败，随后重试 | 每次失败四项全回滚，Agent 调用为零，重试只接受一次 |
-| TURN-06 | 跨域 · 目标 | 已预读可续行目标 | 提交前先暂停目标，另测会话先变忙 | 陈旧请求被拒绝，暂停结果保留，拒绝请求不扣额、不留下序号或输入 |
-| TURN-07 | 跨域 · 目标 | 目标续行已提交 | 分别令 Agent 启动失败、首次模型请求失败，重开库 | 均有可查询的失败原因和初始输入，额度各扣一次，启动失败时模型调用为零 |
-| TURN-08 | 领域 · 保留 | 两个队列各有多条消息 | 取下一步两次，再取下一轮 | 首次按队内顺序返回，第二次为空，下一轮输入不受影响 |
-| TURN-09 | 跨域 · 保留 | 控制下一步开始时点 | 插话后放行，另测写入失败 | 成功仅追加一次并发注入事件，下一请求可见；失败不发该消息的成功注入事件，步骤失败 |
-| TURN-10 | 跨域 · 保留 | 有未消费的两类输入及可续行目标 | 正常结束当前轮次 | 先下一步后下一轮合成一次后续任务，输入各出现一次，未消耗目标额度 |
-| TURN-11 | 用例 · 保留 | 等待者使用独立上下文 | 先使另一等待超时，再显式取消两次并送迟到结果 | 等待超时不取消执行，最终只结算一次 `canceled`，迟到结果不能覆盖，不触发续行 |
-| TURN-12 | 用例 · 保留 | 可控单消费者流 | 分别发无结果的完成事件、无错误的失败事件或提前 EOF | `Wait` 返回失败与非空原因，提前 EOF 可识别为 `io.ErrUnexpectedEOF`，名额可复用 |
-| TURN-13 | 用例 · 保留 | 无订阅、快慢订阅并存、晚订阅三组 | 连续发布至慢订阅缓冲耗尽 | 零订阅仍结算，只有慢订阅报滞后，快订阅投递有序，晚订阅不回放 |
-| TURN-14 | 跨域 · 目标 | 清单非空，目标尚未完成 | 正常结束并接受目标续行 | 旧轮次为成功，目标仍可推进，新清单为空，续行额度增加一次已用量 |
-| TURN-15 | 集成 · 目标 | 已提交但尚未启动、执行中已有工具结果两种时点 | 终止内核并重开库（新内核取得数据目录锁） | 可识别中断并保留输入、已写结果与额度，不重放工具，已结算轮次不被改写 |
-| TURN-16 | 跨域 · 目标 | 独立内核已接受任务 | 客户端断开，任务结束后再连接 | 无隐式取消，按原轮次身份能查询终态、起止时间、关联消息和用量 |
-| TURN-17 | 用例 · 现状 | 批量请求中一项已运行、一项失败 | 等待 `StartTurns` 返回 | 返回错误，运行项收到取消，已落库输入仍可读 |
-| TURN-18 | 跨域 · 已实现 | 成功结算时有待处理输入 | 让后续启动在获取名额时失败，重启后重试 | 上一轮仍成功，输入可恢复。后续轮次接受时原子确认消费，历史只追加一次 |
+- `application/turns` 的 `Turns` 提供 `StartTurn`、`StartGoalTurn`、`StartTurns`、`Interject`、`CancelTurn`、`TurnRecord`、`TurnRecords`、`Todos`、`ReplaceTodos` 与 `TurnCount`。
+- `StartTurn` 先读取并合并待处理输入，检查父轮次存在、会话可用、Agent 类型与工具就绪，再通过 `ReserveSessionTurn` 取得会话名额，调用 `TurnAcceptor` 的 `AcceptTurn` 提交接受，随后启动 Agent、登记 `TurnHandle` 并把事件流交给 `Events` 的 `DrainTurn`。
+- `Interject` 把下一步输入交给轮次收件箱，把下一轮输入持久化为待处理输入；`StartTurns` 任一请求失败时取消本批已启动的轮次。
+- 成功结算后由 `handleTurnFinished` 按 `PlanFinish` 的结果启动后续轮次，或调用目标用例的 `StartNextTurn`；已接受但启动失败时由 `failAcceptedTurn` 写入失败终态。
+- 事件由 `application/events` 的 `SubscribeSession` 与 `DrainTurn` 消费并广播，订阅不回放消息日志；协议层 `server` 的 `TurnService` 只做请求与事件转换，启动使用 `WithoutCancel` 保证客户端断开不取消已接受的轮次。
+- 目标续行与遗留输入的最终安排见[目标管理](goal.md)，会话事实见[会话](session.md)，执行步骤见[智能体循环](agentloop.md)。
+- 轮次事件定义在 `TurnEventType`，事件流为单消费者；`SessionEvent` 是投递给会话订阅者的投递项，带轮次身份与投递序号。
+- `TurnRecord` 与内存 `Turn` 使用同一组 `TurnStatus` 取值，不另造第二套状态枚举。

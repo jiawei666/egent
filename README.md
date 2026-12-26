@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.svg" alt="egent" width="480">
 </p>
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+[English](README.md) · [简体中文](README.zh-CN.md)
 
 **A lightweight Coding Agent written in Go.**
 
@@ -89,12 +89,13 @@ Full list in [`.env.example`](.env.example). MCP servers go in `~/.egent/mcp.jso
 
 - `kernel` assembles the service. `server/` implements the Connect services defined in `proto/egent/v2`.
 - `application/` coordinates execution, middleware and persistence. The kernel has [two core subdomains](docs/adr/0007-agent-conversation.md). `domain/agent/` manages sessions, turns, collaboration, model requests and tools. It uses `domain/conversation/` for history, token budgets and compaction. `infrastructure/` provides SQLite, model providers, tools, MCP and tracing.
+- `prompts/` holds the system instruction and runtime context the kernel renders; `config/` and `pkg/` are shared by the clients and the kernel.
 
 ## Reuse it, learn from it
 
 - **Reuse** the shared kernel from a new client by following `entry/cli/run.go`.
 - See [`docs/architecture.md`](docs/architecture.md) for package boundaries and interface ownership.
-- **Performance**: measurements live in [`docs/resource-usage.md`](docs/resource-usage.md).
+- **Performance**: the numbers behind the claim are under [Size and memory](#size-and-memory).
 
 ## Development
 
@@ -108,7 +109,6 @@ gofmt -l .
 
 - [`docs/architecture.md`](docs/architecture.md): how the kernel is put together today.
 - [`GLOSSARY.md`](GLOSSARY.md): the ubiquitous language shared by code, docs and tests.
-- [`docs/resource-usage.md`](docs/resource-usage.md): multi-process and long-session measurements.
 - [`AGENTS.md`](AGENTS.md): package responsibilities and delivery rules.
 
 ## License

@@ -8,6 +8,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	egentv2 "github.com/jiawei666/egent/proto/egent/v2"
 )
 
 // toolViewArguments 是 TUI 展示工具摘要所需的通用参数子集。
@@ -22,7 +24,7 @@ type toolViewArguments struct {
 	Glob string `json:"glob"`
 	// Target 是发送消息的目标 Agent。
 	Target string `json:"target"`
-	// ChildTurnID 是关闭子 Agent 的目标：子轮次标识、子会话标识或 all。
+	// ChildTurnID 是关闭子代理 的目标：子轮次标识、子会话标识或 all。
 	ChildTurnID string `json:"child_turn_id"`
 	// Name 是技能等按名称操作的请求参数。
 	Name string `json:"name"`
@@ -157,6 +159,10 @@ func (m *model) renderToolBody(current *block, width int, indent string) []strin
 	result := current.toolResult
 	bodyIndent := indent + strings.Repeat(" ", toolBodyInset(width))
 	bodyWidth := max(1, width-textToolBodyRightInset)
+	// 文件改动直接展示 diff：工具自己的输出只是一行「已替换」，看不出改了什么。
+	if changes := result.GetFileChanges(); len(changes) > 0 {
+		return m.renderFileChanges(changes, bodyWidth, bodyIndent)
+	}
 	content := strings.TrimRight(ansi.Strip(result.GetContent()), "\r\n")
 	if content == "" {
 		return nil
@@ -248,13 +254,31 @@ func (m *model) toolStatusGlyph(running bool, failed bool) (string, lipgloss.Sty
 	}
 }
 
-// toolRowMeta 返回工具行右侧的耗时。
+// toolRowMeta 返回工具行右侧的改动统计与耗时。
 func (m *model) toolRowMeta(current *block) string {
-	parts := make([]string, 0, 1)
+	parts := make([]string, 0, 2)
+	if added, removed := totalFileChangeLines(current.toolResult); added > 0 || removed > 0 {
+		parts = append(parts, m.theme.statAdd.Render(fmt.Sprintf("+%d", added))+" "+
+			m.theme.statRemove.Render(fmt.Sprintf("−%d", removed)))
+	}
 	if duration := toolDuration(current); duration != "" {
 		parts = append(parts, m.theme.faint.Render(duration))
 	}
 	return strings.Join(parts, m.theme.faint.Render(" · "))
+}
+
+// totalFileChangeLines 汇总一次工具调用的新增和删除行数。
+func totalFileChangeLines(result *egentv2.ToolResult) (int, int) {
+	if result == nil {
+		return 0, 0
+	}
+	added := 0
+	removed := 0
+	for _, change := range result.GetFileChanges() {
+		added += int(change.GetAddedLines())
+		removed += int(change.GetRemovedLines())
+	}
+	return added, removed
 }
 
 // toolGroupDuration 汇总一组工具块的累计耗时。

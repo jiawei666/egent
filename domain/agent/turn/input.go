@@ -36,7 +36,7 @@ type TurnInput struct {
 
 // HasDirectHumanInput 报告本轮新增输入里是否有直接人类消息。
 //
-// 只认来源为 user 的消息：目标续行、技能注入、子智能体报告、压缩摘要和 Agent
+// 只认来源为 user 的消息：目标续行、技能注入、子代理回报、压缩摘要和 Agent
 // 自己生成的提示即使采用 user 角色，也不代表有人在本轮做过决定。
 func HasDirectHumanInput(messages []convmessage.Message) bool {
 	for _, message := range messages {

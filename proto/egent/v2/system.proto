@@ -32,6 +32,10 @@ message GetInfoResponse {
   string working_directory = 6;
   string log_path = 7;
   repeated string capabilities = 8;
+  // build_id 标识服务进程的可执行文件；客户端据此发现由另一个构建启动的内核。
+  string build_id = 9;
+  // pid 是服务进程的操作系统进程号，用于提示用户停掉哪个进程。
+  uint32 pid = 10;
 }
 message ListModelsRequest {}
 message ListModelsResponse { repeated ModelInfo models = 1; ModelInfo current = 2; }

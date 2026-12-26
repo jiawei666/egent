@@ -93,6 +93,10 @@ const (
 	textTurnElapsedFormat = "%s · %s"
 	// textMoreLinesFormat 是输出被截断时的提示。
 	textMoreLinesFormat = "… %d more lines"
+	// textMoreFilesFormat 是文件改动超出上限时的提示。
+	textMoreFilesFormat = "… %d more files"
+	// textContextLinesFormat 是 diff 上方被折叠的上下文行提示。
+	textContextLinesFormat = "… %d context lines"
 )
 
 // 输入框上方待插入输入（steer）文案。

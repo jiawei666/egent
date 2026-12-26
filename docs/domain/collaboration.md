@@ -1,78 +1,31 @@
-# 07 多智能体协作（Agent Collaboration）
+# 多智能体协作（Collaboration）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+协作（Collaboration）连接父子会话与轮次：主智能体通过委派创建子代理会话与轮次，父子双方通过同一组工具投递消息与回报，并可以等待和回收子代理。领域规则在 `domain/agent/collaboration`，运行编排在 `application/collaboration`。
 
-## 边界与不变量
+## 领域规则
 
-按[子域地图](subdomain-map.md)、[上下文地图](context-map.md) 和 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)，协作（Collaboration）属于智能体子域，维护委派关系、消息寻址、报告投递、等待和回收规则。主 Agent 选择委派内容、核验证据并判断整体任务是否完成。会话管理负责创建、关闭，协议层维护客户端持有权，轮次编排负责接收任务、收件箱、取消和终态，Conversation 追加消息，目标管理校验[目标操作权限与额度](goal.md)。
+- 委派最多一层：`TurnInfo` 的 `CheckDelegation` 拒绝子代理轮次或已有父轮次的轮次，返回 `ErrRuntimeSubagentDepth`。
+- `CheckChildClose` 校验调用方必须是目标的父会话所属轮次，且不能操作自己；不满足时返回 `ErrRuntimeSubagentUnauthorized`。
+- `IsParentTarget` 把 `parent` 与 `main`（忽略大小写与首尾空白）识别为父会话地址，其余字符串按轮次标识处理。
+- `MessageSource` 根据发送轮次、其父轮次与目标轮次生成消息来源：发送轮次的父轮次就是目标时记为 `MessageSourceSubagent`（子代理回报），否则记为 `MessageSourceAgent`；同时写入用于溯源的父、子轮次标识。
+- `ClosesAll` 识别 `all`，表示关闭全部子会话；`SubagentEntry` 与 `SubagentCloseResult` 是列出和回收子代理的结果值。
+- 回报是发往父会话的消息，来源标为 `MessageSourceSubagent`；即使父轮次已结束，回报仍可投递到父会话。
 
-- **委派 Delegation** 将主 Agent 的任务交给独立子会话执行。现有产品只有 `main`、`sub` 两层。`ParentSessionID` 记录跨轮次、跨进程的直属会话关系，`ParentTurnID` 关联发起委派的轮次。用户在子会话手动开新轮可以没有父轮次，仍有父会话。
-- **报告** 是子 Agent 主动发送的消息。`prompts/subagent.go` 要求结束前调用 `send_message` 交最终报告。子轮次的最终回答不会自动转发，发送成功不证明对方已消费。父轮次结束、子任务结束、报告到达、子会话关闭是四件独立的事。
-- **消息来源** 由宿主构造。委派和父方指令使用 `agent`，子方向父方的报告使用 `subagent`。角色均可为 `user`，来源不能因此变为人类。只有报告的后续轮不获直接人类权限，也不消耗目标续行额度。消息上的父子轮次标识用于溯源，接收消息的新轮次有独立标识和终态。
+## 应用层编排
 
-## 现状与源码入口
+- `Collaboration` 共享内核 `runtime.State`，并注入会话用例与轮次用例；`StartSubagent` 创建 `AgentTypeSub` 子会话（`ParentSessionID` 指向父会话），在子会话中启动带 `ParentTurnID` 的子轮次并立即返回子轮次标识。
+- 子会话标题由 `subagentSessionTitle` 从任务提示生成；子轮次的事件与状态沿用普通轮次路径，父子关系由 `runtime.State` 的 `Children` 索引维护。
+- `SendMessageTo` 解析 `parent` 或 `main` 为父方向，否则按目标轮次投递；`sendToParent` 在父轮次仍在内存时按父轮次投递，父轮次已结束或进程重启后按父会话投递，`ParentTurnID` 只保留溯源意义。
+- `SendMessage` 校验目标会话存在且未关闭，然后经 `deliverToSession` 与 `dispatchToSession` 投递：目标轮次运行中进入收件箱，没有运行轮次时启动新轮次；`SendMu` 串行化“空闲则启动”的判断，避免同一会话并发产生多个后续轮次。
+- 消息来源中的父会话关系优先从 `ParentSessionID` 与子会话首条消息的来源记录恢复（`recoverParentTurnID`、`parentSessionIDOf`），不依赖可能已被回收的内存句柄。
+- `WaitChildren` 递归等待父轮次的所有后代轮次；`ListSubagents` 返回调用方会话下仍未关闭的子代理；`CloseSubagent` 支持子轮次标识、子会话标识或 `all`，仍有运行中轮次时默认拒绝，`force` 为真才先取消再关闭。
+- 关闭子会话只写入 `ClosedAt`，保留只追加的消息日志；进程重启后通过 `resolveSubagentSession` 仍可按子会话标识找回目标。
+- 工具入口包括 `SubagentTool`、`SendMessageTool`、`ListSubagentsTool` 与 `CloseSubagentTool`；会话边界见[会话](session.md)，轮次接受与后续启动见[轮次](turn.md)，目标见[目标管理](goal.md)。
+- 内核装配时主智能体工具表包含全部协作工具，子代理工具表只保留编码、技能与 `send_message`；见 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)、[ADR 0002](../adr/0002-turn-acceptance.md) 与[子域地图](subdomain-map.md)。
 
-| 入口 | 负责的行为 |
-| --- | --- |
-| `kernel/tools.go` 的 `newToolRegistries`、`prompts/subagent.go` | 主 Agent 注册 `subagent`、`list_subagents`、`close_subagent`，双方共享 `send_message`。子 Agent 无再次委派、清单和目标工具。 |
-| `application/collaboration/collaboration.go` 的 `StartSubagent`、`WaitChildren` | 按 `caller.TurnID` 查父句柄，拒绝已有父轮次的调用者。先建独立子会话，再用脱离调用方取消信号的上下文起轮。等待使用进程内父子轮次索引。 |
-| 同文件的 `SendMessageTo`、`sendToParent`、`SendMessage`、`deliverToSession`、`dispatchToSession` | 解析地址、构造来源、检查关闭状态、按目标会话选择投递方式。`sendMu` 串行化多个发送方的查运行轮和启动操作。 |
-| `application/turns/turn_start.go` 的 `Turns.StartTurn`、`turn.go` 的 `Enqueue` 和 `handleTurnFinished`、`application/agent/react.go` | 注册父子索引、收取下一步输入、在成功收尾时处理未消费输入。`session.go` 的 `AppendTurnMessages` 仅更新缓存。 |
-| `application/sessions/session_tree.go`、`subagent.go` 的 `ListSubagents` 和 `CloseSubagent`、`infrastructure/sqlite/session.go` | 从会话关系恢复列表，用本进程句柄补充轮次状态。`ListChildren` 过滤已关闭子会话，`Close` 标记 `closed_at`，保留历史。 |
+## 约束与持久化边界
 
-### 寻址、来源与权限（现状）
-
-| 输入 | 路由与限制 |
-| --- | --- |
-| `target=parent` 或 `main` | 忽略大小写与首尾空白。发送轮次句柄带父轮次标识时直接按该标识发送。缺少该关联时，查发送方会话的 `ParentSessionID`，无父会话拒绝。若父会话有句柄，取最近轮次用于溯源。无句柄时从子会话历史找首个非空 `Source.ParentTurnID`，找不到也可按父会话投递。 |
-| `target=<轮次 ID>` | 必须命中当前进程的轮次句柄，用它定位会话。直接指向发送者的父轮次时来源为 `subagent`，父标识为目标、子标识为发送轮次。其他情况为 `agent`，父标识为发送轮次、子标识为目标。当前不校验双方直属关系。已关闭目标拒绝投递。 |
-| `close_subagent.child_turn_id` | 接受本进程子轮次 ID、子会话 ID 或 `all`。关闭要求目标为调用者会话的直属子会话，拒绝自身与其他会话的孩子。同一父会话的后续轮次可回收先前委派的子会话。 |
-
-### 投递、等待与状态（现状）
-
-1. **运行中**。即使地址是旧轮次，也优先向该会话当前运行轮的 `InboxNextStep` 入队。Agent 在下一次推理前消费并追加历史，发布 `EventInputInjected`。若正常收尾时未消费，则先合并遗留下一步和下一轮输入，优先于目标续行。
-2. **空闲**。没有运行轮或入队失败时尝试启动后续轮。`EventTurnStarted` 带新增消息。向已结束的父轮次回报不改变旧终态。向空闲子会话追发指令时沿用目标轮的父轮次关联。投递启动的轮次脱离发送方取消信号。
-3. **等待**。`WaitChildren` 对指定父轮次的当前子轮次集合取快照，逐个等待并递归，遇到等待错误立即返回。父轮次自己的 `Wait` 不承担此工作。当前等待不覆盖快照后才加入的轮次，也无法跨进程恢复等待。
-4. **列出与回收**。`SessionTree` 从子会话最多向上找一层，返回根及未关闭子会话，根可已关闭。主 Agent 的列表显示最近轮次 ID 和状态，运行优先，重启后无句柄时两者可空。子轮次结束不会自动关闭会话。默认关闭运行中子会话返回单项 `Error`，`force` 先请求取消再关闭，可能丢失尚未发出的报告。`all` 逐项返回，单项失败不阻断其他项，无目标返回空数组。
-
-## 应用用例与已确认改造
-
-遵循 [ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md)。由面向模型的工具适配器传入可信调用方身份和参数。应用层协调会话与轮次，智能体的协作规则判断关系、寻址与回收资格。下面的接受路径都已走实现好的统一接受事务（`TurnAcceptor.AcceptTurn`，见[轮次规格](turn.md)）。
-
-1. **委派任务**。校验非空任务、调用身份和层级，建立直属子会话及委派关系，交轮次编排接受带 `agent` 来源的任务。返回 `child_turn_id` 和状态，无需等待完成。接受事务保证序号、轮次与新增输入一致，提交后启动执行器。
-2. **发指令或交报告**。校验地址与非空正文，解析会话和来源。运行中交收件箱，空闲或正常收尾有遗留输入时交统一轮次接受路径。已记录输入不重复写。拒绝或提交失败不留下孤立轮次或输入，接受后启动失败保留失败记录及原输入。
-3. **观察与等待**。分别提供会话树、未关闭子会话和按父轮次等待的能力。明确查询对象和时间范围。按 [ADR 0005](../adr/0005-connectrpc-clients.md)，未来客户端断开不隐式取消已接受轮次，重连应能查到已结束轮次的终态。
-4. **回收**。解析目标集合，逐个校验直属关系与运行状态，经轮次编排执行显式取消，经会话管理关闭。保留逐项结果与历史，关闭后不得重新接受发给该会话的任务。
-
-## 测试矩阵
-
-以下为迁移前 COL-01…18 的分项证据。COL-08 的父子工具表见 `kernel/tools_test.go`。`Test批量回收只重试忙碌子会话且重开保留独立历史` 同时覆盖两次委派的首条输入来源、父轮次和 COL-15 的批量关闭、重试、重开历史。COL-10 断言报告轮的 `GoalTurn=0` 与输入来源 `subagent`，COL-16 覆盖重启后重新查询会话树。见[验收证据](../refactoring/evidence.md#多智能体协作)。当前寻址与来源规则见 `domain/agent/collaboration/collaboration.go`。
-
-“现状”用于刻画当前接口行为，“共识”指已确认的接受与恢复要求（已由接受事务与启动恢复实现）。领域测试构造会话关系和轮次快照，应用测试用可控执行器与收件箱。集成测试使用迁移后的临时 SQLite，共用历史仓储，先订阅再启动，用屏障控制下一步及收尾时点。并发场景加跑竞态检测。
-
-| ID | 层次与依据 | 前置与操作 | 可观察断言 |
-| --- | --- | --- | --- |
-| COL-01 | 领域 · 现状 | 主轮次和已带父轮次的子轮次分别请求委派 | 主轮次可委派，子轮次返回 `ErrRuntimeSubagentDepth`，无孙会话 |
-| COL-02 | 领域 · 现状 | 父发子、子发父、无父会话发 `main` | 前两者分别为 `agent`、`subagent`，父子标识方向一致，第三者未授权 |
-| COL-03 | 领域 · 现状 | 父会话第二轮请求关闭第一轮创建的孩子，再尝试关闭自身和其他父会话的孩子 | 只有直属子会话通过归属校验 |
-| COL-04 | 领域 · 现状 | 分别给出运行、空闲、已关闭目标，判断投递 | 依次为下一步收件箱、请求新轮、拒绝投递 |
-| COL-05 | 应用 · 现状 | 工具提交空任务、空地址、空消息，另用未知轮次委派或发送 | 返回工具错误或 `ErrRuntimeTurnNotFound`，无子会话、新轮次或入队消息 |
-| COL-06 | 应用 · 现状 | 子执行器阻塞，主 Agent 委派后结束，随后放行子执行器 | 工具已返回子轮次 ID 和状态，父可独立结束，子仍能运行，未主动发送的最终回答不出现在父历史 |
-| COL-07 | 应用 · 现状 | 已登记子轮次后调用 `WaitChildren`，分别正常放行、令子失败、取消等待上下文 | 正常路径在子完成后返回，失败或取消返回相应错误，取消等待本身不取消子任务 |
-| COL-08 | 跨域集成 · 现状 | 检查双方工具表，发起两次委派并读取历史 | 仅主方有委派、列表、关闭工具，双方可发送。两个子会话和轮次各自独立，父会话 ID 相同，首条输入带发起轮次 ID 与 `agent` 来源 |
-| COL-09 | 跨域集成 · 现状 | 目标会话已进入新一轮，按旧轮次 ID 发送指令，在下一步前放行 | 当前轮仅收到一次指令，历史追加一次并出现 `EventInputInjected`，没有额外轮次 |
-| COL-10 | 跨域集成 · 共识 | 父轮次结束且会话空闲，子方分别用 `parent`、`main` 回报 | 父旧终态不变，新轮的开始事件带报告，历史来源为 `subagent`，`DirectHuman=false`、`GoalTurn=0` |
-| COL-11 | 存储集成 · 现状 | 重建 Manager，手动开启无父轮次关联的子会话新轮，父无句柄，发送 `parent` | 按持久化父会话投递，报告记录当前子轮次与历史可恢复的父轮次，旧轮次 ID 直接寻址仍报找不到 |
-| COL-12 | 跨域集成 · 共识 | 父有可续行目标，最后一步之后子报告入队，父正常收尾 | 遗留报告进入普通后续轮并仅落库一次，未扣目标额度，无重复注入事件 |
-| COL-13 | 并发集成 · 现状 | 两名子 Agent 同时向空闲父会话发送不同报告，首个新轮保持运行再消费 | 只有一个新轮，初始输入与下一步合计两份报告，按消息 ID 核对各出现一次 |
-| COL-14 | 跨域集成 · 现状 | 对运行中直属子会话先默认关闭，再 `force`，随后向其投递 | 首次结果 `Closed=false` 且有单项错误，强制关闭前状态为运行中，子轮取消，后续投递返回 `ErrRuntimeSubagentClosed` |
-| COL-15 | 存储集成 · 现状 | 一闲一忙两个孩子，执行 `all`，待忙者完成后重试，再对空集执行 | 首批一成一拒，第二批仅剩一个，最后返回空数组。重开库后已关闭项不在列表，原始消息可读 |
-| COL-16 | 存储集成 · 现状 | 由子查询会话树，再重启并由主查询子列表，按子会话 ID 关闭 | 树含根及未关闭兄弟，重启后列表可见但无本地轮次状态，按会话 ID 可关闭 |
-| COL-17 | 跨域集成 · 共识 | 对委派或空闲报告触发的新轮分别注入接受写入失败和提交后启动失败 | 前者无新增序号、轮次或输入且执行器未启动，后者重载得到失败轮次及唯一一份初始输入 |
-| COL-18 | 应用 · 现状 | 已知另一个父会话下的开放子轮次 ID，依次发送和请求关闭 | 当前发送路径允许投递，关闭路径返回 `ErrRuntimeSubagentUnauthorized`，会话保持开放 |
-
-## 待决与兼容风险
-
-- 按轮次发送允许跨委派关系，关闭限制更严。若收紧发送范围，会影响现有跨会话协作。远程暴露前需明确授权边界。当前委派入口检查父轮次字段，直接调用时如何处理没有该字段的手动子轮次也需确认。
-- 运行中发送成功仅代表入队。接收轮失败、取消或进程退出时未消费报告是否补投，等待是否纳入后来新增的子轮次，需要明确交付和等待范围。当前不能承诺持久送达或自动重发。
-- 建子会话和接受首轮目前分步执行。首轮被拒后是否保留空子会话、关闭与投递并发时如何协调、持久化轮次上线后是否允许按旧轮次 ID 直接寻址，均需确认再改，避免扩大事务或改变可见列表。
+- 子会话不自动关闭，回收由模型显式调用 `close_subagent` 触发；仍有运行中的轮次时拒绝关闭，避免丢掉尚未发出的回报。
+- 父子关系只保存为会话与消息事实：`ParentSessionID` 用于会话树与回收归属，消息来源中的父、子轮次标识用于溯源；内存索引只是本进程的加速结构。
+- 父子会话共享同一内核实例与数据目录，并发消息投递由 `dispatchToSession` 统一决定是注入当前轮次还是启动后续轮次。
+- 进程重启后 `ListSubagents` 仍按会话清单列出子会话；只有本进程存在对应句柄时轮次状态才有值。

@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.svg" alt="egent" width="480">
 </p>
 
-[English](README.md) · 简体中文 · [日本語](README.ja.md)
+[English](README.md) · 简体中文
 
 **用 Go 写的轻量级 coding agent。**
 
@@ -89,12 +89,13 @@ go run .
 
 - `kernel` 装配模型、工具、MCP、日志和存储，`server/` 实现 `proto/egent/v2` 定义的 Connect 服务。
 - `application/` 协调执行、中间件与持久化。内核有[两个核心子域](docs/adr/0007-agent-conversation.md)。`domain/agent/` 负责会话、轮次、协作、模型请求与工具，使用 `domain/conversation/` 提供的历史、预算与压缩能力。`infrastructure/` 提供 SQLite、模型、工具与观测等实现。
+- `prompts/` 放内核渲染的系统指令与运行时上下文；`config/`、`pkg/` 由客户端与内核共用。
 
 ## 当框架用、当范本读
 
 - **复用**：参照 `entry/cli/run.go` 编写新客户端，接入共享内核。
 - 分层和接口归属见 [`docs/architecture.md`](docs/architecture.md)。
-- **性能**：实测数据见 [`docs/resource-usage.md`](docs/resource-usage.md)。
+- **性能**：实测数据见上文[体积与内存](#体积与内存)。
 
 ## 开发与验证
 
@@ -108,7 +109,6 @@ gofmt -l .
 
 - [`docs/architecture.md`](docs/architecture.md)：内核当前的整体结构。
 - [`GLOSSARY.md`](GLOSSARY.md)：代码、文档和测试共用的通用语言。
-- [`docs/resource-usage.md`](docs/resource-usage.md)：多进程与长会话实测。
 - [`AGENTS.md`](AGENTS.md)：目录职责与交付约定。
 
 ## License

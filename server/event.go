@@ -10,7 +10,9 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/jiawei666/egent/application/events"
+	agenttool "github.com/jiawei666/egent/domain/agent/tool"
 	agentturn "github.com/jiawei666/egent/domain/agent/turn"
+	"github.com/jiawei666/egent/domain/conversation/modelcontext"
 	egentv2 "github.com/jiawei666/egent/proto/egent/v2"
 	"github.com/jiawei666/egent/proto/egent/v2/egentv2connect"
 )
@@ -119,7 +121,9 @@ func sessionEvent(event agentturn.SessionEvent) *egentv2.SessionEvent {
 	}
 	switch event.Event.Type {
 	case agentturn.EventTurnStarted:
-		started := &egentv2.TurnStarted{Turn: turnInfoMessage(event.Info)}
+		started := &egentv2.TurnStarted{
+			Turn: turnInfoMessage(event.Info, event.Event.OccurredAt),
+		}
 		for index := range event.Event.NewMessages {
 			started.NewMessages = append(started.NewMessages, messageValue(event.Event.NewMessages[index]))
 		}
@@ -147,11 +151,7 @@ func sessionEvent(event agentturn.SessionEvent) *egentv2.SessionEvent {
 			completed.Message = messageValue(*event.Event.Message)
 		}
 		if usage := event.Event.Usage; usage != nil {
-			completed.Usage = &egentv2.Usage{
-				InputTokens:  uint64(usage.InputTokens),
-				OutputTokens: uint64(usage.OutputTokens),
-				TotalTokens:  uint64(usage.TotalTokens),
-			}
+			completed.Usage = usageMessage(*usage)
 		}
 		message.Payload = &egentv2.SessionEvent_ModelCompleted{ModelCompleted: completed}
 	case agentturn.EventModelRetry:
@@ -167,6 +167,10 @@ func sessionEvent(event agentturn.SessionEvent) *egentv2.SessionEvent {
 		message.Payload = &egentv2.SessionEvent_ContextCompacted{
 			ContextCompacted: compactionMessage(event.Event.Compaction),
 		}
+	case agentturn.EventContextCompactionFailed:
+		message.Payload = &egentv2.SessionEvent_ContextCompactionFailed{
+			ContextCompactionFailed: failureMessage(event.Event.Err),
+		}
 	case agentturn.EventToolStarted:
 		if event.Event.ToolCall != nil {
 			message.Payload = &egentv2.SessionEvent_ToolStarted{
@@ -175,46 +179,111 @@ func sessionEvent(event agentturn.SessionEvent) *egentv2.SessionEvent {
 		}
 	case agentturn.EventToolCompleted:
 		if event.Event.ToolResult != nil {
-			message.Payload = &egentv2.SessionEvent_ToolCompleted{ToolCompleted: &egentv2.ToolResult{
-				CallId:  event.Event.ToolResult.CallID,
-				Content: event.Event.ToolResult.Content,
-				IsError: event.Event.ToolResult.IsError,
-			}}
+			message.Payload = &egentv2.SessionEvent_ToolCompleted{
+				ToolCompleted: toolResultValue(*event.Event.ToolResult),
+			}
 		}
 	case agentturn.EventStepFailed:
 		message.Payload = &egentv2.SessionEvent_StepFailed{StepFailed: failureMessage(event.Event.Err)}
 	case agentturn.EventStepCompleted:
 		message.Payload = &egentv2.SessionEvent_StepCompleted{StepCompleted: &egentv2.StepCompleted{}}
 	case agentturn.EventTurnFailed:
-		message.Payload = &egentv2.SessionEvent_TurnFinished{TurnFinished: finishedTurn(event.Info, "failed")}
+		// 失败原因只在事件上，终态轮次要带着它，客户端才能不靠猜地展示原因。
+		finished := finishedTurn(event.Info, egentv2.TurnStatus_TURN_STATUS_FAILED, event.Event.OccurredAt)
+		finished.Failure = failureMessage(event.Event.Err)
+		message.Payload = &egentv2.SessionEvent_TurnFinished{TurnFinished: finished}
 	case agentturn.EventTurnCompleted:
-		message.Payload = &egentv2.SessionEvent_TurnFinished{TurnFinished: finishedTurn(event.Info, "completed")}
+		finished := finishedTurn(event.Info, egentv2.TurnStatus_TURN_STATUS_COMPLETED, event.Event.OccurredAt)
+		if result := event.Event.Result; result != nil {
+			if result.Usage.InputTokens != 0 || result.Usage.OutputTokens != 0 ||
+				result.Usage.TotalTokens != 0 {
+				finished.Usage = usageMessage(result.Usage)
+			}
+			finished.Model = result.Model
+			finished.FinalMessageId = result.Message.ID
+		}
+		message.Payload = &egentv2.SessionEvent_TurnFinished{TurnFinished: finished}
 	}
 	return message
 }
 
-// turnInfoMessage 用轮次身份构造协议轮次。
-func turnInfoMessage(info agentturn.TurnInfo) *egentv2.Turn {
+// turnInfoMessage 用轮次身份与开始时间构造协议轮次。
+func turnInfoMessage(info agentturn.TurnInfo, startedAt time.Time) *egentv2.Turn {
 	return &egentv2.Turn{
 		Id:           info.TurnID,
 		SessionId:    info.SessionID,
 		Sequence:     info.TurnSequence,
 		ParentTurnId: info.ParentTurnID,
 		Status:       egentv2.TurnStatus_TURN_STATUS_RUNNING,
-		StartedAt:    nil,
+		StartedAt:    timestamp(startedAt),
 	}
 }
 
 // finishedTurn 构造终态轮次。
-func finishedTurn(info agentturn.TurnInfo, status string) *egentv2.Turn {
-	turn := turnInfoMessage(info)
-	switch status {
-	case "completed":
-		turn.Status = egentv2.TurnStatus_TURN_STATUS_COMPLETED
-	case "failed":
-		turn.Status = egentv2.TurnStatus_TURN_STATUS_FAILED
-	}
+func finishedTurn(
+	info agentturn.TurnInfo,
+	status egentv2.TurnStatus,
+	endedAt time.Time,
+) *egentv2.Turn {
+	turn := turnInfoMessage(info, endedAt)
+	turn.Status = status
+	turn.EndedAt = timestamp(endedAt)
 	return turn
+}
+
+// toolResultValue 翻译一次工具执行结果，带输出分段与文件改动。
+func toolResultValue(result agenttool.ToolResult) *egentv2.ToolResult {
+	return &egentv2.ToolResult{
+		CallId:      result.CallID,
+		Content:     result.Content,
+		IsError:     result.IsError,
+		Parts:       resultPartsValue(result.ContentParts),
+		FileChanges: fileChangesValue(result.FileChanges),
+	}
+}
+
+// fileChangesValue 翻译工具产生的文件改动。
+//
+// diff 原样携带：客户端直接渲染统一 diff，不在内核里预先裁剪。
+func fileChangesValue(changes []agenttool.FileChange) []*egentv2.FileChange {
+	if len(changes) == 0 {
+		return nil
+	}
+	translated := make([]*egentv2.FileChange, 0, len(changes))
+	for _, change := range changes {
+		translated = append(translated, &egentv2.FileChange{
+			Path:         change.Path,
+			Kind:         fileChangeKindValue(change.Kind),
+			UnifiedDiff:  change.UnifiedDiff,
+			AddedLines:   int32(change.AddedLines),
+			RemovedLines: int32(change.RemovedLines),
+		})
+	}
+	return translated
+}
+
+// fileChangeKindValue 翻译文件改动种类。
+func fileChangeKindValue(kind agenttool.FileChangeKind) egentv2.FileChangeKind {
+	switch kind {
+	case agenttool.FileChangeAdded:
+		return egentv2.FileChangeKind_FILE_CHANGE_KIND_ADDED
+	case agenttool.FileChangeUpdated:
+		return egentv2.FileChangeKind_FILE_CHANGE_KIND_UPDATED
+	case agenttool.FileChangeDeleted:
+		return egentv2.FileChangeKind_FILE_CHANGE_KIND_DELETED
+	default:
+		return egentv2.FileChangeKind_FILE_CHANGE_KIND_UNSPECIFIED
+	}
+}
+
+// usageMessage 翻译一次模型调用的 token 用量。
+func usageMessage(usage modelcontext.LLMUsage) *egentv2.Usage {
+	return &egentv2.Usage{
+		InputTokens:       uint64(usage.InputTokens),
+		OutputTokens:      uint64(usage.OutputTokens),
+		TotalTokens:       uint64(usage.TotalTokens),
+		CachedInputTokens: uint64(usage.CachedInputTokens),
+	}
 }
 
 // failureMessage 构造协议失败详情。

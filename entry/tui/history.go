@@ -115,7 +115,7 @@ func (m *model) restoreUserMessage(message *egentv2.Message) {
 	m.addUserBlock(display, meta)
 }
 
-// addInjectedMessage 把子 Agent 或 Agent 注入的消息显示为提示块。
+// addInjectedMessage 把子代理 或 Agent 注入的消息显示为提示块。
 //
 // 直接用户输入已经在提交时显示，这里只处理运行中才送达的非用户来源消息。
 func (m *model) addInjectedMessage(message *egentv2.Message) {
@@ -206,15 +206,11 @@ func (m *model) restoreToolMessage(
 		if callTurnID == "" {
 			callTurnID = turnID
 		}
-		toolResult := &egentv2.ToolResult{
-			CallId:  result.GetCallId(),
-			Content: result.GetContent(),
-			IsError: result.GetIsError(),
-		}
+		// 直接用协议结果：重建副本会把输出分段和文件改动漏掉。
 		toolBlock := m.ensureToolBlock(callTurnID, call)
 		toolBlock.running = false
 		toolBlock.finishedAt = createdAt
-		toolBlock.toolResult = toolResult
+		toolBlock.toolResult = result
 		toolBlock.revision++
 	}
 }

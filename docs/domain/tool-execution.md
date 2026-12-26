@@ -1,51 +1,32 @@
-# 06 工具执行（Tool Execution）
+# 工具执行（Tool Execution）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+工具执行负责把模型在一个步骤中提出的工具调用变成有序、受控的执行与结果：领域定义工具描述、结果与并发分批规则，应用层注册表负责查找和调用，`application/agent` 负责步骤内调度、异常隔离与结果排序。
 
-## 边界与共识
+## 领域值对象与规则
 
-工具执行规则属于[智能体（Agent）](context-map.md)。输入是[智能体执行](agentloop.md)允许执行的本步有序调用，输出是按原调用顺序排列的成功或失败结果。调度负责查找、并发安全判断、独占、故障隔离和排序。是否纠错、是否收尾由智能体执行决定。
+- `ToolDefinition` 是提供商无关的工具描述，包含 `Name`、`Description` 与 JSON Schema 形式的 `InputSchema`。
+- `ToolResult` 是一次调用的结果，包含 `CallID`、`Content`、`ContentParts`、`IsError` 与 `FileChanges`；`FileChange` 记录路径、`FileChangeKind` 与统一 diff，`FileChangeKind` 取 `FileChangeAdded`、`FileChangeUpdated`、`FileChangeDeleted`。
+- `Batches` 把一次步骤中的调用切成执行批次：只有相邻的并发安全调用进入同一批，独占调用各自成批；批次按原调用顺序给出下标区间，调用方据此回填结果，保证模型看到的顺序与提出顺序一致。
+- 同名同参调用逐次执行，不因重复而合并或跳过；并发安全判断只依赖工具能力，不在领域分批规则中重复判断。
 
-- 按[通用语言](../../GLOSSARY.md#工具)，工具调用（ToolCall）是模型提出的请求，工具结果（ToolResult）是反馈。一次执行（ToolExecution）关联当前调用及其结果。即使同名同参也逐项执行，用 `CallID` 关联。历史重载不能触发执行。
-- 智能体管理会话工具引用和调用身份。对话保留原始结果消息，决定模型可见份量。按 [ADR 0002](../adr/0002-turn-acceptance.md)，外部操作在轮次接受事务之外。
-- 按 [ADR 0004](../adr/0004-consumer-interfaces.md)，`application/tool` 声明工具调用接口。文件、Shell、MCP 等技术工具由基础设施实现。目标、清单和协作工具应携带来源与权限调用应用用例。`infrastructure/tools/goal.go`、`todo.go` 已改为经运行时用例读写（`*FromTool` 入口按调用方事实判权限），不再直接使用仓储；协作工具在 `application/collaboration/collaboration.go`。
+## 应用层端口与注册表
 
-## 现状与调用路径
+- `Tool` 是具体工具实现的接口：`Definition` 返回描述，`Execute` 按上下文与 JSON 参数执行，`IsConcurrencySafe` 同步判断本次调用能否并发。
+- `ToolExecutionContext` 传递内核身份与权限事实：`TurnID`、`SessionID`、`IsSubagent`、`ParentTurnID`、`WorkingDirectory`、`DirectHuman` 与 `GoalTurn`；依赖运行时的工具据此把子轮次关联到调用方，或把目标操作限定在直接人类轮次。
+- `ToolRegistry` 保持注册顺序并提供 `Register`、`Lookup`、`Has`、`Definitions`、`Refs`、`IsConcurrencySafe` 与 `Execute`；重名注册被拒绝，未知工具或并发安全判断出错时按独占处理，执行未知工具返回 `IsError` 结果。
+- 注册表没有内部锁：内核在所有同步工具注册完成后才启动 MCP 后台加载，并通过 `ToolReadiness` 在加载期间拒绝创建会话和启动轮次，避免读到半注册的集合。
+- 目标、清单与协作工具经应用用例写入：目标工具由 `application/goals` 实现，清单工具由 `application/turns` 实现，子代理、父子消息与回收工具由 `application/collaboration` 实现；工具适配器只解析参数并转换领域类型。
 
-1. **装配与恢复**　`kernel/tools.go` 的 `newToolRegistries` 组装主、子目录。主目录有目标、清单、启动和回收子智能体等能力，两者都有 `send_message`。同步注册后 `startMCPLoad` 后台补充 MCP。`application/tool/registry.go` 的 `ToolRegistry` 无锁，使用期间保持稳定。`application/sessions/session_agent.go` 由 `buildSessionToolRegistry` 按会话引用顺序恢复，空种类或 `function` 可用，重复、缺失或不支持的引用告警并跳过。`newSessionAgent` 将恢复后的注册表交给工厂。
-2. **分组与调度**　`application/agent/react.go` 的 `toolCalls` 按助手分段顺序提取。`executeToolCalls` 同步调用无副作用的 `IsConcurrencySafe(arguments)` 得到安全标记，分批规则由 `domain/agent` 的 `Batches` 给出。只有连续的安全调用可并发。`executeParallelToolCalls` 用信号量限制同时执行数，`MaxParallelToolCalls` 为零默认 10，负值拒绝。整组结束后才执行独占项，独占项返回后才开始后续组。范围限于同一步，组内启动顺序不保证。
-3. **执行与身份**　`executeToolCall` 发 `EventToolStarted`，调用经 `WrapTool` 包装的 `toolCall`，再发带结果的 `EventToolCompleted`。中间件可能并发。`ToolExecutionContext` 携带会话、轮次、父轮次、智能体类型、工作目录、目标续行序号和 `DirectHuman`。后者只看起轮时 `NewMessages` 中是否有 `MessageSourceUser`，不随中途插话更新。
-4. **交回循环**　并行执行按下标回填。`reActTurn` 把同一步的结果按序合为一条 `RoleTool` 消息，逐段保存 `CallID`、文本、附加分段和 `IsError`。`FileChanges` 只用于观察。`AdmitToolResult` 生成模型可见副本。完整消息追加成功后循环才检查重复，进入下一步。
+## 步骤内调度与结果持久化
 
-| 条件 | 实际处理 |
-| --- | --- |
-| 具体工具策略 | `infrastructure/tools/bash.go` 仅参数解码成功且显式 `parallel: true` 才可并行。`read`、`grep` 可并行，`edit`、`write` 独占。`infrastructure/mcp/tool.go` 仅依据 `readOnlyHint` 放行并发。 |
-| 并发判断异常 | 未知工具、无注册表、判断 panic 一律独占。判断 panic 后仍尝试执行该工具。 |
-| 执行失败 | 无注册表返回 unavailable，查无名称返回 unknown。`toolCall` 捕获注册表执行期间同一协程的 panic。以上均为 `IsError=true`，与工具主动返回错误一样交给模型，调度不重试，其他调用继续。外层中间件 panic 不在该保护范围。 |
-| 结果写入失败 | 工具完成事件可先于失败发生。追加出错或返回消息数不符时发 `EventStepFailed` 并使轮次失败，外部副作用可能已发生。 |
-| 取消 | 取消后跳过尚未启动的同批和后续调用，等待已启动工具响应取消，按原顺序限时保存实际结果。无调用执行时不写空消息。 |
+- `ReActAgent` 的 `executeToolCalls` 先对每个调用查询一次并发安全，再用 `Batches` 分批；单调用批次顺序执行，并发批次由 `MaxParallelToolCalls`（默认 `defaultMaxParallelToolCalls`）限制并发数。
+- `toolCall` 从 `TurnContext` 构造 `ToolExecutionContext`，调用注册表并隔离工具 panic，把 panic 转换为带原 `CallID` 的错误结果；`executeToolCall` 在开始与结束时发出 `EventToolStarted` 与 `EventToolCompleted`，取消后尚未启动的调用被跳过。
+- 结果按调用下标回填，完成顺序不影响模型看到的顺序；`stepExecution` 的 `ExecuteTools` 把完整结果保存为 `RoleTool` 消息并保留每个 `CallID`，下一次推理只使用经 `AdmitToolResult` 裁剪后的副本。
+- 工具过程的执行、消息与事件与[智能体循环](agentloop.md)衔接；模型上下文对工具结果的截断规则见[模型上下文](modelcontext.md)。
+- 启用的工具集合与顺序在轮次使用期间保持稳定，会话工具引用按创建时的快照恢复；读取消息日志不会重新执行消息日志中的工具调用，相关边界见 [ADR 0004](../adr/0004-consumer-interfaces.md) 与[限界上下文地图](context-map.md)。
 
-## 测试矩阵
+## 结果关联与失败表达
 
-TOOL-01…12 曾通过测试，见[验收证据](../refactoring/evidence.md#工具调用调度)。
-
-验证时用通道控制工具进入和释放，以并发峰值和调用记录断言顺序。集成场景使用假模型、真实注册表、事件流和临时 SQLite。
-
-| ID | 层次 | 前置与操作 | 可观察断言 |
-| --- | --- | --- | --- |
-| TOOL-01 | 领域 | 注册 A、B，尝试注册 nil、空名和重名，改写返回定义的 schema | 三种非法注册均失败，重读定义及引用仍为 A、B，原 schema 不变 |
-| TOOL-02 | 领域 | 依次提交安全 A、B，独占 C，安全 D，令 B 先返回 | A、B 能重叠，A 释放前 C 未开始，C 释放前 D 未开始，结果按 A、B、C、D 排列 |
-| TOOL-03 | 领域 | 上限 2 投入 5 个安全调用，另测零值与负值 | 同时进入最多 2 个且均完成，零值用 11 个调用验证峰值 10，负值构造失败 |
-| TOOL-04 | 领域 | 在两个安全组间插入并发判断 panic、执行正常的工具 | 该项独占并执行一次，结果成功，前后组不跨越该项 |
-| TOOL-05 | 领域 | 逐项模拟未知名、执行 panic、主动报错、成功，另测无注册表 | 前三项和无注册表均为错误结果，成功项仍执行一次，结果保持原位 |
-| TOOL-06 | 领域 | 同一步给出三个同名同参且 `CallID` 不同的调用 | 三次均执行，结果按三个原标识对应，调度不去重 |
-| TOOL-07 | 集成 | 恢复含 B、缺失项、重复 B、非法种类、A 的引用，目录另有 C，历史已有调用 | 工厂收到 B、A，模型定义同序，历史未重新执行。存在引用但无工厂时构造失败 |
-| TOOL-08 | 集成 | 用真实 `bash` 工具判断缺省、非法 JSON、显式并行参数，构造有无只读提示的 MCP 工具 | 三次判断依次为独占、独占、可并行。MCP 仅只读提示为真时可并行 |
-| TOOL-09 | 集成 | 起轮仅含 `user` 角色的目标消息，随后插入人类消息，另开人类轮次。用工具回显身份 | 前轮插话前后 `DirectHuman` 均假，后轮为真，工作目录、会话和轮次与输入一致 |
-| TOOL-10 | 集成 | 两个并行工具逆序完成，一个返回超预算文本和文件变更，另一个返回错误 | 各调用开始早于完成。事件可逆序且带原结果，重载得到一条按调用顺序的完整工具消息，下一请求同序且长文本已裁剪，错误标记保留 |
-| TOOL-11 | 集成 | 工具写入可计数的外部记录，令结果追加失败或返回空切片 | 工具完成先于步骤失败和轮次失败，外部记录一次，没有下一模型请求或自动补执行 |
-| TOOL-12 | 集成 | 上限 1，首个并发调用阻塞，取消后释放 | 同批排队及后续批次未启动，保存已执行结果。调度前取消不写空消息 |
-
-## 待决
-
-后续模型请求如何处理没有结果的已跳过调用仍需核对。工具已经执行但结果写入失败时，如何对外标识这段执行事实仍需确认。恢复流程应保留历史不重放的约束。业务工具适配器已定：目标与清单在 `infrastructure/tools`、协作在 `application`，均经应用用例写入。
+- 调用与结果依靠 `CallID` 关联：事件流里的 `ToolCall` 与 `ToolResult`、消息日志里的 `ToolCallPart` 与 `ToolResultPart` 都使用同一标识。
+- 工具失败用 `ToolResult` 的 `IsError` 表达，失败结果照常写入消息日志并作为下一步反馈；工具 panic 也被隔离成错误结果，不终止整个进程。
+- 工具结果的 `ContentParts` 可携带图片或文档分段；完整内容保存在消息日志中，进入模型上下文前才按字节上限裁剪。

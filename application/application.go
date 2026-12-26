@@ -41,7 +41,7 @@ type Manager struct {
 	Goals *goals.Goals
 	// Events 订阅和广播会话事件。
 	Events *events.Events
-	// Collaboration 管理子 Agent 与跨会话投递。
+	// Collaboration 管理子代理 与跨会话投递。
 	Collaboration *collaboration.Collaboration
 	// ModelContext 估算与压缩会话上下文。
 	ModelContext *modelcontext.ModelContext

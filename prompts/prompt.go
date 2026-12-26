@@ -41,7 +41,7 @@ type SystemPromptOptions struct {
 	Goals bool
 	// Plan 表示包含清单工具章节；同样只有主 Agent 注册了 todo_write。
 	Plan bool
-	// Subagents 表示包含子 Agent 工具章节；只有主 Agent 注册了 subagent。
+	// Subagents 表示包含子代理 工具章节；只有主 Agent 注册了 subagent。
 	Subagents bool
 }
 

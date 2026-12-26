@@ -185,7 +185,7 @@ type fileLLMSettings struct {
 	// Model 是遗留的手写模型名；模板不再生成，仅在环境变量和本机选中记录
 	// 都没有值时作为启动初始值。
 	Model *string `json:"model,omitempty"`
-	// SubagentModel 是子 Agent 使用的模型，留空时跟随主 Agent 的当前模型。
+	// SubagentModel 是子代理 使用的模型，留空时跟随主 Agent 的当前模型。
 	SubagentModel *string `json:"subagent_model"`
 	// APIKey 是模型访问密钥。
 	APIKey *string `json:"api_key"`

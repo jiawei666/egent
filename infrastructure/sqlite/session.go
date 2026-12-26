@@ -39,7 +39,7 @@ type sessionRecord struct {
 	Title string `gorm:"column:title;not null;default:''"`
 	// WorkingDir 是会话创建时的工作目录快照。
 	WorkingDir string `gorm:"column:working_dir;not null;default:''"`
-	// ParentSessionID 是子 Agent 会话的父会话标识。
+	// ParentSessionID 是子代理 会话的父会话标识。
 	ParentSessionID string `gorm:"column:parent_session_id;not null;default:''"`
 	// AgentType 是会话绑定的 Agent 类型。
 	AgentType string `gorm:"column:agent_type;not null;default:''"`

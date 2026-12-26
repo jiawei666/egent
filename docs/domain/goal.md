@@ -1,73 +1,33 @@
-# 08 目标管理（Goal Management）
+# 目标管理（Goal Management）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+目标（Goal）属于智能体子域中的会话聚合，描述跨轮次持续推进的完成标准；一个会话同时最多有一个当前目标。领域规则在 `domain/agent/session`，首轮启动、目标续行与工具入口由 `application/goals` 编排，轮次结算决定下一步。
 
-## 边界与不变量
+## 目标聚合与状态
 
-按[子域地图](subdomain-map.md)，目标（Goal）属于智能体子域的[会话](session.md)聚合，独立于单个轮次的清单与执行结果。按[统一语言](../../GLOSSARY.md)与 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)，Agent 收集证据并提出完成或阻塞，目标管理校验权限、状态与续行资格。轮次编排处理会话占用、收件箱、启动与终态，Conversation 保留输入，Agent Loop 控制轮内步骤。子智能体报告可以作为证据，报告到达和单轮成功都不能自动完成目标。
+- `Goal` 保存 `SessionID`、`Objective`、`Status`、`TurnsStarted`、`MaxTurns`、`BlockedReason`、`Revision` 与创建、更新时间；`DefaultGoalMaxTurns` 是默认续行额度（64 轮）。
+- `GoalStatus` 有四种状态：`GoalActive` 允许目标续行，`GoalPaused` 暂停并保留额度，`GoalBlocked` 记录阻塞原因等待处理，`GoalCompleted` 表示完成。
+- `Session` 的目标方法包括 `SetGoal`、`PauseGoal`、`ResumeGoal`、`EditGoalObjective`、`CompleteGoal`、`BlockGoal` 与 `AcceptGoalTurn`；`Attemptable` 判断目标是否仍值得尝试续行，`BlockAtTurnLimit` 生成额度用尽后的阻塞状态。
+- 会话已关闭时 `SetGoal` 与 `AcceptGoalTurn` 被拒绝；活动或暂停目标不能被替换（`ErrRuntimeGoalInProgress`），终态目标可以替换并沿用版本；暂停只允许活动目标；恢复清空阻塞原因但不清零已用额度，已完成或额度用尽的目标不能恢复；阻塞只允许活动目标且必须有非空原因；完成不能重复。
+- `AcceptGoalTurn` 只在目标活动且 `TurnsStarted` 小于 `MaxTurns` 时递增 `TurnsStarted` 与 `Revision`；额度恰好用尽的最后一次仍可接受，已经用完返回 `ErrStorageGoalTurnLimit`，由调用方把目标标记为阻塞。额度在轮次接受事务内扣减，提交失败整体回滚。
+- 目标只描述完成标准，不保存计划与进度；轮次清单随轮次生效并在新轮次清空，见[轮次](turn.md)。
 
-- **当前目标 Goal** 属于一个会话，同一时刻最多一个。完成标准 `Objective` 跨轮保留。轮次清单 `TurnPlan` 归轮次编排，新轮从空清单开始。编辑标准不重置清单或已用额度。
-- **续行额度** 按正式接受的目标轮次计，包括第一次自动启动。必须满足 `0 ≤ TurnsStarted ≤ MaxTurns`。`GoalTurn` 表示本轮在目标中的序号，普通轮为 0。会话轮次序号、步骤数、模型重试次数均独立计量。
-- **续行资格** 需要当前目标处于 `active` 且尚有额度。正常收尾时先处理待投递输入，包括尚未消费的协作消息。失败、取消和关闭流程不应主动触发目标续行。暂停只停止后续自动推进，已接受的轮次仍有自己的生命周期。
+## 领域方法与仓储端口
 
-## 现状与源码入口
+- `Goals` 是目标生命周期的领域方法，持有 `GoalStore` 并可选读取 `SessionStore`：`Get`、`Pause`、`Resume`、`EditObjective`、`Complete`、`Block`、`Clear`、`Set`、`DeleteIfUnchanged` 与 `BlockAtLimit`。
+- `GoalStore` 定义 `Get`、`Create`、`Update`、`Delete` 与 `DeleteIfRevision`；更新以 `Revision` 做乐观并发校验，成功后递增版本，删除可按版本条件执行。
+- `GoalToolRequest` 携带调用方事实：`SessionID`、`DirectHuman` 与 `GoalTurn`；权限由内核按本轮真实输入与来源判断，工具不能自行声明直接人类输入。
 
-| 入口 | 实际行为 |
-| --- | --- |
-| `domain/agent/session/goal.go`、`infrastructure/sqlite/goal.go` 的 `GoalStore` | `goals` 以会话为主键。默认上限 64。创建版本 `Revision=1`，`Update` 按版本条件写并递增，旧版本报 `ErrStorageGoalStale`。`Delete` 不校验版本，缺失可重复删除。 |
-| `entry/tui/slash.go` 的 `runGoalAction` → `client` 的 Connect 客户端 → `server/goal.go` → `application/goals/goal.go` | `/goal` 查询、创建、编辑、暂停、恢复、清除。`CreateGoal` 经 `session.Goals.Set` 写入后尝试首轮，返回启动前读到的快照。`ResumeGoal` 只更新状态。 |
-| `kernel/host.go`、`kernel/tools.go`、`infrastructure/tools/goal.go` | 仅主 Agent 注册 `get_goal`、`create_goal`、`update_goal`。工具不再直写仓储：权限判定与写入由 `application/goals/goal_tool.go` 的 `*FromTool` 用例完成，创建后等本轮收尾。查询可并发，写操作独占。 |
-| `application/sessions/session.go`、`domain/agent/turn/input.go` 的 `HasDirectHumanInput`、`react.go` 的 `toolCall` | 应用层会给缺少来源的 `user` 角色补 `user` 来源。Agent 只检查开轮时 `NewMessages`，将 `DirectHuman` 与 `GoalTurn` 传入工具。中途插话不会重算本轮权限。 |
-| `application/turns/turn.go` 的 `handleTurnFinished`、`goal.go` 的 `startGoalTurn`、`turn_start.go` 的 `Turns.StartTurn` | 成功收尾先排空下一步、下一轮输入，无遗留时才尝试续行。`goalTurnPrompt` 每轮重新注入完成标准与当前次数/上限，角色 `user`、来源 `goal`，沿用会话及收尾轮次的父轮次关联。 |
+## 应用层续行与工具入口
 
-### 状态与来源权限（现状）
+- `application/goals` 的 `Goals` 提供 `Goal`、`PauseGoal`、`ResumeGoal`、`UpdateGoalObjective`、`ClearGoal`、`CreateGoal` 与 `StartNextTurn`，并实现 `CreateGoalFromTool`、`EditGoalObjectiveFromTool`、`CompleteGoalFromTool`、`BlockGoalFromTool`。
+- `CreateGoal` 先经领域方法写入目标，再调用 `startGoalTurn` 尝试首轮；会话忙时保留目标等待本轮结束后续行；首轮未被接受时由 `compensateGoalCreate` 按版本删除本次写入的目标，重试才不会看到陈旧目标；已被接受的首轮失败记在轮次记录上。
+- `startGoalTurn` 只在 `Attemptable` 为真时为下一轮生成 `goalTurnPrompt` 提示，并通过 `Starter` 的 `StartGoalTurn` 以 `TurnTriggerGoal` 启动轮次；若返回 `ErrStorageGoalTurnLimit`，由 `blockGoalAtLimit` 将目标标记为阻塞。
+- `Starter` 是目标用例依赖的轮次启动端口，由 `application/turns` 实现；轮次用例在结算后通过 `Resumable` 与 `PlanFinish` 决定是否调用 `StartNextTurn`。两个用例互相需要时在 `application` 装配阶段用 `SetStarter` 与 `SetGoals` 注入，避免包循环依赖。
+- 工具入口分别校验资格：创建与编辑完成标准要求 `DirectHuman`；完成与阻塞要求 `DirectHuman` 或 `GoalTurn` 非零，否则返回 `ErrRuntimeGoalForbidden`；资格不满足时不改变目标。
+- `goals` 在退出流程开始后不再目标续行；`application/agent` 以 `DirectHuman` 与 `GoalTurn` 构造工具执行上下文，装配根 `kernel` 只为主智能体注册目标工具。
+- 目标状态与轮次接受的关系见 [ADR 0002](../adr/0002-turn-acceptance.md)，会话聚合见[会话](session.md)，子域划分见[子域地图](subdomain-map.md)，业务权限由 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md) 约束，用例端口见 [ADR 0009](../adr/0009-application-use-case-packages.md)。
 
-工具需要会话，拒绝 `sub`。直接人类输入指本轮新增输入中至少一条 `Source.Kind=user`。仅有历史人类消息、`agent`、`subagent`、`goal`、`compaction` 或 `skill` 均不授予该权限。宿主生成的输入必须显式填来源，工具参数不能自行声明权限。客户端直接操作与模型工具分别保留调用渠道。
+## 状态转换要点
 
-| 动作 | 条件与结果 |
-| --- | --- |
-| 查询、创建 | 查询缺失返回空。创建要求去空白后标准非空，初始 `active`、已用 0。工具创建要求直接人类输入，已有任意目标均冲突。客户端拒绝替换 `active`、`paused`，可替换 `blocked`、`completed` 并重置额度。 |
-| 编辑、清除 | 编辑要求目标存在且标准非空，工具还要求直接人类输入。当前各状态均可编辑。清除由客户端删除当前目标。 |
-| 暂停、恢复 | 客户端仅可暂停 `active`，转 `paused`。恢复拒绝 `completed` 或额度已尽，其余转 `active` 并清空阻塞原因，包括已处于 `active` 的情况。 |
-| 完成、阻塞 | 工具要求直接人类输入或 `GoalTurn` 非零。`complete` 拒绝重复完成，其他状态可转 `completed`。`blocked` 只允许 `active` 且原因非空，转 `blocked`。普通报告轮无法据此改目标。 |
-| 达到上限 | 用完最后一次仍可在该轮完成目标。下次尝试续行若触发 `ErrStorageGoalTurnLimit`，`blockGoalAtLimit` 再写 `blocked` 与上限原因。 |
-
-## 应用用例与已确认改造
-
-按[数据所有权](context-map.md)、[ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md) 实施。目标与清单的写入只经应用用例：工具适配器交出 `GoalToolRequest`（会话、直接人类输入、目标续行序号）后，权限、领域转换与落库都在运行时完成。目标续行额度只在接受事务内复核并扣减（`TurnAcceptor.AcceptTurn`），忙、已关闭或提交失败都不扣次；单会话单轮由运行时内存名额保证，并发续行只有一个能提交。此前“`BeginTurn` 先扣额度再启动”的缺口已封闭，旧接口 `GoalRepository.BeginTurn`因没有生产调用方已删除。第 1 条的“移除工具直写路径”已完成，工具与人类入口共享行为、分别验证资格，见[验收证据](../refactoring/evidence.md#q61-写入责任归位本轮)。
-
-1. **查看与变更目标**。客户端、模型工具分别适配输入，传递可信会话、角色和来源。应用层加载当前目标，调用领域行为并按版本保存，由适配器将失败映射成客户端错误或 `ToolResult.IsError`。移除工具直写路径，保留两种创建入口的触发时机。目标写入成功与首轮接受分别判断。
-2. **选择后续工作**。轮次编排根据终态和待处理输入决定是否询问续行资格。目标管理提供标准、下一次序号及上限。轮次编排生成对应初始输入并走统一接受路径，不在资格查询时扣次。
-3. **接受目标续行**。应用层通过 `TurnAcceptor` 一次提交。短事务内复核目标仍可续行，保护并发条件，分配会话轮次序号、创建轮次记录、追加尚未记录的输入、扣一次额度。任一步失败整体回滚，提交后才启动 Agent Loop。接受后启动失败、模型失败、取消或中断都保留输入、执行事实和已用额度。
-
-## 测试矩阵
-
-已覆盖 GOAL-01…13、16；GOAL-14、15 分别由 TURN-10/COL-12（先后顺序已断言）与清单/压缩测试交叉覆盖，见[验收证据](../refactoring/evidence.md#目标管理)。
-
-“现状”用于迁移前刻画，“共识”用于验收已确认行为，其中的接受事务已实现。领域测试用固定状态，应用测试用可控执行器和提交替身，集成测试用迁移后的临时 SQLite、独立连接与同步屏障。跨域测试记录模型实际收到的输入及历史，不依赖真实供应商。
-
-| ID | 层次与依据 | 前置与操作 | 可观察断言 |
-| --- | --- | --- | --- |
-| GOAL-01 | 领域 · 现状 | 无目标，分别提交纯空白和带首尾空白的标准 | 前者拒绝，后者保存去空白标准、`active`、0/64 |
-| GOAL-02 | 领域 · 现状 | 有余额的活动目标暂停，再暂停、编辑、恢复 | 二次暂停失败，编辑仍暂停且计数不变，恢复后可续行 |
-| GOAL-03 | 领域 · 现状 | 活动目标用空原因、有效原因阻塞，再尝试阻塞和恢复 | 仅首次有效阻塞成功，阻塞期间不可续行，有余额时恢复清除原因 |
-| GOAL-04 | 领域 · 现状 | 有权限的调用方完成活动目标，再完成或恢复 | 首次完成后状态为 `completed`，后两次拒绝，无续行资格 |
-| GOAL-05 | 领域 · 共识 | 遍历无目标、四种状态及剩余 0、1 次，查询续行 | 仅活动且有余额可续，查询不改变计数 |
-| GOAL-06 | 领域 · 现状 | 主 Agent 分别在直接人类轮、目标轮、仅报告轮提交创建、编辑、完成、阻塞，使用各自合法初态 | 人类轮四项可用，目标轮仅完成和阻塞可用，报告轮全部拒绝，拒绝后原值不变 |
-| GOAL-07 | 应用 · 现状 | 已完成或阻塞，分别从工具与客户端创建新目标，再对活动或暂停目标重试 | 工具报冲突，客户端仅前两种状态可替换，新目标从零计，旧活动或暂停目标未被覆盖 |
-| GOAL-08 | 应用 · 共识 | 首轮接受返回忙、关闭、无会话或无效输入，或提交替身报错 | 无执行器调用，无新轮次、序号、输入和额度消耗 |
-| GOAL-09 | 存储集成 · 现状 | 同会话重复创建，再用同版本的两份快照依次编辑，重开库后清除两次 | 只保留一条，第二份更新报版本过期，重载为首份变更且版本加一，两次清除后查询为空 |
-| GOAL-10 | 存储集成 · 共识 | 读到可续行后另一连接暂停，随后提交旧请求 | 暂停状态保留，轮次、序号、输入、已用额度均无增量 |
-| GOAL-11 | 存储集成 · 共识 | 分别让接受事务中轮次写入、输入追加、额度更新失败，重开库核对 | 整组写入回滚，下次成功接受使用紧邻序号，输入和扣次各一条事实 |
-| GOAL-12 | 跨域集成 · 共识 | 余额至少两次，同时尝试续行，阻塞首个已接受轮次的执行 | 同一会话只有一个新轮次、一条新目标输入、一次扣减，另一请求被拒绝 |
-| GOAL-13 | 跨域集成 · 共识 | 目标续行提交后分别模拟启动失败、模型失败、取消、进程中断 | 重载有相应失败、取消或中断记录，输入保留，均只计一次且不自动再开轮 |
-| GOAL-14 | 跨域集成 · 共识 | 活动目标正常收尾，分别遗留人类输入或子报告 | 优先开普通后续轮，输入只追加一次，`GoalTurn=0`，无需扣次，报告未获人类权限 |
-| GOAL-15 | 跨域集成 · 共识 | 首轮有清单，正常结束后经过历史压缩再续行，模型重试后完成目标 | 新轮清单为空，模型仍见完整标准与正确序号，来源 `goal`，重试不多扣，完成后无下一轮 |
-| GOAL-16 | 跨域集成 · 现状 | 最后一次续行正常结束仍活动且无遗留输入 | 下次尝试写入 `blocked` 和上限原因，不开超额轮次，恢复被拒绝 |
-| GOAL-17 | 跨域集成 · 现状 | 历史含人类消息，本轮仅显式非人来源的 `user` 角色，另测混入一条新的人类输入及子 Agent 注册表 | 前者创建被拒，后者主 Agent 可创建，子 Agent 没有目标工具，直接调用也被拒 |
-
-## 待决与兼容风险
-
-- `blocked` 转 `completed` 目前会残留阻塞原因，与 `domain/agent/session/goal.go` 的字段约定冲突。建议确认允许的完成前态及清理规则，再决定旧快照如何展示。已完成目标仍能编辑、两个入口替换规则不同，统一会改变现有操作结果。
-- 恢复空闲目标是否立即开轮、中途人类插话是否提升当轮工具权限、客户端是否允许对子会话建目标，均需单独确认。增加即时触发可能额外消耗额度，扩大权限会改变自动轮的可写范围。
-- 清除再创建可能复用版本，旧目标轮也只带序号。如何拒绝旧轮对新目标的完成操作、如何防止上限回写覆盖并发替换，需结合目标身份与并发保护设计。先保留可复现场景，避免把旧行为固定为新契约。
+- 暂停、恢复、阻塞与完成都只改变目标状态，不修改正在运行或已结束的轮次；会话关闭不会删除已保存的目标。
+- 阻塞目标保留 `BlockedReason`，恢复时清空原因；完成不自动清空额度，清除目标由 `ClearGoal` 或 `Clear` 完成。

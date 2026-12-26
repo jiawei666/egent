@@ -28,6 +28,12 @@ const (
 	pasteStreamWindow = 400 * time.Millisecond
 	// errorToolOutputLines 是工具失败输出保留的展示行数，报错信息更值得看。
 	errorToolOutputLines = 12
+	// diffPreviewLines 是单个文件 diff 保留的行数。
+	diffPreviewLines = 10
+	// diffPreviewTotalLines 是一次工具调用里所有 diff 合计保留的行数。
+	diffPreviewTotalLines = 20
+	// diffRightGap 是 diff 色块右侧保留的空白列数。
+	diffRightGap = 8
 	// textToolGroupIndent 是批次内工具行的缩进。
 	textToolGroupIndent = "   "
 	// textToolRowLeftInset 是工具活动行左侧保留的空白列数。

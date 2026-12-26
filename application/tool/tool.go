@@ -9,7 +9,7 @@ import (
 
 // ToolExecutionContext 是工具调用可获得的 Runtime 身份信息。
 //
-// 只需要参数的工具可以忽略该值；子 Agent 启动器等依赖 Runtime 的工具用它把
+// 只需要参数的工具可以忽略该值；子代理 启动器等依赖 Runtime 的工具用它把
 // 子轮次关联到调用方。
 type ToolExecutionContext struct {
 	// TurnID 是当前轮次标识。
@@ -24,7 +24,7 @@ type ToolExecutionContext struct {
 	WorkingDirectory string
 	// DirectHuman 表示本轮新增输入里有直接人类消息。
 	//
-	// goal 续行、子 Agent 和压缩摘要都不算人类输入：它们可以驱动工作，
+	// goal 续行、子代理 和压缩摘要都不算人类输入：它们可以驱动工作，
 	// 但不能替人做会话级的决定。
 	DirectHuman bool
 	// GoalTurn 是当前轮次属于第几轮目标续行；0 表示不是续行轮次。

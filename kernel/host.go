@@ -78,7 +78,7 @@ type host struct {
 	models *modelChoice
 	// systemPrompt 是主 Agent 的稳定系统指令，包含 goal 章节。
 	systemPrompt string
-	// subagentPrompt 是子 Agent 的系统指令，不包含 goal 章节。
+	// subagentPrompt 是子代理 的系统指令，不包含 goal 章节。
 	subagentPrompt string
 	// runtimeContext 是宿主环境和 AGENTS.md 上下文。
 	runtimeContext string
@@ -86,7 +86,7 @@ type host struct {
 	runtimeContexts map[string]string
 	// runtimeContextMu 保护 runtimeContexts 的并发读写。
 	runtimeContextMu sync.Mutex
-	// contextConfig 是主/子 Agent 共用的上下文策略。
+	// contextConfig 是主/子代理 共用的上下文策略。
 	contextConfig modelcontext.Config
 	// summaryModel 为压缩摘要单独记录模型调用。
 	summaryModel model.LLM
@@ -302,7 +302,7 @@ func (a *host) runtimeContextFor(workingDirectory string) string {
 
 // agentModel 返回该 Agent 本轮使用的模型名和能力限制。
 //
-// 子 Agent 配置了独立模型时使用它，否则跟随主 Agent 当前选中的模型。
+// 子代理 配置了独立模型时使用它，否则跟随主 Agent 当前选中的模型。
 func (a *host) agentModel(subagentModel bool) (string, modelcontext.ModelLimits) {
 	name, limits := a.models.snapshot()
 	if subagentModel {
@@ -313,7 +313,7 @@ func (a *host) agentModel(subagentModel bool) (string, modelcontext.ModelLimits)
 	return name, limits
 }
 
-// newManager 创建主/子 Agent，注册工具和 subagent 入口，返回可用的 Runtime。
+// newManager 创建主/子代理，注册工具和 subagent 入口，返回可用的 Runtime。
 func (a *host) newManager(ctx context.Context) (*application.Manager, error) {
 	// 目标与清单工具经应用用例读写：工具不直接碰仓储，权限和领域规则在用例里。
 	manager := application.NewManagerWithRepositories(
@@ -321,7 +321,7 @@ func (a *host) newManager(ctx context.Context) (*application.Manager, error) {
 	)
 	// 工具加载期间由内核统一拒绝创建会话和启动轮次。
 	manager.SetToolReadiness(a)
-	// 主/子 Agent 的同步工具表一次注册完成，两张表故意不同（见 newToolRegistries）。
+	// 主/子代理 的同步工具表一次注册完成，两张表故意不同（见 newToolRegistries）。
 	registries, err := newToolRegistries(manager, a.skills)
 	if err != nil {
 		return nil, err

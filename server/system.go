@@ -32,6 +32,10 @@ type SystemInfo struct {
 	Capabilities []string
 	// MCP 返回当前工具加载状态；为空表示没有 MCP 服务器或状态未知。
 	MCP func() MCPStatus
+	// BuildID 标识启动本进程的可执行文件，供客户端发现不同构建的内核。
+	BuildID string
+	// PID 是本内核进程的操作系统进程号。
+	PID uint32
 }
 
 // MCPStatus 是工具加载的当前状态。
@@ -155,6 +159,8 @@ func (s *SystemService) GetInfo(
 		WorkingDirectory: s.info.WorkingDirectory,
 		LogPath:          s.info.LogPath,
 		Capabilities:     s.info.Capabilities,
+		BuildId:          s.info.BuildID,
+		Pid:              s.info.PID,
 	}), nil
 }
 

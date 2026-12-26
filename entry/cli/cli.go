@@ -45,6 +45,8 @@ func Run(
 			return true, nil
 		case "config":
 			return true, runConfigCommand(args[1:], stdout)
+		case "shutdown":
+			return true, runShutdownCommand(ctx, stdout)
 		default:
 			return true, fmt.Errorf("%w: unknown command %q; run egent --help", apperrors.ErrCLIUsage, args[0])
 		}
@@ -255,6 +257,7 @@ Usage:
   egent                        start the terminal UI
   egent -p [opts] "<prompt>"   run a single turn without the UI
   egent serve                  run the local Connect service (loopback only)
+  egent shutdown               stop the running kernel process
   egent config init            write the default config template
   egent --version              print the version
   egent --help                 show this help

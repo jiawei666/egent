@@ -13,7 +13,9 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/pkg/buildid"
 	"github.com/jiawei666/egent/proto"
+	egentv2 "github.com/jiawei666/egent/proto/egent/v2"
 )
 
 // 客户端与共享内核的握手参数。
@@ -35,29 +37,45 @@ const (
 // 服务器，加载期间 StartTurn 会返回「工具加载中」。交互式客户端要在加载期间就
 // 把界面显示出来，所以这里不阻塞；需要工具就绪后再启动轮次的入口（一次性命令）
 // 自己按 GetInfo 的 MCPLoading 等待。
+//
+// 已经在跑的内核若不是当前可执行文件启动的，先停掉它再启动本构建的内核：内核会
+// 脱离父进程继续驻留，不换掉的话改了代码也连在上一次构建的内核上，行为与源码不符。
 func Connect(ctx context.Context, cfg config.Config) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	addr := config.DefaultAddr()
-	if host, port, err := net.SplitHostPort(addr); err != nil || port == "" || !config.Loopback(host) {
-		return nil, fmt.Errorf("serve: invalid kernel address %q", addr)
+	addr, err := kernelAddr()
+	if err != nil {
+		return nil, err
 	}
 	c := New(nil, "http://"+addr)
-	if ready, err := probe(ctx, c); ready {
-		return c, nil
-	} else if err != nil && !unreachable(err) {
+
+	info, err := probe(ctx, c)
+	if err != nil {
 		return nil, fmt.Errorf("serve: kernel at %s is not usable: %w", addr, err)
 	}
+	if info != nil {
+		if buildMatches(info) {
+			return c, nil
+		}
+		if err := stopKernel(ctx, c, addr, info); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := startKernel(cfg, addr); err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(startupTimeout)
 	for {
-		if ready, err := probe(ctx, c); ready {
-			return c, nil
-		} else if err != nil && !unreachable(err) {
+		info, err := probe(ctx, c)
+		if err != nil {
 			return nil, fmt.Errorf("serve: kernel at %s is not usable: %w", addr, err)
+		}
+		// 数据目录锁保证只有一个内核：这里应答的就是刚启动的那个，或者并发的
+		// 另一个客户端抢先启动的同一个构建的内核。
+		if info != nil {
+			return c, nil
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf(
@@ -73,21 +91,108 @@ func Connect(ctx context.Context, cfg config.Config) (*Client, error) {
 	}
 }
 
-// probe 报告内核是否已就绪，并校验协议版本一致。
-func probe(ctx context.Context, c *Client) (bool, error) {
+// AttachRunningKernel 只连接已经在运行的内核，不启动新的，也不替换旧构建的内核。
+//
+// 停止内核（`egent shutdown`）与诊断旧内核要用它：否则新旧构建不一致时，连停掉
+// 它的入口都打不开。内核没有运行时返回 (nil, nil)。
+func AttachRunningKernel(ctx context.Context) (*Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	addr, err := kernelAddr()
+	if err != nil {
+		return nil, err
+	}
+	c := New(nil, "http://"+addr)
+	info, err := probe(ctx, c)
+	if err != nil {
+		return nil, fmt.Errorf("serve: kernel at %s is not usable: %w", addr, err)
+	}
+	if info == nil {
+		return nil, nil
+	}
+	return c, nil
+}
+
+// kernelAddr 返回并校验内核地址：只接受回环地址。
+func kernelAddr() (string, error) {
+	addr := config.DefaultAddr()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" || !config.Loopback(host) {
+		return "", fmt.Errorf("serve: invalid kernel address %q", addr)
+	}
+	return addr, nil
+}
+
+// probe 探测内核：就绪时返回它的信息，没有进程监听时返回 (nil, nil)。
+//
+// 协议版本不一致直接报错：那种内核连请求形状都可能不同，既不能换掉也不能继续用。
+func probe(ctx context.Context, c *Client) (*egentv2.GetInfoResponse, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	info, err := c.GetInfo(probeCtx)
+	response, err := c.system.GetInfo(probeCtx, connect.NewRequest(&egentv2.GetInfoRequest{}))
 	if err != nil {
-		return false, err
+		if unreachable(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	if info.ProtocolVersion != proto.ProtocolVersion {
-		return false, fmt.Errorf(
+	info := response.Msg
+	if info.GetProtocolVersion() != proto.ProtocolVersion {
+		return nil, fmt.Errorf(
 			"protocol mismatch: kernel speaks %q, client speaks %q",
-			info.ProtocolVersion, proto.ProtocolVersion,
+			info.GetProtocolVersion(), proto.ProtocolVersion,
 		)
 	}
-	return true, nil
+	return info, nil
+}
+
+// buildMatches 报告内核是不是当前可执行文件启动的。
+//
+// 任一侧给不出标识时不做判断：宁可照常连上，也不要因为取不到可执行文件信息挡住连接。
+func buildMatches(info *egentv2.GetInfoResponse) bool {
+	local := buildid.Self()
+	return local == "" || info.GetBuildId() == "" || info.GetBuildId() == local
+}
+
+// stopKernel 停掉由另一个构建启动的内核，并等它让出地址。
+func stopKernel(
+	ctx context.Context,
+	c *Client,
+	addr string,
+	info *egentv2.GetInfoResponse,
+) error {
+	_, err := c.system.Shutdown(ctx, connect.NewRequest(&egentv2.ShutdownRequest{
+		KernelInstanceId: info.GetKernelInstanceId(),
+	}))
+	if err != nil && !unreachable(err) {
+		return fmt.Errorf(
+			"serve: stop kernel built from another binary (pid %d): %w",
+			info.GetPid(), err,
+		)
+	}
+	deadline := time.Now().Add(startupTimeout)
+	for {
+		existing, err := probe(ctx, c)
+		if err != nil {
+			return fmt.Errorf("serve: kernel at %s is not usable: %w", addr, err)
+		}
+		if existing == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf(
+				"serve: kernel pid %d built from another binary did not exit in %s; "+
+					"stop it with `egent shutdown`",
+				info.GetPid(), startupTimeout,
+			)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(startupPoll):
+		}
+	}
 }
 
 // unreachable 报告错误是否只说明内核还没有开始监听。

@@ -1,54 +1,31 @@
-# 02 对话历史（Conversation History）
+# 对话（Conversation）
 
-> 施工期文档。本领域验收后把不变量并入[整体设计](../architecture.md)，删除本文，行为证据由测试承载。
+对话（Conversation）是内核的另一个核心子域：它管理消息与内容分段、只追加的消息日志、模型可见历史，以及预算、裁剪、压缩检查点和用量锚。领域包位于 `domain/conversation`，执行细节见[模型上下文](modelcontext.md)。
 
-## 边界与不变量（共识）
+## 消息与来源
 
-[对话（Conversation）](context-map.md)是核心子域，负责原始历史与[模型可见历史](modelcontext.md)。智能体决定轮次接受、输入投递、执行与纠错。应用层按对话规则追加记录并单独保存压缩检查点。
+- `Message` 是会话中的一条持久化消息，包含 `ID`、`SessionID`、`TurnID`、`TurnSequence`、`StepSeq`、会话内 `Sequence`、`Role`、`Parts`、`Source` 与创建时间。`Role` 取 `RoleSystem`、`RoleUser`、`RoleAssistant`、`RoleTool`，`Valid` 校验角色是否受支持。
+- `ContentPart` 是分段统一接口，`PartType` 标识分段类型；实现包括 `TextPart`、`ImagePart`、`DocumentPart`、`ToolCallPart`、`ToolResultPart`、`ReasoningPart` 与 `WebSearchPart`。`WebSearchPart` 的 `SourcesText` 生成便于展示的来源列表。
+- `MessageSource` 是宿主侧来源信息，不进入提供商请求线格式：`Kind` 取 `MessageSourceUser`、`MessageSourceAgent`、`MessageSourceSubagent`、`MessageSourceCompaction`、`MessageSourceSkill`、`MessageSourceGoal`，并带父、子轮次、检查点与技能名称。
+- 角色与来源分开判断：模型看到的 `user` 角色可能来自目标续行、技能注入、子代理回报或压缩摘要；只有 `MessageSourceUser` 才是直接人类输入，`HasDirectHumanInput` 据此判断本轮是否有人类决定。
 
-- [消息与历史](../../GLOSSARY.md#对话与上下文)　消息有独立 ID，归属一个会话。历史只追加，按会话内 `Sequence` 读取。`TurnID`、`TurnSequence` 标识所属轮次及其顺序，`StepSeq` 标记轮内步骤。时间、轮次序和事件序都不能代替消息序。
-- `Role` 表示模型协议角色。`Source` 记录宿主侧来源和追溯信息，不发给提供商。判断本轮直接人类输入看新增消息的 `Source.Kind == user`，目标续行、技能、子智能体报告、反馈与摘要即使使用 `user` 角色也不算。
-- `Parts` 保持原序。助手的一条消息可交错包含文本、推理和多个工具调用。结果另存为 `tool` 消息，可含多个结果分段，按 `CallID` 关联并保留失败标记、完整正文和附件。加载历史不会执行调用。会话关闭、模型裁剪或摘要均不改写原文。
+## 只追加的消息日志与模型可见历史
 
-## 现状与源码入口
+- `Messages` 是消息日志的领域方法，持有 `MessageStore`：`Append` 追加一批消息并返回补齐标识与序号后的副本，`List` 按会话内序号读取；`Persistent` 报告是否接入仓储。`MessageStore` 定义 `Append` 与 `List`，消息日志只追加，不删除或改写已有消息。
+- `Assign` 为一批输入补齐标识、创建时间和会话内序号，单条消息的序号在首条缺失时从存储读取起点后连续分配。
+- `VisibleMessages` 从原始消息和压缩检查点派生模型可见历史：采用创建时间最新的检查点，在其 `StartSequence` 处插入摘要消息，跳过 `EndSequence` 之前的范围，并过滤全部已有检查点的 `ShadowedMessageIDs`；原始 `Message` 不变。
+- 检查点由摘要消息、遮蔽范围与统计组成，保存于 `domain/conversation/modelcontext` 的 `Checkpoints`，不覆盖消息日志；其生成与预算规则见[模型上下文](modelcontext.md)。
 
-| 入口 | 当前行为 |
-| --- | --- |
-| `domain/conversation/message/message.go`、`domain/conversation/message/part.go`、`domain/conversation/history/history.go` | `Message`、`ContentPart`、`history.Assign`。消息追加与读取经 `history.Messages`（端口 `history.MessageStore`），执行器与用例都调它。模型可见历史由同包的 `VisibleMessages` 重建 |
-| `application/turns/turn_start.go` 的 `Turns.StartTurn`、`session.go` 的 `SessionMessagesWith`、`LoadSession` | 序号、轮次记录与初始输入由接受事务一次提交，不再分开写。`NewMessages` 仅含本轮新增，`Messages` 供模型使用。客户端加载走原始 `List` |
-| `application/agent/react.go` 的 `persistMessages`、`domain/agent/turn/input.go` 的 `HasDirectHumanInput` 与 `application/agent/notice.go` | 步前消费插话，记录助手、反馈、工具结果与收尾消息。`fullParts` 落库，`modelParts` 进入下一步。应用用例与执行器共用同一存储 |
-| `infrastructure/sqlite/message.go`、`lock.go` | `appendOnce` 在事务内分会话取最大序号，为未指定序号的消息递增分配，忙时整批重试。`List` 按序解码。`migrations/00002_create_messages.sql` 约束主键和会话内序号唯一 |
+## 跨包协作
 
-## 目标接口与用例
+- `application/sessions` 的 `Sessions` 持有 `Messages` 与 `Checkpoints`，用 `loadVisibleMessages` 与 `Reload` 从仓储重建模型可见历史，用 `SessionMessagesWith`、`MergeAcceptedInputs`、`AppendTurnMessages` 与 `RecordTurnResult` 更新内存缓存；`NormalizeMessages` 补齐归属、来源与时间。
+- 轮次接受事务把未记录的初始输入与轮次记录一起提交，提交成功后消息日志中才出现这些消息；执行阶段由 `application/agent` 经 `Messages` 的 `Append` 写入助手消息、纠错反馈与工具结果。
+- `application/modelcontext` 的 `ModelContext` 提供 `CompactSession` 与 `ContextEstimate`；`application/agent` 的 `prepareContext` 与 `persistCompaction` 在轮次内保存检查点并重新加载模型可见历史。
+- 协议层 `server` 的 `ConversationService` 只读：`ListMessages` 调用 `LoadSession` 返回原始消息并按序号分页，不应用压缩；`WatchEvents` 的首帧快照也读取会话事实。
+- 装配根 `kernel` 注入消息与检查点仓储；依赖方向为智能体使用对话提供的模型可见历史，对话不依赖智能体，见 [ADR 0007](../adr/0007-agent-conversation.md)、[ADR 0003](../adr/0003-kernel-layers.md) 与[限界上下文地图](context-map.md)。业务术语见[通用语言](../../GLOSSARY.md#对话与上下文)。
 
-按 [ADR 0003](../adr/0003-kernel-layers.md) 把消息规则迁入 `domain/conversation/`。以下签名表达能力，具体 Go 类型待实施时确定。由[消费方定义最小接口](../adr/0004-consumer-interfaces.md)，存储实现放基础设施层。
+## 序号与归属
 
-1. **接受初始输入**　应用层准备轮次归属和待追加消息，经 `TurnAcceptor` 一次提交序号分配、轮次记录、尚未记录的输入及适用的目标额度变更。复用 Conversation 的追加规则，避免独立提交 `Append`。提交后才启动循环，启动失败仍保留已接受输入。见 [ADR 0002](../adr/0002-turn-acceptance.md)。已实现：`application` 的 `Turns.StartTurn` 经 `TurnAcceptor.AcceptTurn` 一次提交，写失败整体回滚。
-2. **追加轮内事实**　`Append(消息批次) → 已分配身份与序号的消息或错误`。调用方使用返回值继续执行。应用层协调归属，追加本身不创建会话。已记录输入由用例识别，不能按正文去重。
-3. **恢复历史**　`List(会话 ID) → 有序原始消息或错误`。客户端读原文，准备推理的用例另取检查点重建可见消息。保留旧数据解码与现有客户端路径。
-
-## 验收清单
-
-[首个切片的测试证据](../refactoring/evidence.md)覆盖 CONV-01…04、06…10、12。CONV-05 和 CONV-11 依赖接受事务，已随 `AcceptTurn` 落地（见[当前状态快照](../refactoring/evidence.md#当前状态快照)）。
-
-持久化集成用临时 SQLite 文件跑真实 Goose 迁移，关闭重开后核对。
-
-| ID | 层次与场景 | 前置 | 操作 | 可观察断言 |
-| --- | --- | --- | --- | --- |
-| CONV-01 | 领域·正常 | 助手依次给出文本、推理、调用 A/B，B 失败 | 组装助手和结果消息 | 原分段顺序不变，结果独立，A/B 按 ID 对应，只有 B 标错 |
-| CONV-02 | 领域·边缘 | 旧历史有人类输入，新增为 `user` 角色的目标、技能、报告、反馈或摘要 | 判定直接人类输入，再加入显式人类来源 | 前者为假，后者为真，来源中的父子轮次标识保留 |
-| CONV-03 | 用例·正常 | 两条旧消息，新增一条输入，步骤间收到插话 | 运行两步并正常收尾 | 启动事件只带新增输入，插话在消费后出现一次，收尾只追加一次 |
-| CONV-04 | 用例·失败 | 消息写入替身拒绝保存工具结果 | 运行含调用的一步 | 步骤报错，未向模型发送未保存的结果，先前已保存的助手消息仍可读 |
-| CONV-05 | 用例·目标 | 一条已记录输入、一条同文新输入 | 接受轮次后让循环启动失败 | 旧 ID 只出现一次，新消息保留并关联失败轮次 |
-| CONV-06 | 持久化集成·正常 | 两会话交错写入，时间逆序，消息未分配序号 | 分批追加并重载 | 各会话从 1 独立递增，按序隔离，ID、轮次和步骤与返回值一致 |
-| CONV-07 | 持久化集成·兼容 | 旧库含空文本、图片 data URL、PDF、推理数据、搜索结果和带附件的失败结果 | 升级迁移并读取，再追加一轮 | 分段、JSON 语义、来源和附件无损，新序号接续，消息表无外键 |
-| CONV-08 | 持久化集成·失败 | 已有消息，批次第二项分别设置重复 ID、重复序号、空会话 ID、空分段指针 | 追加，再追加合法消息 | 每种错误均整批回滚，原文不变，合法消息取得原最大序号加一 |
-| CONV-09 | 持久化集成·边缘 | 同库双连接，同一会话 | 并发追加多批并短暂持写锁，另测空批次 | 锁在重试期内释放后无丢失、重复或批内乱序，空批次无新增 |
-| CONV-10 | 持久化集成·失败 | 临时库中一行分段类型未知或来源 JSON 损坏 | 加载会话 | 返回含消息 ID 的解码错误，不把残缺历史作为成功结果 |
-| CONV-11 | 跨域持久化集成·目标 | 目标续行可用 | 接受事务写入中途注入错误，再合法重试 | 首次轮次、输入、序号、额度均无变化且未启动循环，重试仅提交一次 |
-| CONV-12 | 跨域持久化集成·边缘 | 工具返回超长内容，随后压缩并关闭会话 | 重开库读取客户端历史 | 完整结果和调用仍在，原序不变，无摘要插入，工具执行次数不增加 |
-
-## 待决
-
-- `normalizeSessionMessage` 会把无来源的 `user` 输入补成人类来源。旧消息直接读取没有此补全。若收紧来源要求，先核对现有客户端和自动投递入口，避免改变权限判断。
-- 仓储接受显式正序号，只检查会话 ID 非空，未校验会话存在。是否限制外部指定序号、如何处理遗留孤立消息仍需确认。轮次接受必须独立校验会话资格。中断留下无结果调用时保留事实，后续推理如何处理由模型上下文策略决定。
+- `TurnSequence` 标识轮次在会话内的顺序，`Sequence` 标识消息在会话内的顺序，`StepSeq` 标识步骤在轮次内的顺序；它们互不替代，事件序号与投递序号也各自独立。
+- 消息标识由 `NormalizeMessages` 或 `Assign` 补齐，来源缺省只在 `RoleUser` 时记为 `MessageSourceUser`；补齐不改变已有角色、分段与来源。
+- 消息日志写入只经 `Messages` 的 `Append`，返回数量与输入不一致时视为仓储错误；`MessageStore` 的读取按会话内序号返回，不受压缩投影影响。

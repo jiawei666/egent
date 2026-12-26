@@ -99,6 +99,21 @@ func messageValue(message convmessage.Message) *egentv2.Message {
 			parts = append(parts, &egentv2.Part{Value: &egentv2.Part_ToolCall{
 				ToolCall: toolCallMessage(typed),
 			}})
+		case convmessage.ToolResultPart:
+			parts = append(parts, &egentv2.Part{Value: &egentv2.Part_ToolResult{
+				ToolResult: toolResultMessage(typed),
+			}})
+		case convmessage.ReasoningPart:
+			parts = append(parts, &egentv2.Part{Value: &egentv2.Part_Reasoning{
+				Reasoning: &egentv2.Reasoning{
+					Text:     typed.Content,
+					Provider: typed.Provider,
+				},
+			}})
+		case convmessage.WebSearchPart:
+			parts = append(parts, &egentv2.Part{Value: &egentv2.Part_WebSearch{
+				WebSearch: webSearchMessage(typed),
+			}})
 		}
 	}
 	return &egentv2.Message{
@@ -123,6 +138,63 @@ func toolCallMessage(call convmessage.ToolCallPart) *egentv2.ToolCall {
 		Name:          call.Name,
 		ArgumentsJson: string(call.Arguments),
 	}
+}
+
+// toolResultMessage 翻译一次工具执行结果。
+//
+// 历史消息里的结果只带模型可见内容：文件改动不进消息日志，所以没有 file_changes。
+func toolResultMessage(result convmessage.ToolResultPart) *egentv2.ToolResult {
+	return &egentv2.ToolResult{
+		CallId:  result.CallID,
+		Content: result.Content,
+		IsError: result.IsError,
+		Parts:   resultPartsValue(result.ContentParts),
+	}
+}
+
+// resultPartsValue 翻译结果追加的图片与文档分段。
+func resultPartsValue(parts []convmessage.ContentPart) []*egentv2.ResultPart {
+	if len(parts) == 0 {
+		return nil
+	}
+	translated := make([]*egentv2.ResultPart, 0, len(parts))
+	for _, part := range parts {
+		switch typed := part.(type) {
+		case convmessage.TextPart:
+			translated = append(translated, &egentv2.ResultPart{
+				Value: &egentv2.ResultPart_Text{Text: typed.Text},
+			})
+		case convmessage.ImagePart, convmessage.DocumentPart:
+			if file, ok := encodeAttachment(typed); ok {
+				translated = append(translated, &egentv2.ResultPart{
+					Value: &egentv2.ResultPart_Attachment{Attachment: file},
+				})
+			}
+		}
+	}
+	return translated
+}
+
+// webSearchMessage 翻译一次服务端联网搜索。
+func webSearchMessage(search convmessage.WebSearchPart) *egentv2.WebSearch {
+	message := &egentv2.WebSearch{
+		CallId:   search.CallID,
+		Query:    search.Query,
+		Status:   search.Status,
+		Provider: search.Provider,
+	}
+	if len(search.Results) > 0 {
+		message.Results = make([]*egentv2.SearchResult, 0, len(search.Results))
+		for _, result := range search.Results {
+			message.Results = append(message.Results, &egentv2.SearchResult{
+				Url:     result.URL,
+				Title:   result.Title,
+				Snippet: result.Snippet,
+				PageAge: result.PageAge,
+			})
+		}
+	}
+	return message
 }
 
 // roleValue 翻译消息角色。

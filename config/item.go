@@ -60,7 +60,7 @@ type LLM struct {
 	Model string
 	// ModelFromEnv 表示 Model 来自环境变量，启动时不再被本机选中记录覆盖。
 	ModelFromEnv bool
-	// SubagentModel 是子 Agent 使用的模型；为空时跟随主 Agent 的当前模型。
+	// SubagentModel 是子代理 使用的模型；为空时跟随主 Agent 的当前模型。
 	SubagentModel string
 	// ContextWindow 是从内置模型表解析出的上下文窗口 token 上限。
 	ContextWindow int
