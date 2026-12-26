@@ -1,0 +1,134 @@
+syntax = "proto3";
+package egent.v2;
+option go_package = "github.com/jiawei666/egent/proto/egent/v2;egentv2";
+import "egent/v2/common.proto";
+import "google/protobuf/timestamp.proto";
+
+service ConversationService {
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
+}
+
+// 客户端只提交用户内容。技能由内核按会话工作目录解析和展开。
+message UserInput { repeated InputPart parts = 1; }
+message InputPart {
+  oneof value {
+    string text = 1;
+    Attachment attachment = 2;
+    string skill_name = 3;
+  }
+}
+message Attachment {
+  string media_type = 1;
+  string file_name = 2;
+  string alt_text = 3;
+  oneof data {
+    bytes content = 4;
+    string url = 5;
+  }
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_USER = 1;
+  ROLE_ASSISTANT = 2;
+  ROLE_TOOL = 3;
+  ROLE_SYSTEM = 4;
+}
+enum SourceKind {
+  SOURCE_KIND_UNSPECIFIED = 0;
+  SOURCE_KIND_USER = 1;
+  SOURCE_KIND_AGENT = 2;
+  SOURCE_KIND_SUBAGENT = 3;
+  SOURCE_KIND_GOAL = 4;
+  SOURCE_KIND_SKILL = 5;
+  SOURCE_KIND_COMPACTION = 6;
+}
+message Source {
+  SourceKind kind = 1;
+  string parent_turn_id = 2;
+  string child_turn_id = 3;
+  string skill_name = 4;
+  string compaction_id = 5;
+}
+message Message {
+  string id = 1;
+  string session_id = 2;
+  uint64 sequence = 3;
+  string turn_id = 4;
+  uint64 turn_sequence = 5;
+  uint32 step_sequence = 6;
+  Role role = 7;
+  Source source = 8;
+  repeated Part parts = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+message Part {
+  oneof value {
+    string text = 1;
+    Attachment attachment = 2;
+    ToolCall tool_call = 3;
+    ToolResult tool_result = 4;
+    Reasoning reasoning = 5;
+    WebSearch web_search = 6;
+  }
+}
+message ToolCall {
+  string call_id = 1;
+  string name = 2;
+  string arguments_json = 3;
+}
+message ToolResult {
+  string call_id = 1;
+  bool is_error = 2;
+  string content = 3;
+  repeated ResultPart parts = 4;
+  // file_changes 是本次调用产生的文件改动，供客户端展示 diff。
+  repeated FileChange file_changes = 5;
+}
+message FileChange {
+  string path = 1;
+  FileChangeKind kind = 2;
+  // unified_diff 是标准 diff，无内容变化时为空。
+  string unified_diff = 3;
+  int32 added_lines = 4;
+  int32 removed_lines = 5;
+}
+enum FileChangeKind {
+  FILE_CHANGE_KIND_UNSPECIFIED = 0;
+  FILE_CHANGE_KIND_ADDED = 1;
+  FILE_CHANGE_KIND_UPDATED = 2;
+  FILE_CHANGE_KIND_DELETED = 3;
+}
+message ResultPart {
+  oneof value {
+    string text = 1;
+    Attachment attachment = 2;
+  }
+}
+// 仅返回允许展示的内容，省略供应商签名和内部载荷。
+message Reasoning { string text = 1; string summary = 2; string provider = 3; }
+message WebSearch {
+  string call_id = 1;
+  string query = 2;
+  string status = 3;
+  repeated SearchResult results = 4;
+  string provider = 5;
+}
+message SearchResult {
+  string url = 1;
+  string title = 2;
+  string snippet = 3;
+  string page_age = 4;
+}
+message ListMessagesRequest {
+  string session_id = 1;
+  Page page = 2;
+  uint64 after_sequence = 3;
+  // 缺省时由服务端在第一页固定上界。显式传零代表空历史。
+  oneof bound { uint64 through_sequence = 4; }
+}
+message ListMessagesResponse {
+  repeated Message messages = 1;
+  string next_page_token = 2;
+  uint64 through_sequence = 3;
+}

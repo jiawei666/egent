@@ -45,6 +45,6 @@
 <text x="40" y="424" font-size="13" class="faint">egent uses about 1/10 the idle memory of Claude Code and 1/7 of Codex CLI; its install size is 1/3.5 and 1/5.5 of theirs.</text>
 <text x="40" y="444" font-size="13" class="faint">Memory is phys_footprint (≈ Linux PSS); both columns are directly comparable.</text>
 <text x="40" y="464" font-size="13" class="faint">egent: -trimpath -ldflags &quot;-s -w&quot;, macOS/arm64. Competitors: third-party Linux startup benchmark.</text>
-<text x="40" y="484" font-size="13" class="faint">Data and version snapshots: docs/benchmark.md.</text>
+<text x="40" y="484" font-size="13" class="faint">Competitor figures: one-off snapshot taken at release time.</text>
 </g>
 </svg>

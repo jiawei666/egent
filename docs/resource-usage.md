@@ -1,7 +1,9 @@
 # 资源占用实测
 
+> 以下性能记录和测试命令对应测量时的版本。当前工作区已移除测试文件。
+
 记录一次真实多进程对话的内存与 CPU 实测结果，供评估「同时开 N 个 egent 跑长任务」
-的成本。测量脚本见 `scripts/resource-probe.sh`，无头入口见 `entry/headless`。
+的成本。测量脚本见 `scripts/resource-probe.sh`，无头入口见 `entry/cli`。
 
 ## 测量方法
 
@@ -78,7 +80,7 @@ done
 ## 长会话实测：三连轮，14 分 21 秒
 
 上表只覆盖 50–70 秒的单轮任务。这一节记录一次真实的长任务：**同一个会话连续三轮**
-（新增 `pkg/expr`、基于它实现 `adapters/tools/calc.go` 并收敛 `tools` 的公共辅助、补文档并
+（新增 `pkg/expr`、基于它实现 `infrastructure/tools/calc.go` 并收敛 `tools` 的公共辅助、补文档并
 跑全量验证），全程采样品级资源占用。
 
 ### 结果
@@ -109,10 +111,10 @@ done
 ### 测量中发现并修复的两处缺陷
 
 - `bash` 工具超时后只杀直接子进程，`go test` 这类子树会变成孤儿继续读写工作区。
-  现在命令在独立进程组中启动，取消与超时都结束整组（见 `adapters/tools/procgroup_*.go`）。
+  现在命令在独立进程组中启动，取消与超时都结束整组（见 `infrastructure/tools/procgroup_*.go`）。
 - 无头入口启动后没有清理 `EGENT_HEADLESS_*`，在仓库内执行 `go test ./...` 时测试
   入口会读到同一个提示词，递归重启整套无头运行。现在 `headless.Run` 装配前清除
-  这些变量（见 `entry/headless/headless.go`）。
+  这些变量（见 `entry/cli/run.go`）。
 
 ### 复现
 

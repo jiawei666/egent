@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.svg" alt="egent" width="480">
 </p>
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 **A lightweight Coding Agent written in Go.**
 
@@ -82,30 +82,32 @@ Full list in [`.env.example`](.env.example). MCP servers go in `~/.egent/mcp.jso
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.dark.svg">
-  <img alt="Layered architecture" src="docs/assets/architecture.svg">
+  <img alt="Terminal and headless clients share one kernel per data directory" src="docs/assets/architecture.svg">
 </picture>
 
-Per-package responsibilities: [`AGENTS.md`](AGENTS.md).
+`main.go` dispatches `egent serve` to `kernel/`, `egent -p` to `entry/cli` and interactive sessions to `entry/tui`. Both clients use `entry/client/` to find the shared kernel or launch `egent serve`.
+
+- `kernel` assembles the service. `server/` implements the Connect services defined in `proto/egent/v2`.
+- `application/` coordinates execution, middleware and persistence. The kernel has [two core subdomains](docs/adr/0007-agent-conversation.md). `domain/agent/` manages sessions, turns, collaboration, model requests and tools. It uses `domain/conversation/` for history, token budgets and compaction. `infrastructure/` provides SQLite, model providers, tools, MCP and tracing.
 
 ## Reuse it, learn from it
 
-- **Reuse**: take `app/` and `main.go`, swap the entry layer, and you have your own agent.
-- **Conventions**: layering, comments, migrations and error sentinels are ordinary `guardrail/` tests.
-- **Performance**: measurements live in [`docs/benchmark.md`](docs/benchmark.md).
+- **Reuse** the shared kernel from a new client by following `entry/cli/run.go`.
+- See [`docs/architecture.md`](docs/architecture.md) for package boundaries and interface ownership.
+- **Performance**: measurements live in [`docs/resource-usage.md`](docs/resource-usage.md).
 
 ## Development
 
 ```sh
-CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go build ./...
 go vet ./...
-go test ./guardrail
+gofmt -l .
 ```
 
 ## Docs
 
 - [`docs/architecture.md`](docs/architecture.md): how the kernel is put together today.
 - [`GLOSSARY.md`](GLOSSARY.md): the ubiquitous language shared by code, docs and tests.
-- [`docs/benchmark.md`](docs/benchmark.md): startup and memory benchmarks.
 - [`docs/resource-usage.md`](docs/resource-usage.md): multi-process and long-session measurements.
 - [`AGENTS.md`](AGENTS.md): package responsibilities and delivery rules.
 

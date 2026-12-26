@@ -4,7 +4,7 @@
 
 ## 边界与不变量（共识）
 
-[Conversation](context-map.md) 是支撑域，回答某个会话实际发生了哪些交互。Runtime 决定能否接受轮次、何时投递输入，Agent Loop 决定执行与纠错，二者都通过 Conversation 追加记录。[Model Context](modelcontext.md) 消费历史并单独保存检查点。
+[对话（Conversation）](context-map.md)是核心子域，负责原始历史与[模型可见历史](modelcontext.md)。智能体决定轮次接受、输入投递、执行与纠错。应用层按对话规则追加记录并单独保存压缩检查点。
 
 - [消息与历史](../../GLOSSARY.md#对话与上下文)　消息有独立 ID，归属一个会话。历史只追加，按会话内 `Sequence` 读取。`TurnID`、`TurnSequence` 标识所属轮次及其顺序，`StepSeq` 标记轮内步骤。时间、轮次序和事件序都不能代替消息序。
 - `Role` 表示模型协议角色。`Source` 记录宿主侧来源和追溯信息，不发给提供商。判断本轮直接人类输入看新增消息的 `Source.Kind == user`，目标续行、技能、子智能体报告、反馈与摘要即使使用 `user` 角色也不算。
@@ -12,24 +12,26 @@
 
 ## 现状与源码入口
 
-| 入口 | 迁移前核对 |
+| 入口 | 当前行为 |
 | --- | --- |
-| `domain/message.go`、`domain/part.go`、`domain/repository.go` | `Message`、`ContentPart`、`MessageRepository.Append/List`。`domain/message_surface.go` 中的可见历史投影归 Model Context |
-| `core/runtime/runtime.go` 的 `startTurn`、`core/runtime/session.go` 的 `sessionMessagesWith`、`LoadSession` | 当前先分配轮次序号，再独立追加初始输入。`NewMessages` 仅含本轮新增，`Messages` 供模型使用。客户端加载走原始 `List` |
-| `core/agent/react.go` 的 `persistMessages`、`hasDirectHumanInput` 与 `core/agent/notice.go` | 步前消费插话，记录助手、反馈、工具结果与收尾消息。`fullParts` 落库，`modelParts` 进入下一步。Runtime 与 Agent 要装配到同一存储 |
-| `adapters/storage/sqlite/repository/message.go`、`lock.go` | `appendOnce` 在事务内分会话取最大序号，为未指定序号的消息递增分配，忙时整批重试。`List` 按序解码。`migration/migrations/00002_create_messages.sql` 约束主键和会话内序号唯一 |
+| `domain/conversation/message/message.go`、`domain/conversation/message/part.go`、`domain/conversation/history/history.go` | `Message`、`ContentPart`、`history.Assign`。消息追加与读取经 `history.Messages`（端口 `history.MessageStore`），执行器与用例都调它。模型可见历史由同包的 `VisibleMessages` 重建 |
+| `application/turns/turn_start.go` 的 `Turns.StartTurn`、`session.go` 的 `SessionMessagesWith`、`LoadSession` | 序号、轮次记录与初始输入由接受事务一次提交，不再分开写。`NewMessages` 仅含本轮新增，`Messages` 供模型使用。客户端加载走原始 `List` |
+| `application/agent/react.go` 的 `persistMessages`、`domain/agent/turn/input.go` 的 `HasDirectHumanInput` 与 `application/agent/notice.go` | 步前消费插话，记录助手、反馈、工具结果与收尾消息。`fullParts` 落库，`modelParts` 进入下一步。应用用例与执行器共用同一存储 |
+| `infrastructure/sqlite/message.go`、`lock.go` | `appendOnce` 在事务内分会话取最大序号，为未指定序号的消息递增分配，忙时整批重试。`List` 按序解码。`migrations/00002_create_messages.sql` 约束主键和会话内序号唯一 |
 
 ## 目标接口与用例
 
-按 [ADR 0003](../adr/0003-kernel-layers.md) 把消息规则迁入 `kernel/internal/domain/conversation/`。以下签名表达能力，具体 Go 类型待实施时确定。由[消费方定义最小接口](../adr/0004-consumer-interfaces.md)，存储实现放基础设施层。
+按 [ADR 0003](../adr/0003-kernel-layers.md) 把消息规则迁入 `domain/conversation/`。以下签名表达能力，具体 Go 类型待实施时确定。由[消费方定义最小接口](../adr/0004-consumer-interfaces.md)，存储实现放基础设施层。
 
-1. **接受初始输入**　应用层准备轮次归属和待追加消息，经 `TurnAcceptanceStore` 一次提交序号分配、轮次记录、尚未记录的输入及适用的目标额度变更。复用 Conversation 的追加规则，避免独立提交 `Append`。提交后才启动循环，启动失败仍保留已接受输入。见 [ADR 0002](../adr/0002-turn-acceptance.md)，当前尚未实现。
+1. **接受初始输入**　应用层准备轮次归属和待追加消息，经 `TurnAcceptor` 一次提交序号分配、轮次记录、尚未记录的输入及适用的目标额度变更。复用 Conversation 的追加规则，避免独立提交 `Append`。提交后才启动循环，启动失败仍保留已接受输入。见 [ADR 0002](../adr/0002-turn-acceptance.md)。已实现：`application` 的 `Turns.StartTurn` 经 `TurnAcceptor.AcceptTurn` 一次提交，写失败整体回滚。
 2. **追加轮内事实**　`Append(消息批次) → 已分配身份与序号的消息或错误`。调用方使用返回值继续执行。应用层协调归属，追加本身不创建会话。已记录输入由用例识别，不能按正文去重。
 3. **恢复历史**　`List(会话 ID) → 有序原始消息或错误`。客户端读原文，准备推理的用例另取检查点重建可见消息。保留旧数据解码与现有客户端路径。
 
-## 验收清单（待补）
+## 验收清单
 
-先锁定现状，再补标为「目标」的接受事务用例。持久化集成用临时 SQLite 文件跑真实 Goose 迁移，关闭重开后核对。`guardrail/migrations_test.go` 只检查工程约束。
+[首个切片的测试证据](../refactoring/evidence.md)覆盖 CONV-01…04、06…10、12。CONV-05 和 CONV-11 依赖接受事务，已随 `AcceptTurn` 落地（见[当前状态快照](../refactoring/evidence.md#当前状态快照)）。
+
+持久化集成用临时 SQLite 文件跑真实 Goose 迁移，关闭重开后核对。
 
 | ID | 层次与场景 | 前置 | 操作 | 可观察断言 |
 | --- | --- | --- | --- | --- |

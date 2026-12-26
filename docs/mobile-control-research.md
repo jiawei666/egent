@@ -6,6 +6,12 @@
 证据分级：**【已确认】**= 一手来源原文/源码明写；**【推断】**= 由一手事实推出；
 **【未确认】**= 没找到一手来源。star 数与最后提交时间均为调研当日 GitHub API 快照。
 
+> **历史分析**：本文写于内核收敛之前，保留当时的判断与取舍依据。文中 `ui/headless/`、
+> `runtime/lease.go`、`agent/middleware.go` 等路径已在收敛后变化：会话租约已随
+> [ADR 0006](adr/0006-single-kernel-instance.md) 删除，改为单实例锁加协议层客户端持有权；
+> 文末“内核与 TUI 分离”三步建议（`Client` 搬到中立包、类型边界化、重定持有权）已落地。
+> 当前结构以[整体设计](architecture.md)为准。
+
 ---
 
 ## 0 结论
@@ -40,17 +46,19 @@
 | --- | --- | --- |
 | TUI 交互 | `ui/tui/` | 手机装 SSH 客户端 + tmux 就能用，但小屏体验差、易误触 |
 | 单轮无头入口 `-p` | `ui/headless/`、`cli/cli.go` | 只能「发一个任务、等一个结果」，没有中途插话与状态流 |
-| 轮次生命周期 | `runtime.Manager.StartTurn` / `ResumeTurn` / `CancelTurn` | 手机需要的「派活 / 取消」已具备 |
+| 轮次生命周期 | `runtime.Manager.StartTurn` / `CancelTurn` | 手机需要的「派活 / 取消」已具备 |
 | 中途插话 | `runtime.Manager.Interject` | 手机「补一句」已有语义，不用新造 |
 | 会话事件流 | `runtime.Manager.SubscribeSession` + `domain/turn_event.go` 14 种事件 | 手机 UI 要的流式正文、工具开始/结束、重试、压缩都有；**订阅不回放历史** |
 | 会话列表 / 历史 | `runtime.Manager.ListSessionEntries`、`sessionRepo`（SQLite 追加日志） | 手机首帧靠仓储补齐，断线重连也能补 |
-| 跨进程占用 | `runtime/lease.go`（进程级持有、5s 心跳、20s 失效、`SessionOccupancy`） | 已经回答了「两个客户端抢同一会话」——**后到者被拒，不排队** |
+| 跨进程占用 | `runtime/lease.go`（已删除；当时为进程级持有、5s 心跳、20s 失效、`SessionOccupancy`） | 已经回答了「两个客户端抢同一会话」——**后到者被拒，不排队** |
 | 工具中间件 | `agent/middleware.go` 的 `WrapTool` / `WrapStep` | **逐工具审批的天然挂点**（暂停等手机点允许/拒绝），现在没有产品在用 |
 | HTTP / WS 服务 | 无（`net/http` 只作为客户端出现在 `llm/`、`mcp/`、`tools/read.go`、`ui/tui`） | 需要新增服务端一层；无鉴权设施 |
 | 审批 / 权限 | 无（`grep approval\|permission` 在 `agent`/`tools`/`runtime`/`domain` 零命中） | 手机远程 = 把无约束的 shell 暴露出去，这是必须先解决的安全问题 |
 | 子 Agent | `runtime/subagent.go`（`StartSubagent` / `WaitChildren` / `send_message`） | 手机侧要能看到子轮次进度，否则长任务看起来像卡住 |
 
 **核心架构事实**：egent 是「TUI 进程自己就是执行进程、并且进程级持有会话租约」。
+**这条已失效**：[ADR 0006](adr/0006-single-kernel-instance.md) 之后是一个数据目录一个内核进程、
+没有会话租约，客户端通过 Connect 接入并持有会话写入权。下面是当时的推理。
 所以手机要连的那个进程，只有两种可能——**连着桌面那个 TUI 进程**（人得开机、不能锁屏
 休眠），或者**另起一个常驻进程**（这时它和桌面 TUI 会互相抢租约）。这不是 bug，
 是设计选择；但**任何手机方案都必须先回答这个问题**。
@@ -187,7 +195,7 @@ Cursor 的 self-hosted 则给出反直觉细节：**即使工具在你机器上�
 
 常驻 daemon（`egent serve` 无 TUI 运行）+ 手机原生 app + APNs 推送 + 完整审批。
 这时 egent 的进程级租约模型要从「界面进程持有会话」改成「daemon 持有、界面作为客户端」，
-工作量远大于档 2，且会牵动 `runtime/lease.go`、`ui/tui` 的会话切换语义。
+工作量远大于档 2，且会牵动会话持有权与 `ui/tui` 的会话切换语义。
 
 **建议顺序**：档 1 验证需求 → 档 2 做「只读 + 审批 + 插话」的窄版本（明确不把 shell
 和任意文件写入递到手机上，抄 LiveShare 的能力降级思路）→ 用户真的要求原生体验时再进档 3。
@@ -315,9 +323,11 @@ One Client」。**官方两页互相矛盾，别按文档下注，要自己实�
    在 `runtime` 包外根本造不出返回值，实现不了 `Client`。可选做法：加导出构造器，或把
    接口改成传输中立的形状（例如 `Events() <-chan SessionEvent` + `WaitResult(ctx)`）。
    这是分离真正的工作量所在，跟传输层选 gRPC 还是 WebSocket 无关。
-3. **重新定义租约语义**：现在 `runtime/lease.go` 是「界面进程持有会话」的进程级租约，
+3. **重新定义租约语义**：当时 `runtime/lease.go` 是「界面进程持有会话」的进程级租约，
    因为 TUI 自己就是执行进程。分离后内核成了唯一执行进程，跨进程租约基本失去意义
-   （只剩「同时跑两个内核实例」这一种情况要防）。**这是一次简化，不是负担**，但要和
+   （只剩「同时跑两个内核实例」这一种情况要防）——这条结论已落地：租约随
+   [ADR 0006](adr/0006-single-kernel-instance.md) 删除，改由数据目录锁保证单实例。
+   **这是一次简化，不是负担**，但要和
    「桌面 TUI 接入 daemon」一起改，不能只改一半。
 
 协议面的建议：**先别上纯 gRPC**。理由是上面那三条网络事实——Cloudflare 公网 hostname

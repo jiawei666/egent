@@ -6,6 +6,10 @@
 审计对象是 **写给 Agent 的文字**，不是给人看的文档。两者的区别是有没有进模型上下文；
 `README.md`、`docs/`、`bench/` 这类给人看的说明不在裁剪范围，只在清单里登记体积。
 
+> **历史记录**：本文记录审计当时的工作区，文中引用的 `core/`、`adapters/storage/sqlite` 等
+> 目录已在收敛阶段迁入 `kernel/`（见[整体设计](architecture.md)）。引述“原来的文字”的
+> 段落保留当时措辞，当前路径以代码为准。
+
 ## 0 结论
 
 - `AGENTS.md` 从 **46,995 字节压到 16,081 字节（-66%）**，并且第一次真正装进注入预算：
@@ -56,7 +60,7 @@
 | 前言 + 开发方式 | 1,845B / 7 | **判断类，保留**：中文沟通、讨论与实施分开、先看 `git status`、先 grep 等价能力、「第二个相同实现算缺陷」。压缩措辞，不合并不删。 |
 | 目录与职责 | 5,669B / 40 行表 | **一半机械一半判断**：依赖方向、第三方库归属 → `TestImportLayering`；目录职责 → 缩成 3 条约 973 字节。 |
 | 领域模型与消息 | 1,595B / 6 | **大部分是代码复述**：`Message` 分段、`ToolCallPart`/`CallID`、`Source` 不序列化，这些在 `domain/` 的类型注释里已经有；只留测试和注释都表达不了的四条（序号语义、来源类型必须有消费方、图片重复发送、不另造同义概念）。 |
-| 持久化与数据库 | 5,366B / 15 | **机械为主**：Goose、无外键、无 `AutoMigrate`、序号 → 测试；`_txlock=immediate` 与 GORM logger 的成因 `adapters/storage/sqlite/database/database.go` 注释里已经写明 → 删重复，留一句。「占用是进程级、`Shutdown` 同步删除、单会话单轮次、写入责任划分」是判断类，保留并压缩。 |
+| 持久化与数据库 | 5,366B / 15 | **机械为主**：Goose、无外键、无 `AutoMigrate`、序号 → 测试；`_txlock=immediate` 与 GORM logger 的成因 `infrastructure/sqlite/database/database.go` 注释里已经写明 → 删重复，留一句。「占用是进程级、`Shutdown` 同步删除、单会话单轮次、写入责任划分」是判断类，保留并压缩。 |
 | 事件、并发与子 Agent | 12,370B / 22 | **判断为主，是本文件最值钱的部分**：单消费者流、订阅先于启动、慢订阅者关闭、并发声明只看参数、`bash` 默认独占、子 Agent 两层与 `close_subagent` 语义、`EventTurnStarted` 与 `EventInputInjected` 的分工。大部分无法用测试表达，保留并压缩到 2,737 字节。 |
 | 上下文、模型和工具 | 7,965B / 18 | **混合**：重试归属、截断不执行工具、步数提醒、压缩两入口的保留量差异——都是「为什么这样写」的判断，保留；模型名选择顺序、配置加载模式已写在 `config/` 注释里，压缩成一句。 |
 | 技能与 MCP | 4,065B / 14 | **大量实现细节复述**：`{{VAR}}` 展开、`mcp__server__tool` 命名、`readOnlyHint`、后台加载与 `submit()` 拦截，`mcp/`、`config/mcp.go`、`ui/tui/` 的注释与测试里都有 → 压缩到 1,631 字节。 |
@@ -80,7 +84,7 @@
 | 「新增一条就超预算」 | `TestRepositoryAgentsFileFitsBudget`（前提是 `AGENTS.md` 装得进注入上限） | `prompts/instruction_budget_test.go` |
 | 「最后执行 `git diff --check`」「先跑测试再跑 `go vet`/构建」「并发变更补 `-race`」 | `.github/workflows/ci.yml` 的三个 job | 新增 |
 
-顺手补的缺口：`domain`、`adapters/storage/sqlite/repository` 两个包原本没有包说明，被新测试抓出来
+顺手补的缺口：`domain`、`infrastructure/sqlite/repository` 两个包原本没有包说明，被新测试抓出来
 后补齐（`domain/doc.go`、`repository/doc.go`）。
 
 ## 4 消融实验

@@ -4,7 +4,7 @@
 
 ## 边界与不变量
 
-按[子域地图](subdomain-map.md)、[上下文地图](context-map.md) 和 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)，多智能体协作是 Runtime 支撑域，维护委派关系、消息寻址、报告投递、等待和回收规则。主 Agent 选择委派内容、核验证据并判断整体任务是否完成。会话管理负责创建、占用、关闭，轮次编排负责接收任务、收件箱、取消和终态，Conversation 追加消息，目标管理校验[目标操作权限与额度](goal.md)。
+按[子域地图](subdomain-map.md)、[上下文地图](context-map.md) 和 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)，协作（Collaboration）属于智能体子域，维护委派关系、消息寻址、报告投递、等待和回收规则。主 Agent 选择委派内容、核验证据并判断整体任务是否完成。会话管理负责创建、关闭，协议层维护客户端持有权，轮次编排负责接收任务、收件箱、取消和终态，Conversation 追加消息，目标管理校验[目标操作权限与额度](goal.md)。
 
 - **委派 Delegation** 将主 Agent 的任务交给独立子会话执行。现有产品只有 `main`、`sub` 两层。`ParentSessionID` 记录跨轮次、跨进程的直属会话关系，`ParentTurnID` 关联发起委派的轮次。用户在子会话手动开新轮可以没有父轮次，仍有父会话。
 - **报告** 是子 Agent 主动发送的消息。`prompts/subagent.go` 要求结束前调用 `send_message` 交最终报告。子轮次的最终回答不会自动转发，发送成功不证明对方已消费。父轮次结束、子任务结束、报告到达、子会话关闭是四件独立的事。
@@ -14,11 +14,11 @@
 
 | 入口 | 负责的行为 |
 | --- | --- |
-| `app/app.go`、`prompts/subagent.go` | 主 Agent 注册 `subagent`、`list_subagents`、`close_subagent`，双方共享 `send_message`。子 Agent 无再次委派、清单和目标工具。 |
-| `core/runtime/subagent.go` 的 `StartSubagent`、`WaitChildren` | 按 `caller.TurnID` 查父句柄，拒绝已有父轮次的调用者。先建独立子会话，再用脱离调用方取消信号的上下文起轮。等待使用进程内父子轮次索引。 |
+| `kernel/tools.go` 的 `newToolRegistries`、`prompts/subagent.go` | 主 Agent 注册 `subagent`、`list_subagents`、`close_subagent`，双方共享 `send_message`。子 Agent 无再次委派、清单和目标工具。 |
+| `application/collaboration/collaboration.go` 的 `StartSubagent`、`WaitChildren` | 按 `caller.TurnID` 查父句柄，拒绝已有父轮次的调用者。先建独立子会话，再用脱离调用方取消信号的上下文起轮。等待使用进程内父子轮次索引。 |
 | 同文件的 `SendMessageTo`、`sendToParent`、`SendMessage`、`deliverToSession`、`dispatchToSession` | 解析地址、构造来源、检查关闭状态、按目标会话选择投递方式。`sendMu` 串行化多个发送方的查运行轮和启动操作。 |
-| `core/runtime/runtime.go` 的 `startTurn`、`core/runtime/turn.go` 的 `enqueue` 和 `handleTurnFinished`、`core/agent/react.go` | 注册父子索引、收取下一步输入、在成功收尾时处理未消费输入。`core/runtime/session.go` 的 `appendSessionMessages` 仅更新缓存。 |
-| `core/runtime/session_tree.go`、`core/runtime/subagent.go` 的 `ListSubagents` 和 `CloseSubagent`、`adapters/storage/sqlite/repository/session.go` | 从会话关系恢复列表，用本进程句柄补充轮次状态。`ListChildren` 过滤已关闭子会话，`Close` 标记 `closed_at`，保留历史。 |
+| `application/turns/turn_start.go` 的 `Turns.StartTurn`、`turn.go` 的 `Enqueue` 和 `handleTurnFinished`、`application/agent/react.go` | 注册父子索引、收取下一步输入、在成功收尾时处理未消费输入。`session.go` 的 `AppendTurnMessages` 仅更新缓存。 |
+| `application/sessions/session_tree.go`、`subagent.go` 的 `ListSubagents` 和 `CloseSubagent`、`infrastructure/sqlite/session.go` | 从会话关系恢复列表，用本进程句柄补充轮次状态。`ListChildren` 过滤已关闭子会话，`Close` 标记 `closed_at`，保留历史。 |
 
 ### 寻址、来源与权限（现状）
 
@@ -37,16 +37,18 @@
 
 ## 应用用例与已确认改造
 
-遵循 [ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md)。由面向模型的工具适配器传入可信调用方身份和参数。应用层协调会话与轮次，协作领域判断关系、寻址与回收资格。下面的统一接受事务尚待实现。
+遵循 [ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md)。由面向模型的工具适配器传入可信调用方身份和参数。应用层协调会话与轮次，智能体的协作规则判断关系、寻址与回收资格。下面的接受路径都已走实现好的统一接受事务（`TurnAcceptor.AcceptTurn`，见[轮次规格](turn.md)）。
 
 1. **委派任务**。校验非空任务、调用身份和层级，建立直属子会话及委派关系，交轮次编排接受带 `agent` 来源的任务。返回 `child_turn_id` 和状态，无需等待完成。接受事务保证序号、轮次与新增输入一致，提交后启动执行器。
 2. **发指令或交报告**。校验地址与非空正文，解析会话和来源。运行中交收件箱，空闲或正常收尾有遗留输入时交统一轮次接受路径。已记录输入不重复写。拒绝或提交失败不留下孤立轮次或输入，接受后启动失败保留失败记录及原输入。
 3. **观察与等待**。分别提供会话树、未关闭子会话和按父轮次等待的能力。明确查询对象和时间范围。按 [ADR 0005](../adr/0005-connectrpc-clients.md)，未来客户端断开不隐式取消已接受轮次，重连应能查到已结束轮次的终态。
 4. **回收**。解析目标集合，逐个校验直属关系与运行状态，经轮次编排执行显式取消，经会话管理关闭。保留逐项结果与历史，关闭后不得重新接受发给该会话的任务。
 
-## 测试矩阵（待补）
+## 测试矩阵
 
-“现状”用于刻画当前接口行为，“共识”包含尚未实现的接受与恢复要求。领域测试构造会话关系和轮次快照，应用测试用可控执行器与收件箱。集成测试使用迁移后的临时 SQLite，共用历史仓储，先订阅再启动，用屏障控制下一步及收尾时点。并发场景加跑竞态检测。
+以下为迁移前 COL-01…18 的分项证据。COL-08 的父子工具表见 `kernel/tools_test.go`。`Test批量回收只重试忙碌子会话且重开保留独立历史` 同时覆盖两次委派的首条输入来源、父轮次和 COL-15 的批量关闭、重试、重开历史。COL-10 断言报告轮的 `GoalTurn=0` 与输入来源 `subagent`，COL-16 覆盖重启后重新查询会话树。见[验收证据](../refactoring/evidence.md#多智能体协作)。当前寻址与来源规则见 `domain/agent/collaboration/collaboration.go`。
+
+“现状”用于刻画当前接口行为，“共识”指已确认的接受与恢复要求（已由接受事务与启动恢复实现）。领域测试构造会话关系和轮次快照，应用测试用可控执行器与收件箱。集成测试使用迁移后的临时 SQLite，共用历史仓储，先订阅再启动，用屏障控制下一步及收尾时点。并发场景加跑竞态检测。
 
 | ID | 层次与依据 | 前置与操作 | 可观察断言 |
 | --- | --- | --- | --- |

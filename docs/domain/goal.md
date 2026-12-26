@@ -4,7 +4,7 @@
 
 ## 边界与不变量
 
-[子域地图](subdomain-map.md)将目标管理划为 Runtime 支撑域。按[统一语言](../../GLOSSARY.md)与 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)，Agent 收集证据并提出完成或阻塞，目标管理校验权限、状态与续行资格。轮次编排处理会话占用、收件箱、启动与终态，Conversation 保留输入，Agent Loop 控制轮内步骤。子智能体报告可以作为证据，报告到达和单轮成功都不能自动完成目标。
+按[子域地图](subdomain-map.md)，目标（Goal）属于智能体子域的[会话](session.md)聚合，独立于单个轮次的清单与执行结果。按[统一语言](../../GLOSSARY.md)与 [ADR 0001](../adr/0001-agent-kernel-responsibilities.md)，Agent 收集证据并提出完成或阻塞，目标管理校验权限、状态与续行资格。轮次编排处理会话占用、收件箱、启动与终态，Conversation 保留输入，Agent Loop 控制轮内步骤。子智能体报告可以作为证据，报告到达和单轮成功都不能自动完成目标。
 
 - **当前目标 Goal** 属于一个会话，同一时刻最多一个。完成标准 `Objective` 跨轮保留。轮次清单 `TurnPlan` 归轮次编排，新轮从空清单开始。编辑标准不重置清单或已用额度。
 - **续行额度** 按正式接受的目标轮次计，包括第一次自动启动。必须满足 `0 ≤ TurnsStarted ≤ MaxTurns`。`GoalTurn` 表示本轮在目标中的序号，普通轮为 0。会话轮次序号、步骤数、模型重试次数均独立计量。
@@ -14,11 +14,11 @@
 
 | 入口 | 实际行为 |
 | --- | --- |
-| `domain/goal.go`、`adapters/storage/sqlite/repository/goal.go` 的 `GoalStore` | `goals` 以会话为主键。默认上限 64。创建版本 `Revision=1`，`Update` 按版本条件写并递增，旧版本报 `ErrStorageGoalStale`。`Delete` 不校验版本，缺失可重复删除。 |
-| `ui/tui/slash.go` 的 `runGoalAction` → `app/tui_client.go` → `core/runtime/goal.go` | `/goal` 查询、创建、编辑、暂停、恢复、清除。`CreateGoal` 写入后尝试首轮，返回启动前读到的快照。`ResumeGoal` 只更新状态。 |
-| `app/app.go`、`adapters/tools/goal.go` | 仅主 Agent 注册 `get_goal`、`create_goal`、`update_goal`。工具直接读写目标仓储，创建后等本轮收尾。查询可并发，写操作独占。 |
-| `core/runtime/session.go`、`core/agent/react.go` 的 `hasDirectHumanInput`、`toolCall` | Runtime 会给缺少来源的 `user` 角色补 `user` 来源。Agent 只检查开轮时 `NewMessages`，将 `DirectHuman` 与 `GoalTurn` 传入工具。中途插话不会重算本轮权限。 |
-| `core/runtime/turn.go` 的 `handleTurnFinished`、`core/runtime/goal.go` 的 `startGoalTurn`、`core/runtime/runtime.go` 的 `startTurn` | 成功收尾先排空下一步、下一轮输入，无遗留时才尝试续行。`goalTurnPrompt` 每轮重新注入完成标准与当前次数/上限，角色 `user`、来源 `goal`，沿用会话及收尾轮次的父轮次关联。 |
+| `domain/agent/session/goal.go`、`infrastructure/sqlite/goal.go` 的 `GoalStore` | `goals` 以会话为主键。默认上限 64。创建版本 `Revision=1`，`Update` 按版本条件写并递增，旧版本报 `ErrStorageGoalStale`。`Delete` 不校验版本，缺失可重复删除。 |
+| `entry/tui/slash.go` 的 `runGoalAction` → `client` 的 Connect 客户端 → `server/goal.go` → `application/goals/goal.go` | `/goal` 查询、创建、编辑、暂停、恢复、清除。`CreateGoal` 经 `session.Goals.Set` 写入后尝试首轮，返回启动前读到的快照。`ResumeGoal` 只更新状态。 |
+| `kernel/host.go`、`kernel/tools.go`、`infrastructure/tools/goal.go` | 仅主 Agent 注册 `get_goal`、`create_goal`、`update_goal`。工具不再直写仓储：权限判定与写入由 `application/goals/goal_tool.go` 的 `*FromTool` 用例完成，创建后等本轮收尾。查询可并发，写操作独占。 |
+| `application/sessions/session.go`、`domain/agent/turn/input.go` 的 `HasDirectHumanInput`、`react.go` 的 `toolCall` | 应用层会给缺少来源的 `user` 角色补 `user` 来源。Agent 只检查开轮时 `NewMessages`，将 `DirectHuman` 与 `GoalTurn` 传入工具。中途插话不会重算本轮权限。 |
+| `application/turns/turn.go` 的 `handleTurnFinished`、`goal.go` 的 `startGoalTurn`、`turn_start.go` 的 `Turns.StartTurn` | 成功收尾先排空下一步、下一轮输入，无遗留时才尝试续行。`goalTurnPrompt` 每轮重新注入完成标准与当前次数/上限，角色 `user`、来源 `goal`，沿用会话及收尾轮次的父轮次关联。 |
 
 ### 状态与来源权限（现状）
 
@@ -34,15 +34,17 @@
 
 ## 应用用例与已确认改造
 
-按[数据所有权](context-map.md)、[ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md) 实施。现有 `BeginTurn` 只检查状态与余额，先扣额度再调用 `startTurn`，忙时即使 `CreateGoal` 忽略忙错误仍可能扣次。余额充足时并发条件更新也可能多次成功。当前轮次记录与接受事务尚未实现。
+按[数据所有权](context-map.md)、[ADR 0002](../adr/0002-turn-acceptance.md) 和 [ADR 0004](../adr/0004-consumer-interfaces.md) 实施。目标与清单的写入只经应用用例：工具适配器交出 `GoalToolRequest`（会话、直接人类输入、目标续行序号）后，权限、领域转换与落库都在运行时完成。目标续行额度只在接受事务内复核并扣减（`TurnAcceptor.AcceptTurn`），忙、已关闭或提交失败都不扣次；单会话单轮由运行时内存名额保证，并发续行只有一个能提交。此前“`BeginTurn` 先扣额度再启动”的缺口已封闭，旧接口 `GoalRepository.BeginTurn`因没有生产调用方已删除。第 1 条的“移除工具直写路径”已完成，工具与人类入口共享行为、分别验证资格，见[验收证据](../refactoring/evidence.md#q61-写入责任归位本轮)。
 
 1. **查看与变更目标**。客户端、模型工具分别适配输入，传递可信会话、角色和来源。应用层加载当前目标，调用领域行为并按版本保存，由适配器将失败映射成客户端错误或 `ToolResult.IsError`。移除工具直写路径，保留两种创建入口的触发时机。目标写入成功与首轮接受分别判断。
 2. **选择后续工作**。轮次编排根据终态和待处理输入决定是否询问续行资格。目标管理提供标准、下一次序号及上限。轮次编排生成对应初始输入并走统一接受路径，不在资格查询时扣次。
-3. **接受目标续行**。应用层通过 `TurnAcceptanceStore` 一次提交。短事务内复核目标仍可续行，保护并发条件，分配会话轮次序号、创建轮次记录、追加尚未记录的输入、扣一次额度。任一步失败整体回滚，提交后才启动 Agent Loop。接受后启动失败、模型失败、取消或中断都保留输入、执行事实和已用额度。
+3. **接受目标续行**。应用层通过 `TurnAcceptor` 一次提交。短事务内复核目标仍可续行，保护并发条件，分配会话轮次序号、创建轮次记录、追加尚未记录的输入、扣一次额度。任一步失败整体回滚，提交后才启动 Agent Loop。接受后启动失败、模型失败、取消或中断都保留输入、执行事实和已用额度。
 
-## 测试矩阵（待补）
+## 测试矩阵
 
-“现状”用于迁移前刻画，“共识”用于验收已确认行为，包含尚未实现的事务。领域测试用固定状态，应用测试用可控执行器和提交替身，集成测试用迁移后的临时 SQLite、独立连接与同步屏障。跨域测试记录模型实际收到的输入及历史，不依赖真实供应商。
+已覆盖 GOAL-01…13、16；GOAL-14、15 分别由 TURN-10/COL-12（先后顺序已断言）与清单/压缩测试交叉覆盖，见[验收证据](../refactoring/evidence.md#目标管理)。
+
+“现状”用于迁移前刻画，“共识”用于验收已确认行为，其中的接受事务已实现。领域测试用固定状态，应用测试用可控执行器和提交替身，集成测试用迁移后的临时 SQLite、独立连接与同步屏障。跨域测试记录模型实际收到的输入及历史，不依赖真实供应商。
 
 | ID | 层次与依据 | 前置与操作 | 可观察断言 |
 | --- | --- | --- | --- |
@@ -66,6 +68,6 @@
 
 ## 待决与兼容风险
 
-- `blocked` 转 `completed` 目前会残留阻塞原因，与 `domain/goal.go` 的字段约定冲突。建议确认允许的完成前态及清理规则，再决定旧快照如何展示。已完成目标仍能编辑、两个入口替换规则不同，统一会改变现有操作结果。
+- `blocked` 转 `completed` 目前会残留阻塞原因，与 `domain/agent/session/goal.go` 的字段约定冲突。建议确认允许的完成前态及清理规则，再决定旧快照如何展示。已完成目标仍能编辑、两个入口替换规则不同，统一会改变现有操作结果。
 - 恢复空闲目标是否立即开轮、中途人类插话是否提升当轮工具权限、客户端是否允许对子会话建目标，均需单独确认。增加即时触发可能额外消耗额度，扩大权限会改变自动轮的可写范围。
 - 清除再创建可能复用版本，旧目标轮也只带序号。如何拒绝旧轮对新目标的完成操作、如何防止上限回写覆盖并发替换，需结合目标身份与并发保护设计。先保留可复现场景，避免把旧行为固定为新契约。

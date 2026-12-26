@@ -4,36 +4,37 @@
 
 ## 边界与不变量（共识）
 
-[Model Context](context-map.md) 是核心域，决定一次推理能看到什么。它维护预算、裁剪、摘要、压缩检查点和用量锚的保存与恢复规则。[Conversation](conversation.md) 保留原始历史，Runtime 控制会话与轮次，Agent Loop 执行推理、重试和工具调用，提供商适配器处理协议。
+[对话（Conversation）](conversation.md)保留原始历史，决定一次推理能看到哪些历史。它维护预算、裁剪、摘要、压缩检查点和用量锚的保存与恢复规则。[智能体（Agent）](context-map.md)负责完整模型请求、推理循环和工具调度。提供商适配器处理协议。
 
 - [模型上下文与模型请求](../../GLOSSARY.md#对话与上下文)　前者包含系统指令、运行环境、可见历史和工具定义。后者还带模型、输出上限、推理与搜索等参数。同一历史可因模型限制不同产生不同投影。
 - **预算与裁剪**　模型窗口和最大输出是能力，触发比例和保留比例是策略。只在请求副本上截断结果、移除旧消息，保留工具调用与连续结果的完整组。最新组仍放不下时明确报错。
 - **压缩检查点**　用摘要在推理视图中替代旧历史。重建时只用最新摘要，合并全部检查点遮蔽的消息 ID。原始消息保持可读。摘要使用 `user` 角色、`compaction` 来源，不代表人类输入。
-- **用量锚**　记录真实输入 token 数、覆盖到的消息序号和请求指纹。有效且匹配时只估算新增部分。无可用锚时全量估算。估算倍率是内存校准值，独立于持久化锚。
+- **摘要消息的序号**　检查点摘要消息占被替代范围的起始序号。内存构造与仓储重载必须一致，否则压缩后的下一步会把真实用量与全量估算叠加。
+- **用量锚**　记录真实输入 token 数、覆盖到的消息序号和请求指纹。有效且匹配时只估算新增部分。只覆盖已持久化的正序号消息：未落库消息没有可比较的位置，算进覆盖范围等于把它们的 token 当作免费额度。无可用锚时全量估算。估算倍率是内存校准值，独立于持久化锚。
 
 ## 现状与源码入口
 
 | 入口 | 当前行为 |
 | --- | --- |
-| `core/contextmgr/budget.go`、`estimate.go` | `resolveBudget` 计算硬限为窗口减输出预留。目标为触发比例乘窗口向下取整，减去向上取整的余量，再取不超过硬限的值。保留量按窗口比例算且不超过目标。`ObserveUsage` 平滑校准，模型限制变化时重置 |
-| `core/contextmgr/prune.go`、`manager.go` | `truncateToolResults` 处理副本。`groupMessages` 将调用与后续连续 `tool` 消息成组。`projectMessages` 先按目标裁旧组，必要时突破保留量满足硬限，至少留最新组。`applyCompaction` 比较摘要与替代部分的大小并复查总输入 |
-| `core/contextmgr/compact.go`、`core/agent/compact.go`、`turn_state.go` | 当前使用具体 `*LLMSummarizer`。`prepareContext` 读本轮内存，`persistCompaction` 保存后 `applyPreparation` 更新可见消息、清内存锚并发事件。`core/runtime/compact.go` 的 `CompactSession` 在轮外重新加载历史，成功后再次重载 |
-| `domain/compaction.go`、`domain/message_surface.go`、`core/runtime/session.go` | `loadVisibleMessages` 调 `BuildVisibleMessages`，按 `CreatedAt` 选最新检查点，在其起始序号插入摘要，跳过其闭区间并过滤历次遮蔽 ID。客户端 `LoadSession` 仍读原文 |
-| `domain/context_anchor.go`、`core/agent/react.go`、`core/runtime/turn.go` | 有末条持久化序号才生成锚候选，成功压缩当步无候选。响应有正输入用量才填锚，轮次成功结束后保存有效锚。读写锚失败只降级或告警 |
-| `adapters/storage/sqlite/repository/compaction.go`、`session.go` | `CompactionStore.Append/List` 单独保存摘要消息、范围、遮蔽 ID、模型与用量，不保存 `ShadowedMessages` 快照。`SessionStore.SaveContextAnchor` 写会话表三列 |
+| `domain/conversation/modelcontext/budget.go`、`context_estimate.go` | `resolveBudget` 计算硬限为窗口减输出预留。目标为触发比例乘窗口向下取整，减去向上取整的余量，再取不超过硬限的值。保留量按窗口比例算且不超过目标。`ObserveUsage` 平滑校准，模型限制变化时重置 |
+| `domain/conversation/modelcontext/prune.go`、`context_manager.go`、`context_compact.go` | `truncateToolResults` 处理副本。`groupMessages` 将调用与后续连续 `tool` 消息成组。`projectMessages` 先按目标裁旧组，必要时突破保留量满足硬限，至少留最新组。`applyCompaction` 比较摘要与替代部分的大小并复查总输入 |
+| `domain/conversation/modelcontext/compact.go`、`application/agent/compact.go`、`turn_state.go` | 领域通过 `Summarizer` 请求摘要，应用层的 `application/agent/summarizer.go` 适配模型。`prepareContext` 读本轮内存，`persistCompaction` 保存后 `applyPreparation` 更新可见消息、清内存锚并发事件。`application/modelcontext/modelcontext.go` 的 `CompactSession` 在轮外重新加载历史，成功后再次重载 |
+| `domain/conversation/modelcontext/checkpoint.go`、`domain/conversation/history/visible.go`、`application/sessions/session.go` | 投影规则归 `history.VisibleMessages`：按 `CreatedAt` 选最新检查点，在其起始序号插入摘要，跳过其闭区间并过滤历次遮蔽 ID。应用层直接调用领域函数。客户端 `LoadSession` 仍读原文 |
+| `domain/conversation/modelcontext/anchor.go`、`application/agent/react.go`、`application/turns/turn.go` | 锚只覆盖已持久化的正序号消息，末条无序号不生成候选，成功压缩当步无候选。响应有正输入用量才填锚，轮次成功结束后保存有效锚。读写锚失败只降级或告警 |
+| `infrastructure/sqlite/compaction.go`、`session.go` | `CompactionStore.Append/List` 单独保存摘要消息、范围、遮蔽 ID、模型与用量，不保存 `ShadowedMessages` 快照。`SessionStore.SaveContextAnchor` 写会话表三列 |
 
 ## 目标接口与用例
 
-按 [ADR 0003](../adr/0003-kernel-layers.md) 迁入 `kernel/internal/domain/modelcontext/`。按 [ADR 0004](../adr/0004-consumer-interfaces.md) 由消费方定义能力。以下为语义签名，具体类型待定。算法不读库，应用层协调加载、保存和事件发布。
+按 [ADR 0004](../adr/0004-consumer-interfaces.md) 由消费方定义能力。`model.LLMRequest.HistoryRequest()` 构造 `modelcontext.HistoryRequest`，传入 `PromptTokens`（非历史部分的原始估算）、`Envelope`（请求指纹）、`Messages`、`ContextAnchor`、`MaxTokens` 及摘要所需模型和基础指令。对话不依赖完整请求或工具定义。应用层协调加载、保存和事件发布。
 
 1. **恢复**　`重建(原始消息, 检查点列表) → 可见消息`。应用层只需读取历史、列出和追加检查点、读取和保存锚的能力。检查点加载失败向上传递，不能当成从未压缩。
-2. **准备推理**　`准备(本轮可见消息, 指令与环境, 工具, 请求参数, 模型限制, 锚) → 投影、预算、裁剪统计、可选检查点与锚候选或错误`。使用含最新插话和结果的内存消息。超过目标且实际丢组后才尝试摘要，成功时一次压到保留量，失败时沿用确定性投影并报告失败。检查点写入失败则停止该步。
+2. **准备推理**　`准备(HistoryRequest, 模型限制) → 投影、预算、裁剪统计、可选检查点与锚候选或错误`。使用含最新插话和结果的内存消息。超过目标且实际丢组后才尝试摘要，成功时一次压到保留量，失败时沿用确定性投影并报告失败。检查点写入失败则停止该步。
 3. **主动压缩**　空闲会话从存储重建可见消息，跳过触发阈值，按历史自身估算量保留最近约 20%。当前可替换部分不足 4000 token、只保留最后一组或没有收益时返回空结果。摘要调用失败返回错误。成功的检查点只归属会话。
 4. **共用摘要与校准**　领域消费 `Summarizer.Summarize(旧消息, 基础指令, 模型, 输出上限) → 文本、模型、用量或错误`，基础设施可复用推理提供商。主请求返回后依据真实输入量校准并更新锚。摘要用量随检查点记录。
 
-## 验收清单（待补）
+## 验收清单
 
-领域用固定消息和可控估算输入，用例用假摘要器和记录请求的假模型。持久化集成用临时 SQLite 文件执行 Goose 迁移，关闭重开核对。`guardrail/migrations_test.go` 不覆盖下列恢复行为。
+CTX-01…15 都曾通过行为测试，测试函数见[验收证据](../refactoring/evidence.md#模型上下文)。领域用固定消息和可控估算输入，用例用假摘要器和记录请求的假模型。持久化集成用临时 SQLite 文件执行 Goose 迁移，关闭重开核对。
 
 | ID | 层次与场景 | 前置 | 操作 | 可观察断言 |
 | --- | --- | --- | --- | --- |

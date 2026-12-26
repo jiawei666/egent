@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.svg" alt="egent" width="480">
 </p>
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [日本語](README.ja.md)
 
 **用 Go 写的轻量级 coding agent。**
 
@@ -82,30 +82,32 @@ go run .
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.zh-CN.dark.svg">
-  <img alt="分层架构" src="docs/assets/architecture.zh-CN.svg">
+  <img alt="终端界面和无头客户端共用内核，每个数据目录一个实例" src="docs/assets/architecture.zh-CN.svg">
 </picture>
 
-各包职责见 [`AGENTS.md`](AGENTS.md)。
+`main.go` 分派入口：`egent serve` 交给 `kernel/`，`egent -p` 交给 `entry/cli`，交互界面交给 `entry/tui`。两者共用 `entry/client/`，自动发现或启动 `egent serve`。
+
+- `kernel` 装配模型、工具、MCP、日志和存储，`server/` 实现 `proto/egent/v2` 定义的 Connect 服务。
+- `application/` 协调执行、中间件与持久化。内核有[两个核心子域](docs/adr/0007-agent-conversation.md)。`domain/agent/` 负责会话、轮次、协作、模型请求与工具，使用 `domain/conversation/` 提供的历史、预算与压缩能力。`infrastructure/` 提供 SQLite、模型、工具与观测等实现。
 
 ## 当框架用、当范本读
 
-- **复用**：拆走 `app/` 与 `main.go`，换掉入口层就是自己的 Agent。
-- **约定**：分层、注释、迁移、错误哨兵写成了 `guardrail/` 测试。
-- **性能**：实测数据见 [`docs/benchmark.md`](docs/benchmark.md)。
+- **复用**：参照 `entry/cli/run.go` 编写新客户端，接入共享内核。
+- 分层和接口归属见 [`docs/architecture.md`](docs/architecture.md)。
+- **性能**：实测数据见 [`docs/resource-usage.md`](docs/resource-usage.md)。
 
 ## 开发与验证
 
 ```sh
-CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go build ./...
 go vet ./...
-go test ./guardrail
+gofmt -l .
 ```
 
 ## 文档
 
 - [`docs/architecture.md`](docs/architecture.md)：内核当前的整体结构。
 - [`GLOSSARY.md`](GLOSSARY.md)：代码、文档和测试共用的通用语言。
-- [`docs/benchmark.md`](docs/benchmark.md)：启动与内存对标。
 - [`docs/resource-usage.md`](docs/resource-usage.md)：多进程与长会话实测。
 - [`AGENTS.md`](AGENTS.md)：目录职责与交付约定。
 

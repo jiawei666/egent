@@ -1,0 +1,79 @@
+syntax = "proto3";
+package egent.v2;
+option go_package = "github.com/jiawei666/egent/proto/egent/v2;egentv2";
+import "egent/v2/common.proto";
+import "google/protobuf/timestamp.proto";
+
+service GoalService {
+  rpc GetGoal(GetGoalRequest) returns (GetGoalResponse);
+  rpc CreateGoal(CreateGoalRequest) returns (CreateGoalResponse);
+  rpc UpdateGoalObjective(UpdateGoalObjectiveRequest) returns (UpdateGoalObjectiveResponse);
+  rpc PauseGoal(PauseGoalRequest) returns (PauseGoalResponse);
+  rpc ResumeGoal(ResumeGoalRequest) returns (ResumeGoalResponse);
+  rpc ClearGoal(ClearGoalRequest) returns (ClearGoalResponse);
+}
+
+enum GoalStatus {
+  GOAL_STATUS_UNSPECIFIED = 0;
+  GOAL_STATUS_ACTIVE = 1;
+  GOAL_STATUS_PAUSED = 2;
+  GOAL_STATUS_BLOCKED = 3;
+  GOAL_STATUS_COMPLETED = 4;
+}
+message Goal {
+  string session_id = 1;
+  string objective = 2;
+  GoalStatus status = 3;
+  uint32 turns_started = 4;
+  uint32 max_turns = 5;
+  string blocked_reason = 6;
+  reserved 7, 8;
+  reserved "revision", "etag";
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+// 保存目标和启动一轮是两件事。未启动可以表示忙或等待条件。
+message Continuation {
+  string accepted_turn_id = 1;
+  Failure failure = 2;
+}
+message GetGoalRequest { string session_id = 1; }
+// 未设置目标时 goal 缺席。
+message GetGoalResponse { Goal goal = 1; }
+message CreateGoalRequest {
+  Command command = 1;
+  string session_id = 2;
+  string objective = 3;
+  reserved 4;
+  reserved "replace_etag";
+}
+message CreateGoalResponse { Goal goal = 1; Continuation continuation = 2; }
+message UpdateGoalObjectiveRequest {
+  Command command = 1;
+  string session_id = 2;
+  reserved 3;
+  reserved "expected_etag";
+  string objective = 4;
+}
+message UpdateGoalObjectiveResponse { Goal goal = 1; }
+message PauseGoalRequest {
+  Command command = 1;
+  string session_id = 2;
+  reserved 3;
+  reserved "expected_etag";
+}
+message PauseGoalResponse { Goal goal = 1; }
+message ResumeGoalRequest {
+  Command command = 1;
+  string session_id = 2;
+  reserved 3;
+  reserved "expected_etag";
+}
+message ResumeGoalResponse { Goal goal = 1; }
+message ClearGoalRequest {
+  Command command = 1;
+  string session_id = 2;
+  reserved 3;
+  reserved "expected_etag";
+}
+message ClearGoalResponse {}

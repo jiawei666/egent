@@ -44,6 +44,6 @@
 <text x="850.5" y="352" font-size="17" class="ink">219 MB</text>
 <text x="40" y="424" font-size="13" class="faint">egent 空闲内存约为 Claude Code 的 1/10、Codex CLI 的 1/7，安装体积为其 1/3.5 与 1/5.5。</text>
 <text x="40" y="444" font-size="13" class="faint">口径：空闲内存取 phys_footprint（≈ Linux PSS）；egent 以 -trimpath -ldflags &quot;-s -w&quot; 构建，实测于 macOS/arm64；</text>
-<text x="40" y="464" font-size="13" class="faint">竞品数据来自第三方 Linux 启动基准，两列可直接横比。数据与版本快照见 docs/benchmark.md。</text>
+<text x="40" y="464" font-size="13" class="faint">竞品数据来自第三方 Linux 启动基准，两列可直接横比；竞品数值是发布时的一次性快照。</text>
 </g>
 </svg>

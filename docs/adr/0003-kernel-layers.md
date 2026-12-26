@@ -1,32 +1,31 @@
-# 公开内核入口，用四层组织内核实现
+# 在仓库根目录组织内核四层
 
-目前客户端直接引用运行时的类型和句柄，内部调整会牵动多个调用方。内核在 `kernel/` 根包中提供构造和关闭入口，在 `kernel/interfaces/` 提供客户端操作。其余三层放在 `kernel/internal/`，让 Go 工具链阻止内核目录树外的代码直接导入实现包。
-
-## 目标结构
-
-```text
-kernel/                    内核装配与生命周期
-├── interfaces/            对外接口层
-└── internal/
-    ├── application/       应用层
-    ├── domain/            领域层
-    │   ├── runtime/
-    │   ├── agentloop/
-    │   ├── conversation/
-    │   └── modelcontext/
-    └── infrastructure/    基础设施层
-```
+内核是共享服务进程。服务装配、客户端连接和业务规则分别有明确的调用者。原先的内核根包需要转发应用方法，协议包又同时承载领域类型，读一个用例要在多层同名文件之间跳转。现在从根目录直接进入各层。
 
 ## 职责与依赖
 
-- 对外接口层将客户端请求转换为应用用例输入，并适配结果、错误和事件流。后续由这一层实现 Proto 服务方法。公开签名应让内核外的调用者能构造输入、读取输出，无需导入内部包。
-- 应用层调用领域行为并协调事务。例如[接受轮次](0002-turn-acceptance.md)时，应用层协调 Runtime 和 Conversation 的写入，事务提交后才启动 Agent Loop。
-- 领域层按[四个限界上下文](../domain/context-map.md)维护业务规则，不依赖其他三层。应用层和领域层不依赖协议生成类型或具体存储实现。
-- 基础设施层实现内部模块需要的接口，隔离数据库、模型供应商和其他外部技术。
-- `kernel/` 根包连接具体实现并管理内核资源。`main.go` 负责进程启动和入口选择。内部包不反向导入装配它们的根包。
+| 位置 | 职责 |
+| --- | --- |
+| `kernel/` | 内核进程入口与唯一装配根：装配应用、基础设施，构造协议服务并挂载路由 |
+| `entry/client/` | 协议客户端库：发现或启动内核，收发 Connect 消息与事件流 |
+| `entry/tui/`、`entry/cli/` | 终端界面与一次性命令客户端 |
+| `server/` | 实现 `proto/egent/v2/` 的 Connect handler：转换请求、结果、错误和事件，提供客户端持有权拦截器 |
+| `application/` | 编排用例，定义请求、运行中的句柄和仓储接口，协调执行资源、中间件与持久化 |
+| `domain/` | 维护[智能体与对话](0007-agent-conversation.md)两个核心子域的业务规则和公开值类型 |
+| `infrastructure/` | 实现 SQLite、目录锁、模型供应商、工具、技能发现、工作区、MCP 和观测 |
 
-`internal` 约束内核外部的直接导入。内核目录树内的分层依赖由 `guardrail` 检查。目录迁移时同步调整原有分层检查，额外的 lint 建设另行安排。
+`server` 调用 `application`，后者使用领域行为。应用和领域都不导入协议、服务端、入口或具体基础设施。接口随[消费方](0004-consumer-interfaces.md)定义。例如[接受轮次](0002-turn-acceptance.md)时，`turns.TurnAcceptor` 由 SQLite 实现，提交后应用层才启动 Agent Loop。
 
-## 根目录 app 的退出条件
+内核内部的领域包按 [ADR 0007](0007-agent-conversation.md) 单向依赖，`domain/agent/` 使用 `domain/conversation/` 提供的历史与预算能力。`application/agent/` 编排推理、工具调用与检查点写入。`application/model/` 与 `application/tool/` 定义调用端口。技能发现与加载归 `infrastructure/skills/`，协议层与 TUI 各自定义所需接口。
 
-逐步迁移 `app/` 的内核装配、模型选择、MCP 加载、日志初始化、客户端适配和资源释放职责。TUI 和 Headless 调用方完成迁移后，验证启动、模型切换、订阅与轮次执行、取消和关闭路径，确认不再引用旧包后再移除根目录 `app/`。第一版 Proto 保留到内核重构完成后再调整。
+`application.Manager` 只负责装配、注册与生命周期。`NewManager` 和 `NewManagerWithRepositories` 都创建唯一的 `runtime.State`，统一保护会话缓存、启动名额、轮次句柄、父子索引与工具就绪。`kernel` 按用例注入仓储端口。历史查询由 `sessions.Sessions` 提供，协作工具使用 `collaboration.Collaboration`。应用层按用例分包见 [ADR 0009](0009-application-use-case-packages.md)。
+
+六个应用入口按用例划分，领域包按业务规则划分。`guardrail/domain_test.go` 检查包依赖方向。
+
+目录平铺后，Go 的 `internal` 可见性不再隔离这些包。分层依赖由 `guardrail/layers_test.go` 检查：上层只能依赖下层，协议客户端（`entry/client/`、`entry/tui/`、`entry/cli/`）只依赖 `proto/`、`config`、`pkg`（见 [ADR 0010](0010-clients-depend-on-proto-only.md)、[ADR 0011](0011-client-and-kernel-directories.md)）。
+
+## 入口与生命周期
+
+`main.go` 分派入口。`kernel/` 负责服务资源、Agent 装配、工具注册、后台 MCP 加载，以及把各协议服务挂到同一处理器上。`sqlite.Open` 依次获取目录锁、迁移、恢复中断轮次，关闭连接后再释放锁。
+
+`entry/cli/` 与 `entry/tui/` 使用 `entry/client/` 发现或启动共享内核，按协议版本握手。断开客户端不取消已接受的轮次。客户端只收发 `proto/egent/v2/` 生成的消息，附件与领域类型的转换在 `server/`；生成代码由 `scripts/gen-proto.sh` 管理。

@@ -19,10 +19,10 @@ git status --short   # 保留用户已有改动，别覆盖
 
 | 现象 | 先读 |
 | --- | --- |
-| 固定栏/输入框/历史错位、残影、整屏错行 | `ui/tui/view.go` 的 `frameView`、`chromeLayout`、`sanitizeFrameLines` |
-| 按键、粘贴、换行、自动发送 | `ui/tui/input.go`、`ui/tui/model.go` 的 `handleKey`、`deferSubmit` |
-| 内容对不上（多一行少一行、块重复） | `ui/tui/model.go` 的 `handleSessionEvent`、`relayout`、`refreshViewport`、`transcriptView` |
-| 面板/切换器/斜杠菜单 | `ui/tui/switcher.go`、`slash.go`、`view.go` 的 chrome 部分 |
+| 固定栏/输入框/历史错位、残影、整屏错行 | `entry/tui/view.go` 的 `frameView`、`chromeLayout`、`sanitizeFrameLines` |
+| 按键、粘贴、换行、自动发送 | `entry/tui/input.go`、`entry/tui/model.go` 的 `handleKey`、`deferSubmit` |
+| 内容对不上（多一行少一行、块重复） | `entry/tui/model.go` 的 `handleSessionEvent`、`relayout`、`refreshViewport`、`transcriptView` |
+| 面板/切换器/斜杠菜单 | `entry/tui/switcher.go`、`slash.go`、`view.go` 的 chrome 部分 |
 
 ## 1 分诊：看代码还是起真实终端
 
@@ -88,7 +88,7 @@ tmux pipe-pane -t tui
 
 ## 3 定位：应用自有帧 vs 终端屏幕
 
-在 `ui/tui/` 下建一次性探针 `zz_frame_dump.go`，在 `View()` 里把当帧写到
+在 `entry/tui/` 下建一次性探针 `zz_frame_dump.go`，在 `View()` 里把当帧写到
 `$EGENT_TUI_FRAME_DUMP`，头信息带几何：
 
 ```go
@@ -143,6 +143,6 @@ PY
 ## 5 收尾
 
 - 回归测试覆盖正反两面（例：粘贴不发送 **且** 打字后 Enter 仍然发送）
-- `gofmt -l ui/tui`、`go vet ./...`、`go test ./...`、`git diff --check`
+- `gofmt -l entry/tui`、`go vet ./...`、`go test ./...`、`git diff --check`
 - 长期约定变了就同步 `AGENTS.md`：帧出口、按键、粘贴规则各留一句话
 - 删掉探针文件与 `/tmp` 产物，`tmux kill-session -t tui`；提交里不留探针

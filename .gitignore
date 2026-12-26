@@ -4,6 +4,8 @@ __pycache__/
 .env
 .venv
 .DS_Store
+/egent
+/egent.exe
 egent.db
 egent.db-shm
 egent.db-wal
@@ -26,3 +28,6 @@ egent.db-wal
 /bench/stage*.log
 /bench/*.log
 /bench/images/
+
+# 内核实例锁文件
+kernel.lock

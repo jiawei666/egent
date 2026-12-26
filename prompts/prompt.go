@@ -12,7 +12,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/jiawei666/egent/pkg/workspace"
+	"github.com/jiawei666/egent/infrastructure/workspace"
 )
 
 // systemPromptTemplate 是嵌入的稳定系统指令模板正文。

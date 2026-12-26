@@ -1,8 +1,7 @@
 // Package cli 是 egent 的命令行入口：子命令分发、一次性命令的选项解析、
 // config 子命令，以及帮助与版本输出。
 //
-// 它只做参数到调用的翻译：真正的装配与轮次执行在 app、runtime 和 ui/headless
-// 里；进程退出码由 main 根据返回的错误决定。
+// 一次性命令交给 runHeadless，进程退出码由 main 根据返回的错误决定。
 package cli
 
 import (
@@ -16,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/jiawei666/egent/config"
-	"github.com/jiawei666/egent/entry/headless"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
@@ -157,7 +155,7 @@ func runPrint(
 		}
 	}
 
-	err = headless.Run(ctx, headless.Options{
+	err = runHeadless(ctx, runOptions{
 		Prompt:    prompt,
 		SessionID: options.sessionID,
 		Verbose:   options.verbose,
@@ -168,7 +166,7 @@ func runPrint(
 	if err != nil {
 		return err
 	}
-	// headless.Run 把取消当作正常结束；一次性命令要把它映射成非零退出码。
+	// runHeadless 把取消当作正常结束；一次性命令要把它映射成非零退出码。
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
@@ -256,6 +254,7 @@ func printUsage(stdout io.Writer) {
 Usage:
   egent                        start the terminal UI
   egent -p [opts] "<prompt>"   run a single turn without the UI
+  egent serve                  run the local Connect service (loopback only)
   egent config init            write the default config template
   egent --version              print the version
   egent --help                 show this help
