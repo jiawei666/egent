@@ -53,4 +53,4 @@ jobs:
           cache: true
 
       - name: 并发路径竞态检查
-        run: go test -race ./agent ./runtime ./tools
+        run: go test -race ./domain/... ./application/... ./infrastructure/tools
