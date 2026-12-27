@@ -58,7 +58,7 @@ Requires Go 1.24+, a model endpoint and `bash`.
 
 ## Mobile pairing
 
-With the kernel running, run `egent bridge` in a separate terminal and scan the QR code in the mobile app. Keep this terminal open. Route the dedicated HTTPS tunnel to `127.0.0.1:18766` only. The first device to redeem the code gains access to sessions and tools. See the [gateway guide](entry/bridge/README.md).
+With the kernel running, run `egent bridge` in a separate terminal and scan the QR code in the mobile app. Keep this terminal open. From any other terminal, use `egent pair` for a fresh QR code, `egent list` to see devices, `egent revoke <device-id>` to revoke access, or `egent quit` to stop the gateway. Route the dedicated HTTPS tunnel to `127.0.0.1:18766` only. The first device to redeem the code gains access to sessions and tools. See the [gateway guide](entry/bridge/README.md).
 
 ## Configuration
 

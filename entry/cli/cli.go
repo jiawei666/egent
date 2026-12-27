@@ -47,6 +47,8 @@ func Run(
 			return true, runConfigCommand(args[1:], stdout)
 		case "bridge":
 			return true, runBridgeCommand(ctx, args[1:], stdout)
+		case "pair", "pair-json", "list", "revoke", "quit":
+			return true, runBridgeControl(ctx, args, stdout)
 		case "shutdown":
 			return true, runShutdownCommand(ctx, version, stdout)
 		default:
@@ -260,6 +262,11 @@ Usage:
   egent -p [opts] "<prompt>"   run a single turn without the UI
   egent serve                  run the local Connect service (loopback only)
   egent bridge                 run the mobile gateway and show a pairing QR code
+  egent pair                   show a fresh mobile pairing QR code here
+  egent pair-json              print a one-time pairing invitation as JSON
+  egent list                   list paired mobile devices
+  egent revoke <device-id>     revoke a mobile device
+  egent quit                   stop the mobile gateway only
   egent shutdown               stop the running kernel process
   egent config init            write the default config template
   egent --version              print the version

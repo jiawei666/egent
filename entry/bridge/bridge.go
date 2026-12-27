@@ -12,27 +12,29 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
 
 const endpoint = "https://egent-api.yuanjiawei.me"
 
-func (g *gateway) invite(asJSON bool) error {
+func (g *gateway) invite(out io.Writer, asJSON bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randomBytes(32))
 	if asJSON {
 		payload, _ := json.Marshal(map[string]string{"endpoint": endpoint, "secret": secret})
-		fmt.Fprintln(g.output, string(payload))
+		if _, err := fmt.Fprintln(out, string(payload)); err != nil {
+			return err
+		}
 	} else {
 		qr, err := terminalQR(secret)
 		if err != nil {
 			return err
 		}
-		fmt.Fprint(g.output, "用 Egent 扫码即连接 · 5 分钟内有效 · 请勿分享\n", qr)
+		if _, err := io.WriteString(out, qr); err != nil {
+			return err
+		}
 	}
 	g.secret = secret
 	g.expires = time.Now().Add(5 * time.Minute)
@@ -75,20 +77,20 @@ func (g *gateway) pair(w http.ResponseWriter, r *http.Request, body []byte) {
 }
 
 func (g *gateway) command(line string) error {
-	args := strings.Fields(line)
-	if len(args) == 0 {
-		return nil
-	}
+	return g.execute(strings.Fields(line), g.output)
+}
+
+func (g *gateway) execute(args []string, out io.Writer) error {
 	switch {
 	case len(args) == 1 && (args[0] == "pair" || args[0] == "pair-json"):
-		return g.invite(args[0] == "pair-json")
+		return g.invite(out, args[0] == "pair-json")
 	case len(args) == 2 && args[0] == "revoke":
 		return g.revoke(args[1])
 	case len(args) == 1 && args[0] == "list":
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		for id, d := range g.devices {
-			fmt.Fprintf(g.output, "%s %q\n", id, d.Name)
+			fmt.Fprintf(out, "%s %q\n", id, d.Name)
 		}
 		return nil
 	}
@@ -99,6 +101,9 @@ func (g *gateway) console(input io.Reader) error {
 	scanner := bufio.NewScanner(input)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
 		if line == "quit" {
 			return nil
 		}
@@ -114,11 +119,7 @@ func Run(ctx context.Context, port, kernelPort int, input io.Reader, output io.W
 	if kernelPort < 1 || kernelPort > 65535 || port < 0 || port > 65535 {
 		return errors.New("无效端口")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir, err := filepath.Abs(filepath.Join(home, ".egent", "bridge"))
+	dir, err := bridgeDir()
 	if err != nil {
 		return err
 	}
@@ -137,13 +138,19 @@ func Run(ctx context.Context, port, kernelPort int, input io.Reader, output io.W
 	}
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10}
 	defer server.Close()
-	done := make(chan error, 2)
-	fmt.Fprintf(output, "%s → 127.0.0.1:%d。输入 pair 刷新二维码、list 列出设备、revoke <设备 ID> 撤销、quit 退出。\n", listener.Addr(), kernelPort)
+	done := make(chan error, 3)
+	control, err := listenControl(dir)
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	fmt.Fprintf(output, "%s → 127.0.0.1:%d。另开终端执行 egent pair、egent list、egent revoke <设备 ID> 或 egent quit。\n", listener.Addr(), kernelPort)
 	if showCode {
-		if err := g.invite(false); err != nil {
+		if err := g.invite(output, false); err != nil {
 			return err
 		}
 	}
+	go func() { done <- g.serveControl(control) }()
 	go func() { done <- server.Serve(listener) }()
 	go func() { done <- g.console(input) }()
 	select {

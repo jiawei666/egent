@@ -58,7 +58,7 @@ go run .
 
 ## 手机配对
 
-内核运行后，另开终端执行 `egent bridge`，在手机 App 中扫描二维码，保持终端运行。专用 HTTPS 隧道只转发到 `127.0.0.1:18766`。首台使用有效二维码的设备可以读取会话和调用工具，请勿分享二维码。详见[网关说明](entry/bridge/README.md)。
+内核运行后，另开终端执行 `egent bridge`，在手机 App 中扫描二维码，保持终端运行。之后可在其他终端执行 `egent pair` 刷新二维码、`egent list` 查看设备、`egent revoke <设备ID>` 撤销配对或 `egent quit` 停止网关。专用 HTTPS 隧道只转发到 `127.0.0.1:18766`。首台使用有效二维码的设备可以读取会话和调用工具，请勿分享二维码。详见[网关说明](entry/bridge/README.md)。
 
 ## 配置
 
