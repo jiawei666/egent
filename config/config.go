@@ -16,23 +16,24 @@ import (
 
 // Load 读取用户配置和进程环境变量。
 //
-// 开发模式：当前目录 .env 含 EGENT_ 变量时只使用 .env 和进程环境变量。
-// 用户模式：没有上述 .env 时读取 ~/.egent/config.json，缺失时自动创建模板。
+// 开发构建（version 为 "dev"，即未注入版本号的 `go run` 与 `go build`）在当前
+// 目录 .env 含 EGENT_ 变量时只使用 .env 和进程环境变量；其余情况读
+// ~/.egent/config.json，缺失时自动创建模板。正式构建一律不读 .env。
 // 两种模式下进程环境变量都优先，空字符串视为未设置。
-func Load() (Config, error) {
+func Load(version string) (Config, error) {
 	configDir, err := ConfigDir()
 	if err != nil {
 		return Config{}, err
 	}
 	configPath := filepath.Join(configDir, ConfigFileName)
 
-	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Config{}, fmt.Errorf("load .env: %w", err)
+	if err := LoadDotEnv(version); err != nil {
+		return Config{}, err
 	}
 
-	// 当前目录的 .env 含 EGENT_ 变量时视为仓库内开发环境：只读 .env 和进程环境
-	// 变量，不读取、也不自动创建 ~/.egent/config.json。
-	devMode := hasEgentDotEnv()
+	// 开发构建且当前目录的 .env 含 EGENT_ 变量时视为仓库内开发环境：只读 .env 和
+	// 进程环境变量，不读取、也不自动创建 ~/.egent/config.json。
+	devMode := isDevBuild(version) && hasEgentDotEnv()
 	settings := fileSettings{}
 	if !devMode {
 		// 新用户首次启动自动创建目录和模板；创建失败不阻断纯环境变量启动。
@@ -377,6 +378,32 @@ func loadTimeZone(name string) (TimeZone, error) {
 		Name:     name,
 		Location: location,
 	}, nil
+}
+
+// devVersion 是未经发布脚本注入的版本号，`go run` 与 `go build` 都用它。
+const devVersion = "dev"
+
+// isDevBuild 报告这次构建是不是开发构建。
+//
+// 只有 scripts/build-npm.sh 会通过 -ldflags 注入版本号，其余构建都是 "dev"。
+func isDevBuild(version string) bool {
+	return version == "" || version == devVersion
+}
+
+// LoadDotEnv 把当前目录 .env 载入进程环境，只对开发构建生效。
+//
+// 正式构建一律不读 .env：仓库目录里遗留的 .env 不该改变已安装版本用的内核地址、
+// 数据目录和模型凭据。单独导出是给只需要内核地址的命令（`egent shutdown`）用的，
+// 它要和其它入口走同一条 .env 门槛，但不该因为缺模型凭据或 mcp.json 写错而
+// 连停内核都做不到。
+func LoadDotEnv(version string) error {
+	if !isDevBuild(version) {
+		return nil
+	}
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("load .env: %w", err)
+	}
+	return nil
 }
 
 // hasEgentDotEnv 报告当前目录的 .env 是否包含 EGENT_ 配置项。

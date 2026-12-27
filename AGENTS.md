@@ -151,9 +151,12 @@ egent 是以 coding agent 为目标的 Go Agent 框架。核对中文注释、Go
   表达。相对路径和命令目录按工作目录解析，缺失或非绝对路径时回退注册根目录。
 - 工具在轮次使用前注册完毕，使用期间集合与定义顺序稳定。工具注册表没有锁，协程不能和
   同步注册并发写。
-- 配置统一走 `config.Load`：当前目录 `.env` 含 `EGENT_` 变量时只读 `.env` 与进程环境变量，
-  否则读 `~/.egent/config.json`（缺失则生成模板），未知字段直接报错。新增配置同步
-  `config/item.go`、`config/home.go`、加载与校验、`.env.example` 和测试；
+- 配置统一走 `config.Load`：开发构建（`version == "dev"`）在当前目录 `.env` 含 `EGENT_`
+  变量时只读 `.env` 与进程环境变量，否则读 `~/.egent/config.json`（缺失则生成模板），
+  未知字段直接报错。**正式构建一律不读 `.env`**：仓库目录里遗留的 `.env` 不能改变已发布
+  版本的内核地址、库和凭据。需要内核地址而不需要其余配置的命令（`egent shutdown`）只调
+  `config.LoadDotEnv`，让它和 `Connect` 走到同一个内核；那份配置写坏也要能停内核。
+  新增配置同步 `config/item.go`、`config/home.go`、加载与校验、`.env.example` 和测试；
   `server` 与核心循环不自己读环境变量。
 - 联网搜索用提供商原生工具（OpenAI `web_search`、Anthropic `web_search_20250305`），由
   `EGENT_WEB_SEARCH_ENABLED` 控制并复用模型凭据，不引入第三方 key。结果作为独立分段持久化；

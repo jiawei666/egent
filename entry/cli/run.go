@@ -85,7 +85,7 @@ func runHeadless(ctx context.Context, options runOptions) error {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	defer slog.SetDefault(previous)
-	cfg, err := config.Load()
+	cfg, err := config.Load(options.Version)
 	if err != nil {
 		return err
 	}

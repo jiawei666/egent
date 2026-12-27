@@ -30,7 +30,7 @@ func main() {
 		exitFor(cliErr)
 		return
 	} else {
-		err = tui.Start(ctx)
+		err = tui.Start(ctx, version)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "egent:", err)

@@ -21,10 +21,10 @@ import (
 const mcpPollInterval = 200 * time.Millisecond
 
 // Start 连接共享内核并启动终端界面，退出时只断开当前终端的连接。
-func Start(ctx context.Context) error {
+func Start(ctx context.Context, version string) error {
 	// 客户端日志不能写进全屏界面，内核日志由服务进程记录。
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	cfg, err := config.Load()
+	cfg, err := config.Load(version)
 	if err != nil {
 		return err
 	}

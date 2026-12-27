@@ -17,6 +17,7 @@ import (
 var testBudget = map[string]int{
 	"application":                      3,
 	"application/agent":                3,
+	"config":                           1,
 	"domain/agent/collaboration":       1,
 	"domain/agent/loop":                3,
 	"domain/agent/model":               2,

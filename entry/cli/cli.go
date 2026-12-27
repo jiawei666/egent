@@ -46,7 +46,7 @@ func Run(
 		case "config":
 			return true, runConfigCommand(args[1:], stdout)
 		case "shutdown":
-			return true, runShutdownCommand(ctx, stdout)
+			return true, runShutdownCommand(ctx, version, stdout)
 		default:
 			return true, fmt.Errorf("%w: unknown command %q; run egent --help", apperrors.ErrCLIUsage, args[0])
 		}
@@ -267,7 +267,8 @@ Usage:
 	fmt.Fprint(stdout, `
 Configuration:
   config file: ~/.egent/config.json (created on first user-mode run)
-  dev mode:    ./.env containing EGENT_* is used as-is, without the config file
+  dev mode:    dev builds (go run / go build) read ./.env containing EGENT_* as-is;
+               release builds only use the config file
   priority:    environment variables > ./.env > config.json
   model:       optional; picked from EGENT_LLM_MODEL, the local selection, then the provider model list
 `)

@@ -37,9 +37,16 @@ const (
 
 // Start 启动本地内核。监听失败、收到信号或协议关机都按同一顺序释放资源。
 func Start(ctx context.Context, version string) (runErr error) {
-	cfg, err := config.Load()
+	cfg, err := config.Load(version)
 	if err != nil {
 		return err
+	}
+	// 监听地址只读一次，随即从本进程环境里删掉：客户端用的是 EGENT_SERVE_ADDR=...
+	// 启动内核，而内核是长驻进程，工具与 MCP 子进程都会继承它的环境。留着会让在
+	// 会话里跑起来的 egent 按继承的地址走而忽略自己的 .env，把另一个内核顶掉。
+	addr := config.DefaultAddr()
+	if err := os.Unsetenv("EGENT_SERVE_ADDR"); err != nil {
+		return fmt.Errorf("clear EGENT_SERVE_ADDR: %w", err)
 	}
 	h, err := openHost(ctx, cfg, version)
 	if err != nil {
@@ -57,7 +64,7 @@ func Start(ctx context.Context, version string) (runErr error) {
 	defer func() {
 		runErr = errors.Join(runErr, manager.Shutdown(context.WithoutCancel(ctx)))
 	}()
-	return Run(serveCtx, Options{Addr: config.DefaultAddr(), Handler: h.handler(manager, stop)})
+	return Run(serveCtx, Options{Addr: addr, Handler: h.handler(manager, stop)})
 }
 
 // host 保存一次运行装配出的共享依赖。
