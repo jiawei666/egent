@@ -197,14 +197,8 @@ func (m *model) confirmNewSession() tea.Cmd {
 		return nil
 	}
 	m.startNewSession()
-	titleChanged := m.workingDirectory != expanded
-	m.workingDirectory = expanded
-	m.gitBranch = detectGitBranch(m.ctx, expanded)
 	m.closeSwitcher()
-	if !titleChanged {
-		return nil
-	}
-	return tea.SetWindowTitle(m.windowTitle())
+	return m.applyWorkingDirectory(expanded)
 }
 
 // loadSwitcherCommand 异步加载会话列表。

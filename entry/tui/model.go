@@ -1535,6 +1535,22 @@ func (m *model) resetSessionPanels() {
 	m.goalDismissedRevision = 0
 }
 
+// applyWorkingDirectory 把界面切到新的工作目录，返回切换产生的命令。
+//
+// 技能目录按会话的工作目录解析，所以目录一变就先清掉上一个目录的清单再异步
+// 查新的：留着旧清单，斜杠菜单会把上一个项目的技能当成本目录的候选，而回来
+// 的结果又被目录校验丢掉，新目录的技能就一个也不会出现。目录变化还要重设窗口
+// 标题，多个窗口并排时靠标题区分项目。
+func (m *model) applyWorkingDirectory(directory string) tea.Cmd {
+	if directory == "" || directory == m.workingDirectory {
+		return nil
+	}
+	m.workingDirectory = directory
+	m.gitBranch = detectGitBranch(m.ctx, directory)
+	m.skills = nil
+	return tea.Batch(tea.SetWindowTitle(m.windowTitle()), m.loadSkillsCommand())
+}
+
 // applyGoal 更新面板上的目标，并返回完成态需要延时收起的命令。
 //
 // 完成态先留在界面上展示一段时间再消失：目标做完的那一刻正是用户想看结果

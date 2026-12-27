@@ -839,13 +839,8 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	m.sessionTitle = session.GetTitle()
 	// 先清掉上一个会话的清单和目标，再由下面的查询回填新会话的那一份。
 	m.resetSessionPanels()
-	// 目录变化要重设窗口标题：多个窗口并排时靠标题区分项目。
-	titleChanged := false
-	if workingDir := session.GetWorkingDir(); workingDir != "" {
-		titleChanged = m.workingDirectory != workingDir
-		m.workingDirectory = workingDir
-		m.gitBranch = detectGitBranch(m.ctx, workingDir)
-	}
+	// 目录变化先清掉上一个目录的技能清单，再异步查新目录的那一份。
+	directoryCommand := m.applyWorkingDirectory(session.GetWorkingDir())
 	m.sessionReady = true
 	m.sessionClosed = false
 	// 切到正在运行的会话时沿用列表里的轮次状态，Esc 取消和 Tab 排队
@@ -879,8 +874,8 @@ func (m *model) handleSessionResumed(message sessionResumedMessage) tea.Cmd {
 	if m.running {
 		commands = append(commands, m.spinner.Tick)
 	}
-	if titleChanged {
-		commands = append(commands, tea.SetWindowTitle(m.windowTitle()), m.loadSkillsCommand())
+	if directoryCommand != nil {
+		commands = append(commands, directoryCommand)
 	}
 	// 切过去就持有这个会话：其他进程此时打开会看到占用提示。切走的会话
 	// 不释放，持有一直持续到本进程退出。
