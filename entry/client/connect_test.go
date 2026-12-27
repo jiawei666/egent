@@ -2,10 +2,13 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -80,7 +83,6 @@ func Test内核连接与构建一致性(t *testing.T) {
 				ProtocolVersion:  proto.ProtocolVersion,
 				KernelInstanceId: "instance-old",
 				BuildId:          "another-build",
-				Pid:              4321,
 			},
 			onStop: onStop,
 		}
@@ -151,6 +153,22 @@ func Test内核连接与构建一致性(t *testing.T) {
 		}
 		if len(kernel.stopped) != 1 || kernel.stopped[0] != "instance-old" {
 			t.Fatalf("关机请求 = %v，期望按实例标识停掉旧内核", kernel.stopped)
+		}
+	})
+
+	t.Run("旧内核停止监听但进程仍在清理时不能启动新内核", func(t *testing.T) {
+		var service *httptest.Server
+		kernel := oldKernel(func() { go service.Close() })
+		// 用测试进程模拟停止监听后仍持有目录锁的旧内核。
+		kernel.info.Pid = uint32(os.Getpid())
+		_, handler := egentv2connect.NewSystemServiceHandler(kernel)
+		service = httptest.NewServer(handler)
+		defer service.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		err := stopKernel(ctx, New(nil, service.URL), service.Listener.Addr().String(), kernel.info)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("旧内核进程仍存活，应等待至上下文到期，得到 %v", err)
 		}
 	})
 

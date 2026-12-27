@@ -155,7 +155,8 @@ func buildMatches(info *egentv2.GetInfoResponse) bool {
 	return local == "" || info.GetBuildId() == "" || info.GetBuildId() == local
 }
 
-// stopKernel 停掉由另一个构建启动的内核，并等它让出地址。
+// stopKernel 等旧内核退出。停止监听后它还要清理运行中的轮次、MCP 和追踪，
+// 直到关闭数据库才会释放数据目录锁。没有进程号时只能按监听地址判断。
 func stopKernel(
 	ctx context.Context,
 	c *Client,
@@ -177,7 +178,7 @@ func stopKernel(
 		if err != nil {
 			return fmt.Errorf("serve: kernel at %s is not usable: %w", addr, err)
 		}
-		if existing == nil {
+		if existing == nil && (info.GetPid() == 0 || processExited(info.GetPid())) {
 			return nil
 		}
 		if time.Now().After(deadline) {
