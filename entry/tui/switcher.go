@@ -829,16 +829,21 @@ func switcherDirectoryLabel(directory string) string {
 	return directory
 }
 
-// holdSessionCommand 异步取得会话持有。
-//
-// 持有是进程级的：切走的会话不释放，这样界面在会话之间来回切也不会把
-// 占用让给别的进程。
+// holdSessionCommand 打开或切换会话时只尝试普通持有。
 func (m *model) holdSessionCommand(sessionID string) tea.Cmd {
+	return m.requestHold(sessionID, false)
+}
+
+// requestHold 将异步结果绑定到发起请求的会话。
+func (m *model) requestHold(sessionID string, takeover bool) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
 	return func() tea.Msg {
 		if client == nil || sessionID == "" {
 			return sessionHoldMessage{sessionID: sessionID}
+		}
+		if takeover {
+			return sessionHoldMessage{sessionID: sessionID, takeover: true, err: client.TakeoverSession(ctx, sessionID)}
 		}
 		return sessionHoldMessage{
 			sessionID: sessionID,
@@ -848,19 +853,37 @@ func (m *model) holdSessionCommand(sessionID string) tea.Cmd {
 }
 
 // handleSessionHold 处理取得持有的结果：被别的进程占着时立刻锁住输入框。
-func (m *model) handleSessionHold(message sessionHoldMessage) tea.Cmd {
-	if message.err == nil {
-		return nil
+func (m *model) handleSessionHold(message sessionHoldMessage) {
+	if message.sessionID != m.sessionID {
+		return
 	}
-	if rpc.ReasonOf(message.err) == egentv2.Reason_REASON_SESSION_OCCUPIED {
-		return m.loadOccupancyCommand()
+	if message.err == nil {
+		m.occupancy = egentv2.Occupancy_OCCUPANCY_LOCAL
+		return
+	}
+	occupied := m.lockIfOccupied(message.err)
+	if message.takeover {
+		m.addNotice(message.err.Error(), "notice:takeover")
+		m.scrollTranscriptToBottom()
+		return
+	}
+	if occupied {
+		return
 	}
 	slog.Warn(
 		"tui hold session failed",
 		"session_id", message.sessionID,
 		"error", message.err,
 	)
-	return nil
+}
+
+// lockIfOccupied 在持有权交接后收到写入拒绝时锁住输入框。
+func (m *model) lockIfOccupied(err error) bool {
+	if rpc.ReasonOf(err) != egentv2.Reason_REASON_SESSION_OCCUPIED {
+		return false
+	}
+	m.occupancy = egentv2.Occupancy_OCCUPANCY_OTHER_KERNEL
+	return true
 }
 
 // inputLocked 报告输入框是否因为会话被其他进程占用而封住。
@@ -878,7 +901,7 @@ func (m *model) loadOccupancyCommand() tea.Cmd {
 			return occupancyLoadedMessage{}
 		}
 		occupancy, err := client.SessionOccupancy(ctx, sessionID)
-		return occupancyLoadedMessage{occupancy: occupancy, err: err}
+		return occupancyLoadedMessage{sessionID: sessionID, occupancy: occupancy, err: err}
 	}
 }
 
@@ -887,6 +910,9 @@ func (m *model) loadOccupancyCommand() tea.Cmd {
 // 占用状态只在打开会话时读取、以及用户主动请求时刷新，不做后台轮询；
 // 对面释放后按一次 Ctrl+G 就能恢复输入并重新取得持有。
 func (m *model) handleOccupancyLoaded(message occupancyLoadedMessage) tea.Cmd {
+	if message.sessionID != m.sessionID {
+		return nil
+	}
 	if message.err != nil {
 		slog.Warn(
 			"tui session occupancy check failed",

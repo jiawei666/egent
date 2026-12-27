@@ -117,9 +117,21 @@ func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
 
 // HoldSession 让当前客户端持有会话。
 func (c *Client) HoldSession(ctx context.Context, sessionID string) error {
-	_, err := c.sessions.HoldSession(ctx, connect.NewRequest(&egentv2.HoldSessionRequest{
-		SessionId: sessionID,
-	}))
+	return c.holdSession(ctx, sessionID, false)
+}
+
+// TakeoverSession 只用于用户明确要求接管其他客户端持有的会话。
+func (c *Client) TakeoverSession(ctx context.Context, sessionID string) error {
+	return c.holdSession(ctx, sessionID, true)
+}
+
+// holdSession 复用持有请求，普通持有不发送接管指令。
+func (c *Client) holdSession(ctx context.Context, sessionID string, takeover bool) error {
+	req := connect.NewRequest(&egentv2.HoldSessionRequest{SessionId: sessionID})
+	if takeover {
+		req.Header().Set(controlHeader, "takeover")
+	}
+	_, err := c.sessions.HoldSession(ctx, req)
 	return err
 }
 

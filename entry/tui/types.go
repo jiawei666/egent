@@ -229,6 +229,8 @@ type switcherRefreshMessage struct{}
 
 // sessionHoldMessage 是取得会话持有的异步结果。
 type sessionHoldMessage struct {
+	// takeover 表示用户主动接管。
+	takeover bool
 	// sessionID 是目标会话标识。
 	sessionID string
 	// err 是操作失败原因。
@@ -259,6 +261,8 @@ type quitConfirmExpiredMessage struct {
 
 // occupancyLoadedMessage 是当前会话占用状态的检查结果。
 type occupancyLoadedMessage struct {
+	// sessionID 防止切换会话后应用旧结果。
+	sessionID string
 	// occupancy 是其他进程的占用情况。
 	occupancy egentv2.Occupancy
 	// err 是检查失败原因。

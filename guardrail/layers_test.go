@@ -40,7 +40,7 @@ func layerOf(pkg string) string {
 			name = rest[:index]
 		}
 		switch name {
-		case "client", "tui", "cli":
+		case "client", "tui", "cli", "bridge":
 			return "entry/" + name
 		default:
 			return "entry"
@@ -75,7 +75,9 @@ func Test分层依赖方向(t *testing.T) {
 		"entry/client": {"proto": true, "config": true, "pkg": true},
 		// 终端客户端：只经 entry/client 与 proto 类型使用内核。
 		"entry/tui": {"entry/client": true, "proto": true, "config": true, "pkg": true},
-		"entry/cli": {"entry/client": true, "proto": true, "config": true, "pkg": true},
+		"entry/cli": {"entry/client": true, "entry/bridge": true, "proto": true, "config": true, "pkg": true},
+		// 手机网关只转发协议，不调用内核内部实现。
+		"entry/bridge": {},
 		// 协议实现层：消费应用用例端口与领域公开类型，不装配、不碰基础设施。
 		"server": {"application": true, "domain": true, "proto": true, "pkg": true},
 		// 应用用例与领域：只用自身与领域公开能力。
@@ -127,7 +129,7 @@ func Test协议客户端不依赖内核(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients := map[string]bool{"entry/client": true, "entry/tui": true, "entry/cli": true}
+	clients := map[string]bool{"entry/client": true, "entry/tui": true, "entry/cli": true, "entry/bridge": true}
 	for _, edge := range edges {
 		if !strings.HasPrefix(edge.To, modulePath+"/") {
 			continue

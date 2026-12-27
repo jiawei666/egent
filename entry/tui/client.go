@@ -28,10 +28,11 @@ type Client interface {
 	SessionTree(ctx context.Context, sessionID string) ([]*egentv2.SessionSummary, error)
 	// CloseSession 关闭一个会话，关闭后它不再出现在会话列表里。
 	CloseSession(ctx context.Context, sessionID string) error
-	// HoldSession 让本进程持有会话占用；打开或切换过去就算持有，
-	// 直到进程退出才释放。
+	// HoldSession 尝试持有会话，不接管其他客户端的持有权。
 	HoldSession(ctx context.Context, sessionID string) error
-	// SessionOccupancy 返回会话是否正被另一个进程的轮次占用。
+	// TakeoverSession 按用户明确要求接管会话。
+	TakeoverSession(ctx context.Context, sessionID string) error
+	// SessionOccupancy 返回当前客户端看到的会话占用。
 	SessionOccupancy(ctx context.Context, sessionID string) (egentv2.Occupancy, error)
 	// LoadSession 返回会话快照与全部原始消息。
 	LoadSession(

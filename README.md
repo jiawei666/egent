@@ -56,6 +56,10 @@ go run .
 
 Requires Go 1.24+, a model endpoint and `bash`.
 
+## Mobile pairing
+
+With the kernel running, run `egent bridge` in a separate terminal and scan the QR code in the mobile app. Keep this terminal open. Route the dedicated HTTPS tunnel to `127.0.0.1:18766` only. The first device to redeem the code gains access to sessions and tools. See the [gateway guide](entry/bridge/README.md).
+
 ## Configuration
 
 Common variables:

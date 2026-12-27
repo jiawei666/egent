@@ -197,7 +197,7 @@ const (
 	textSessionStatusBlank       = " "
 	textSwitcherUnknownDirectory = "unknown directory"
 	textSessionOccupiedLine      = "another client holds this session"
-	textSessionOccupiedRetry     = " · Ctrl+G to recheck"
+	textSessionOccupiedRetry     = " · Ctrl+T to take over · Ctrl+G to recheck"
 	textSessionOccupiedNotice    = textSessionOccupiedLine
 )
 

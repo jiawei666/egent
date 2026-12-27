@@ -1,0 +1,62 @@
+# 手机回环网关
+
+先启动本机内核，再在另一个终端运行主仓库构建的 `egent`。网关会保持前台运行，退出只会断开手机通道。
+
+```sh
+egent bridge
+```
+
+默认监听 `127.0.0.1:18766`，上游为 `127.0.0.1:8765`。开发内核在 8766 时运行 `egent bridge -kernel-port 8766`。`-port 0` 分配随机回环端口，实际地址见输出首行。网关不会启动内核、隧道或公网服务。配对地址固定为 `https://egent-api.yuanjiawei.me`，需已有受信任的 HTTPS 入口转发到网关端口才能远程使用。请勿将内核端口直接暴露出去。
+
+## 配对与撤销
+
+1. 交互终端启动后自动显示一次性二维码，用手机 App 扫码即可。输入 `pair` 可刷新。已有配对可用 `egent bridge --no-pair` 跳过自动出码，输出重定向时也不会自动出码。终端支持 256 色且至少 80 列、40 行时可以完整显示。`pair-json` 可生成手动粘贴的 JSON。每次生成都会替换旧邀请，5 分钟内有效。
+2. 首台持有效邀请提交公钥的设备将直接获得访问权限。请在私密环境中生成，避免共享屏幕、截图和终端日志。扫码后无需再输入命令。
+3. `list` 显示设备 ID 与名称，`revoke <设备ID>` 持久撤销并取消该设备正在代理的请求和订阅。已送达内核的操作仍可能继续。`quit` 或关闭标准输入会退出网关。
+
+每台已批准设备都能读取会话、发起轮次、请求接管及触发本机工具执行。只批准可信设备。HTTPS 入口能读取请求和响应，签名不提供端到端加密。设备公钥与有效期内的 nonce 存在 `~/.egent/bridge/devices.json`，网关写入的文件权限为 `0600`。同时只运行一个使用该目录的实例。测试时先编译，再用独立临时 `HOME` 运行二进制，保持标准输入打开。
+
+## 请求约定
+
+仅接受精确路径的 POST，无查询参数、无压缩、不跟随重定向。配对请求 `/pair` 使用 `application/json`，字段为 `secret`、`publicKey`（标准 base64 编码的 65 字节 X9.63 非压缩 P-256 公钥）与 `name`。二维码以 `EGENT:1:` 开头，后接 52 位大写 Base32 字符。手机使用固定 HTTPS 入口，原样提交这 52 个字符作为 `secret`。绑定成功后邀请立即失效，并返回 `{"deviceID":"..."}`。
+
+其他请求均需签名。将以下七行按顺序用 LF 连接，末尾不加 LF，保留 UUID 的原始大小写。使用 P-256 ECDSA 对 UTF-8 消息做 SHA-256 签名，将 DER 签名用标准 base64 编码放入 `X-Signature`。
+
+```text
+X-Device-ID 的值
+Egent-Client-Id 的值（客户端实例 UUID v4）
+X-Timestamp 的值（十进制 Unix 秒，允许偏差 60 秒）
+X-Nonce 的值（每次请求重新生成 UUID v4）
+Egent-Session-Control 的值（缺省保留空行）
+以 / 开头的请求路径
+实际请求体全部字节的 SHA-256 小写十六进制
+```
+
+仅 `GetInfo` 允许 `heartbeat`、`disconnect`，仅 `HoldSession` 允许 `takeover`。网关透传内核状态、Connect 错误正文与 `Egent-Session-Control` 响应头。接管能力取决于内核版本。普通请求使用 `application/json`，`WatchEvents` 使用 `application/connect+json`，签名覆盖完整 Connect 帧。代理逐块刷新流。
+
+允许的路径按 `/egent.v2.<服务>/<方法>` 组成。
+
+| 服务 | 方法 |
+| --- | --- |
+| SystemService | GetInfo |
+| SessionService | ListSessions、CreateSession、GetSession、HoldSession |
+| ConversationService | ListMessages |
+| TurnService | StartTurn、GetTurn、ListTurns、InjectInput、CancelTurn |
+| EventService | WatchEvents |
+
+## 文件与限制
+
+`POST /files` 使用 `application/octet-stream` 发送原始字节，`X-Filename` 是 UTF-8 文件名的标准 base64。文件名限 200 字节，禁止路径分隔符、冒号、控制字符、`.` 和 `..`。上传时在前述七行签名数据后追加一个 LF 和 `X-Filename` 的完整 base64 值，末尾无 LF。文件内容和名称都纳入签名，网关仍会校验文件名。响应 `{"path":"/absolute/..."}` 可作为文本提交给内核。上传目录为 `~/.egent/bridge/uploads/file-*`，每次随机创建私有目录，权限 `0700`，文件权限 `0600`。不提供下载或自动清理。确认对应轮次和后续会话无需再引用后，在本机按返回路径移除对应文件及其空目录。撤销设备不会删除文件。
+
+每自然分钟全局限制 10 次配对、12 次上传和 600 次 RPC。配对上限 4 KiB，普通 RPC 2 MiB，`StartTurn` 和 `InjectInput` 44 MiB，文件 32 MiB。大于 2 MiB 或未知长度的这两类轮次请求与文件上传共享 2 个并发名额，其他请求共用 32 个名额。超限返回 413 或 429。签名无效、过期或重放返回 401。
+
+## 验证
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+```
+
+测试使用临时设备目录和本地模拟内核，无需联网配对或个人凭据。

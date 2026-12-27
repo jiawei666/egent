@@ -443,7 +443,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if message.err != nil {
-			if rpc.ReasonOf(message.err) == egentv2.Reason_REASON_NOT_FOUND {
+			if m.lockIfOccupied(message.err) {
+				m.addNotice(textSessionOccupiedNotice, "notice:session-occupied")
+				m.relayout()
+			} else if rpc.ReasonOf(message.err) == egentv2.Reason_REASON_NOT_FOUND {
 				m.addNotice(textGoalMissingNotice, "goal:missing")
 			} else {
 				m.addNotice(message.err.Error(), "goal:error")
@@ -530,10 +533,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, command
 
 	case sessionHoldMessage:
-		command := m.handleSessionHold(message)
-		return m, command
+		m.handleSessionHold(message)
+		m.relayout()
+		return m, nil
 
 	case compactionDoneMessage:
+		m.lockIfOccupied(message.err)
 		m.handleCompactionDone(message)
 		m.relayout()
 		return m, nil
@@ -707,8 +712,11 @@ func (m *model) handleKey(message tea.KeyMsg) (tea.Cmd, bool) {
 		return m.handleSwitcherKey(message)
 	}
 	// 会话被别的进程占用时输入框封住：只放行退出、切换会话、帮助、滚动和
-	// 主动刷新，其余按键不落到输入框，避免让人以为还能继续对话。
+	// 主动刷新或接管，其余按键不落到输入框。
 	if m.inputLocked() {
+		if message.Type == tea.KeyCtrlT {
+			return m.requestHold(m.sessionID, true), true
+		}
 		if isOccupancyRefreshKey(message) {
 			return m.loadOccupancyCommand(), true
 		}
@@ -1739,6 +1747,10 @@ func (m *model) handleTurnStarted(message turnStartedMessage) {
 		m.starting = false
 		m.running = false
 		m.resetReasoning()
+		if m.lockIfOccupied(message.err) {
+			m.addNotice(textSessionOccupiedNotice, "notice:session-occupied")
+			return
+		}
 		m.addError(message.err, "error:start-turn", m.debugTurnID())
 		return
 	}
@@ -1768,6 +1780,10 @@ func (m *model) handleActionDone(message actionDoneMessage) tea.Cmd {
 		}
 		if message.kind == actionInterject {
 			m.failPendingSteers(message.turnID)
+		}
+		if m.lockIfOccupied(message.err) {
+			m.addNotice(textSessionOccupiedNotice, "notice:session-occupied")
+			return nil
 		}
 		m.addError(message.err, fmt.Sprintf(
 			"error:action:%s:%d",

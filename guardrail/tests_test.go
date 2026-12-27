@@ -26,15 +26,16 @@ var testBudget = map[string]int{
 	"domain/agent/turn":                12,
 	"domain/conversation/history":      4,
 	"domain/conversation/modelcontext": 2,
+	"entry/bridge":                     5,
 	"entry/cli":                        1,
 	"entry/client":                     2,
-	"entry/tui":                        3,
+	"entry/tui":                        5,
 	"guardrail":                        5,
 	"infrastructure/skills":            1,
 	"infrastructure/sqlite":            1,
 	"kernel":                           2,
 	"pkg/skillmention":                 1,
-	"server":                           1,
+	"server":                           2,
 }
 
 // Test测试数量等于基线 让"每个小改动顺手加个单测"必须改这张表才能提交。

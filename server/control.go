@@ -32,12 +32,14 @@ type SessionControl struct {
 	owners map[string]*owner
 }
 
-// owner 在首次成功变更后保持到客户端退出或心跳超时。
+// owner 在首次成功变更后保持到客户端退出、心跳超时或显式接管。
 type owner struct {
 	// id 为空时只为一次匿名变更互斥。
 	id string
 	// active 统计尚未返回的变更，退出时必须等它们完成才能交接。
 	active int
+	// taking 记录正在接管的客户端，校验期间原持有者仍可续期。
+	taking string
 	// held 表示至少一次变更成功。
 	held bool
 	// timer 在异常断开后释放持有权。
@@ -76,15 +78,20 @@ func (c *SessionControl) Intercept(turns *TurnService) connect.UnaryInterceptorF
 			if session == "" {
 				return nil, invalidArgument("session_id is required")
 			}
-			if _, hold := req.Any().(*egentv2.HoldSessionRequest); hold && id == "" {
+			_, hold := req.Any().(*egentv2.HoldSessionRequest)
+			if hold && strings.TrimSpace(id) == "" {
 				return nil, invalidArgument("HoldSession requires Egent-Client-Id")
 			}
-			if !c.begin(session, id) {
+			takeover := hold && req.Header().Get(controlHeader) == "takeover"
+			if !c.begin(session, id, takeover) {
 				return nil, precondition(errors.New("session is occupied by another client"), egentv2.Reason_REASON_SESSION_OCCUPIED)
 			}
 			success := false
 			defer func() { c.finish(session, success) }()
 			resp, err := next(ctx, req)
+			if takeover && err == nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if err == nil && id != "" {
 				success = true
 				resp.Header().Set(controlHeader, "held")
@@ -95,35 +102,53 @@ func (c *SessionControl) Intercept(turns *TurnService) connect.UnaryInterceptorF
 }
 
 // begin 先占位再执行，匿名请求之间也不能共享持有权。
-func (c *SessionControl) begin(session, id string) bool {
+func (c *SessionControl) begin(session, id string, takeover bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	o := c.owners[session]
 	if o == nil {
-		o = &owner{id: id}
-		c.owners[session] = o
-		if id != "" {
-			o.timer = time.AfterFunc(controlTimeout, func() {
-				c.mu.Lock()
-				defer c.mu.Unlock()
-				if c.owners[session] == o {
-					c.release(session, o)
-				}
-			})
-		}
-	} else if id == "" || o.id != id {
+		o = c.newOwner(session, id)
+	} else if o.taking != "" || id == "" {
 		return false
+	} else if o.id != id {
+		if !takeover || o.active != 0 {
+			return false
+		}
+		o.taking = id
 	}
 	o.active++
 	return true
 }
 
-// finish 撤销失败的首次占位；断开后在途请求不能恢复持有权。
+// newOwner 在锁内创建持有者，旧计时器不能释放新持有者。
+func (c *SessionControl) newOwner(session, id string) *owner {
+	o := &owner{id: id}
+	c.owners[session] = o
+	if id != "" {
+		o.timer = time.AfterFunc(controlTimeout, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.owners[session] == o {
+				c.release(session, o)
+			}
+		})
+	}
+	return o
+}
+
+// finish 校验成功才交接，失败保留原持有权或撤销首次占位。
 func (c *SessionControl) finish(session string, success bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	o := c.owners[session]
 	o.active--
+	if id := o.taking; id != "" {
+		o.taking = ""
+		if success {
+			c.release(session, o)
+			o = c.newOwner(session, id)
+		}
+	}
 	o.held = o.held || success
 	if o.active == 0 && (!o.held || o.id == "") {
 		c.release(session, o)
@@ -149,6 +174,9 @@ func (c *SessionControl) notify(id, action string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for session, o := range c.owners {
+		if action == "disconnect" && o.taking == id {
+			o.taking = ""
+		}
 		if o.id == id {
 			switch action {
 			case "heartbeat":
