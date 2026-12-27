@@ -40,9 +40,18 @@ const (
 )
 
 // normalizedTerminalInput 把终端输入归一化成 Bubble Tea 认识的序列。
+//
+// file 故意嵌在字段里而不是直接嵌入 *os.File，也不能暴露 Name()：Bubble Tea
+// 用 cancelreader 包住输入源，一旦输入源满足 cancelreader.File（ReadWriteCloser
+// + Fd + Name），cancelreader 会先用 kqueue 等文件描述符可读再调 Read。这里把
+// 从描述符读到的一大块归一化后按 256 字节分批交出，留在缓冲区的尾部不在描述符
+// 上了，等它交付就永远等不到：一段粘贴的最后几 KB 连同粘贴结束序列一起卡住，
+// 直到随便再按一个键把描述符变成可读，才会一下子全部出现。缺少 Name() 时
+// cancelreader 退回 fallbackCancelReader，每次直接调 Read，缓冲区里的数据当场
+// 交得出去。
 type normalizedTerminalInput struct {
-	// File 提供终端文件描述符和底层读取。
-	*os.File
+	// file 提供终端文件描述符和底层读取。
+	file *os.File
 	// pending 是已经转换、等待返回给读取方的数据。
 	pending []byte
 	// partial 是暂时无法判断是否属于已知序列的尾部。
@@ -60,7 +69,7 @@ func newTerminalInput() *normalizedTerminalInput {
 	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
 		return nil
 	}
-	return &normalizedTerminalInput{File: os.Stdin}
+	return &normalizedTerminalInput{file: os.Stdin}
 }
 
 // Read 读取终端输入并归一化按键序列。
@@ -76,7 +85,7 @@ func (r *normalizedTerminalInput) Read(p []byte) (int, error) {
 		}
 
 		raw := make([]byte, 4096)
-		count, err := r.File.Read(raw)
+		count, err := r.file.Read(raw)
 		if count == 0 {
 			if err != nil {
 				return 0, err
@@ -95,6 +104,21 @@ func (r *normalizedTerminalInput) Read(p []byte) (int, error) {
 	count := copy(p, r.pending)
 	r.pending = r.pending[count:]
 	return count, nil
+}
+
+// Write 委托给底层终端，Bubble Tea 靠 ReadWriteCloser 判断输入源是不是终端。
+func (r *normalizedTerminalInput) Write(p []byte) (int, error) {
+	return r.file.Write(p)
+}
+
+// Close 委托给底层终端。
+func (r *normalizedTerminalInput) Close() error {
+	return r.file.Close()
+}
+
+// Fd 返回底层终端的文件描述符，Bubble Tea 用它给终端进入原始模式。
+func (r *normalizedTerminalInput) Fd() uintptr {
+	return r.file.Fd()
 }
 
 // normalizeTerminalInput 返回归一化后的数据和需要等待后续字节的尾部。
