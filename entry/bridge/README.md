@@ -1,5 +1,25 @@
 # 手机回环网关
 
+## 托管手机访问（macOS）
+
+准备固定路径的 `egent` 可执行文件和 PATH 中的 `cloudflared`。使用有权管理 `https://egent-api.yuanjiawei.me` 的专用命名隧道，`~/.cloudflared/egent-mobile.yml` 必须指定 tunnel、凭据和该域名到 `http://127.0.0.1:18766` 的规则。切勿将内核直接暴露到公网。先停用旧的网关和隧道自启动项，避免抢占端口。已有兼容内核可保留。
+
+```sh
+egent mobile enable          # 启动并注册当前用户的登录项
+egent mobile status          # 查看内核、网关、已配对设备和公网入口
+egent mobile pair            # 生成一次性二维码，--json 输出邀请数据
+egent mobile revoke <设备ID> # 撤销授权
+egent mobile disable         # 移除登录项，停止托管网关和隧道，保留内核和配对
+```
+
+`enable` 等待本地网关就绪。`status` 以未签名的只读请求检查公网入口是否按预期拒绝访问，实际设备授权需在手机上验证。已启用但链路异常时返回非零退出码。错误日志位于 `~/Library/Logs/me.yuanjiawei.egent.mobile/stderr.log`。
+
+登录项 `me.yuanjiawei.egent.mobile` 调用内部入口 `mobile run`，只在网关成功绑定后启动隧道。隧道退出后独立退避重试，网关退出后由 launchd 重启。每 5 秒检查共享内核，缺失时自动启动，因此需要持久停机时先关闭手机访问再执行 `egent shutdown`。更换可执行文件路径前先 `disable`，再用新路径 `enable`。注销或 Mac 睡眠时不保证远程可用。
+
+## 手动运行与旧命令兼容
+
+托管模式下 `egent quit` 等价于 `egent mobile disable`。以下独立运行方式仍可用，需自行维护隧道。
+
 先启动本机内核，再在另一个终端运行主仓库构建的 `egent`。网关会保持前台运行，退出只会断开手机通道。
 
 ```sh

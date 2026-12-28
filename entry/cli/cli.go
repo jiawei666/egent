@@ -12,9 +12,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/jiawei666/egent/config"
+	"github.com/jiawei666/egent/entry/mobile"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
@@ -45,9 +47,16 @@ func Run(
 			return true, nil
 		case "config":
 			return true, runConfigCommand(args[1:], stdout)
+		case "mobile":
+			return true, runMobile(ctx, args[1:], version, stdout)
 		case "bridge":
 			return true, runBridgeCommand(ctx, args[1:], stdout)
 		case "pair", "pair-json", "list", "revoke", "quit":
+			if args[0] == "quit" && len(args) == 1 && runtime.GOOS == "darwin" {
+				if enabled, err := mobile.Enabled(ctx); err == nil && enabled {
+					return true, runMobile(ctx, []string{"disable"}, version, stdout)
+				}
+			}
 			return true, runBridgeControl(ctx, args, stdout)
 		case "shutdown":
 			return true, runShutdownCommand(ctx, version, stdout)
@@ -261,12 +270,11 @@ Usage:
   egent                        start the terminal UI
   egent -p [opts] "<prompt>"   run a single turn without the UI
   egent serve                  run the local Connect service (loopback only)
-  egent bridge                 run the mobile gateway and show a pairing QR code
-  egent pair                   show a fresh mobile pairing QR code here
-  egent pair-json              print a one-time pairing invitation as JSON
-  egent list                   list paired mobile devices
-  egent revoke <device-id>     revoke a mobile device
-  egent quit                   stop the mobile gateway only
+  egent mobile enable          enable mobile access at login (macOS)
+  egent mobile disable         stop managed mobile access and remove auto-start
+  egent mobile status          check connectivity and list paired devices
+  egent mobile pair [--json]   show a one-time pairing invitation
+  egent mobile revoke <id>     revoke a mobile device
   egent shutdown               stop the running kernel process
   egent config init            write the default config template
   egent --version              print the version

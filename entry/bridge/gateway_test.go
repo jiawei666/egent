@@ -58,7 +58,7 @@ func paired(t *testing.T) (*gateway, phone) {
 	}
 	data := strings.Split(strings.TrimSpace(out.read(t)), "\n")
 	var invite map[string]string
-	if len(data) == 0 || json.Unmarshal([]byte(data[len(data)-1]), &invite) != nil || invite["endpoint"] != endpoint || invite["secret"] == "" {
+	if len(data) == 0 || json.Unmarshal([]byte(data[len(data)-1]), &invite) != nil || invite["endpoint"] != Endpoint || invite["secret"] == "" {
 		t.Fatal("配对信息无效")
 	}
 	payload, _ := json.Marshal(map[string]any{"publicKey": pub, "secret": invite["secret"], "name": "iPhone"})

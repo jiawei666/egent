@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/pkg/buildid"
 	"github.com/jiawei666/egent/proto"
 	egentv2 "github.com/jiawei666/egent/proto/egent/v2"
@@ -103,6 +104,9 @@ func Test内核连接与构建一致性(t *testing.T) {
 			t.Fatal("内核在运行时应当返回可用的客户端")
 		}
 		defer c.Disconnect()
+		if err := EnsureRunning(t.Context(), config.Config{}); err != nil {
+			t.Fatal(err)
+		}
 		if len(kernel.stopped) != 0 {
 			t.Fatalf("连接不应触发关机：%v", kernel.stopped)
 		}

@@ -1,0 +1,79 @@
+package mobile
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jiawei666/egent/entry/bridge"
+	"github.com/jiawei666/egent/entry/client"
+)
+
+// Status 分别报告系统注册、内核、网关控制端点和公网入口，不生成邀请。
+func Status(ctx context.Context, out io.Writer) error {
+	enabled, err := Enabled(ctx)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		fmt.Fprintln(out, "手机访问：已启用")
+	} else {
+		fmt.Fprintln(out, "手机访问：未启用自动启动")
+	}
+	kernelErr := client.KernelReady(ctx, kernelPort)
+	if kernelErr != nil {
+		fmt.Fprintln(out, "内核：", kernelErr)
+	} else {
+		fmt.Fprintln(out, "内核：正常")
+	}
+	var devices strings.Builder
+	gatewayErr := bridge.Control(ctx, []string{"list"}, &devices)
+	if gatewayErr != nil {
+		if enabled {
+			fmt.Fprintln(out, "网关：", gatewayErr)
+		} else {
+			fmt.Fprintln(out, "网关：未连接")
+		}
+	} else {
+		fmt.Fprintf(out, "网关：正常\n已配对设备（%d）：\n%s", strings.Count(devices.String(), "\n"), devices.String())
+	}
+	if !enabled {
+		return nil
+	}
+	err = checkEndpoint(ctx, bridge.Endpoint)
+	if err != nil {
+		fmt.Fprintln(out, "隧道：", err)
+	} else {
+		fmt.Fprintln(out, "隧道：公网可达", bridge.Endpoint)
+	}
+	if err != nil || kernelErr != nil || gatewayErr != nil {
+		return fmt.Errorf("手机访问尚未就绪")
+	}
+	return nil
+}
+
+// 未签名的只读请求应被网关拒绝，重定向、登录页和 Cloudflare 错误页均不能算成功。
+func checkEndpoint(ctx context.Context, endpoint string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/egent.v2.SystemService/GetInfo", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusUnauthorized || strings.TrimSpace(string(body)) != "Unauthorized" {
+		return fmt.Errorf("公网入口响应异常 HTTP %d", resp.StatusCode)
+	}
+	return nil
+}

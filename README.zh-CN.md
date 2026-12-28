@@ -58,7 +58,7 @@ go run .
 
 ## 手机配对
 
-内核运行后，另开终端执行 `egent bridge`，在手机 App 中扫描二维码，保持终端运行。之后可在其他终端执行 `egent pair` 刷新二维码、`egent list` 查看设备、`egent revoke <设备ID>` 撤销配对或 `egent quit` 停止网关。专用 HTTPS 隧道只转发到 `127.0.0.1:18766`。首台使用有效二维码的设备可以读取会话和调用工具，请勿分享二维码。详见[网关说明](entry/bridge/README.md)。
+macOS 上先按[网关说明](entry/bridge/README.md)配置专用 Cloudflare 隧道，再用 `egent mobile enable` 开启手机访问并随登录启动。执行 `egent mobile pair` 后在手机 App 中扫码。用 `egent mobile status` 检查连接和设备，`egent mobile revoke <设备ID>` 撤销配对，`egent mobile disable` 关闭托管的手机访问。首台使用有效二维码的设备可以读取会话和调用工具，请勿分享二维码。
 
 ## 配置
 

@@ -58,7 +58,7 @@ Requires Go 1.24+, a model endpoint and `bash`.
 
 ## Mobile pairing
 
-With the kernel running, run `egent bridge` in a separate terminal and scan the QR code in the mobile app. Keep this terminal open. From any other terminal, use `egent pair` for a fresh QR code, `egent list` to see devices, `egent revoke <device-id>` to revoke access, or `egent quit` to stop the gateway. Route the dedicated HTTPS tunnel to `127.0.0.1:18766` only. The first device to redeem the code gains access to sessions and tools. See the [gateway guide](entry/bridge/README.md).
+On macOS, configure the dedicated Cloudflare tunnel in the [gateway guide](entry/bridge/README.md), then run `egent mobile enable` to start mobile access now and at login. Run `egent mobile pair` and scan the QR code in the app. Use `egent mobile status` to check connectivity and list devices, `egent mobile revoke <device-id>` to revoke access, or `egent mobile disable` to turn off managed access. The first device to redeem the code gains access to sessions and tools. Keep the code private.
 
 ## Configuration
 

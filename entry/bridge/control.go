@@ -106,7 +106,7 @@ func Control(ctx context.Context, args []string, out io.Writer) error {
 	conn, err := dialer.DialContext(ctx, "unix", filepath.Join(dir, controlSocket))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
-			return errors.New("未连接到手机网关，请先运行新版 egent bridge")
+			return errors.New("未连接到手机网关，请先执行 egent mobile enable 或手动运行 egent bridge")
 		}
 		return err
 	}

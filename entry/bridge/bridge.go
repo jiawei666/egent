@@ -16,14 +16,15 @@ import (
 	"time"
 )
 
-const endpoint = "https://egent-api.yuanjiawei.me"
+// Endpoint 是网关邀请和隧道校验共用的受信任入口。
+const Endpoint = "https://egent-api.yuanjiawei.me"
 
 func (g *gateway) invite(out io.Writer, asJSON bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randomBytes(32))
 	if asJSON {
-		payload, _ := json.Marshal(map[string]string{"endpoint": endpoint, "secret": secret})
+		payload, _ := json.Marshal(map[string]string{"endpoint": Endpoint, "secret": secret})
 		if _, err := fmt.Fprintln(out, string(payload)); err != nil {
 			return err
 		}
@@ -116,6 +117,15 @@ func (g *gateway) console(input io.Reader) error {
 
 // Run 在前台运行网关。使用已有内核，退出时仅关闭手机通道。
 func Run(ctx context.Context, port, kernelPort int, input io.Reader, output io.Writer, showCode bool) error {
+	return run(ctx, port, kernelPort, input, output, showCode, nil)
+}
+
+// RunManaged 不读终端、不生成邀请，两个监听器都就绪后才允许启动隧道。
+func RunManaged(ctx context.Context, port, kernelPort int, ready chan<- struct{}) error {
+	return run(ctx, port, kernelPort, nil, io.Discard, false, ready)
+}
+
+func run(ctx context.Context, port, kernelPort int, input io.Reader, output io.Writer, showCode bool, ready chan<- struct{}) error {
 	if kernelPort < 1 || kernelPort > 65535 || port < 0 || port > 65535 {
 		return errors.New("无效端口")
 	}
@@ -152,7 +162,12 @@ func Run(ctx context.Context, port, kernelPort int, input io.Reader, output io.W
 	}
 	go func() { done <- g.serveControl(control) }()
 	go func() { done <- server.Serve(listener) }()
-	go func() { done <- g.console(input) }()
+	if input != nil {
+		go func() { done <- g.console(input) }()
+	}
+	if ready != nil {
+		close(ready)
+	}
 	select {
 	case err := <-done:
 		return err

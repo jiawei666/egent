@@ -41,6 +41,28 @@ const (
 // 已经在跑的内核若不是当前可执行文件启动的，先停掉它再启动本构建的内核：内核会
 // 脱离父进程继续驻留，不换掉的话改了代码也连在上一次构建的内核上，行为与源码不符。
 func Connect(ctx context.Context, cfg config.Config) (*Client, error) {
+	return connectKernel(ctx, cfg, true)
+}
+
+// EnsureRunning 供手机后台服务使用，缺少内核才启动，不替换其他客户端正在使用的兼容内核。
+func EnsureRunning(ctx context.Context, cfg config.Config) error {
+	_, err := connectKernel(ctx, cfg, false)
+	return err
+}
+
+// KernelReady 只检查指定回环地址的内核协议，不受查询终端开发环境的端口影响。
+func KernelReady(ctx context.Context, port int) error {
+	info, err := probe(ctx, New(nil, fmt.Sprintf("http://127.0.0.1:%d", port)))
+	if err != nil {
+		return err
+	}
+	if info == nil {
+		return fmt.Errorf("内核未响应，端口 %d", port)
+	}
+	return nil
+}
+
+func connectKernel(ctx context.Context, cfg config.Config, replace bool) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -55,7 +77,7 @@ func Connect(ctx context.Context, cfg config.Config) (*Client, error) {
 		return nil, fmt.Errorf("serve: kernel at %s is not usable: %w", addr, err)
 	}
 	if info != nil {
-		if buildMatches(info) {
+		if !replace || buildMatches(info) {
 			return c, nil
 		}
 		if err := stopKernel(ctx, c, addr, info); err != nil {

@@ -40,7 +40,7 @@ func layerOf(pkg string) string {
 			name = rest[:index]
 		}
 		switch name {
-		case "client", "tui", "cli", "bridge":
+		case "client", "tui", "cli", "bridge", "mobile":
 			return "entry/" + name
 		default:
 			return "entry"
@@ -74,8 +74,9 @@ func Test分层依赖方向(t *testing.T) {
 		// 协议客户端库：发现/启动内核 + 收发 proto 消息，不认内核内部类型。
 		"entry/client": {"proto": true, "config": true, "pkg": true},
 		// 终端客户端：只经 entry/client 与 proto 类型使用内核。
-		"entry/tui": {"entry/client": true, "proto": true, "config": true, "pkg": true},
-		"entry/cli": {"entry/client": true, "entry/bridge": true, "proto": true, "config": true, "pkg": true},
+		"entry/tui":    {"entry/client": true, "proto": true, "config": true, "pkg": true},
+		"entry/mobile": {"entry/client": true, "entry/bridge": true, "config": true},
+		"entry/cli":    {"entry/mobile": true, "entry/client": true, "entry/bridge": true, "proto": true, "config": true, "pkg": true},
 		// 手机网关只转发协议，不调用内核内部实现。
 		"entry/bridge": {},
 		// 协议实现层：消费应用用例端口与领域公开类型，不装配、不碰基础设施。
