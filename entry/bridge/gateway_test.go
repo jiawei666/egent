@@ -53,15 +53,16 @@ func paired(t *testing.T) (*gateway, phone) {
 		t.Fatal(err)
 	}
 	pub := elliptic.Marshal(key.Curve, key.X, key.Y)
+	g.host = Host{Name: "主机 A", Endpoint: "https://mac.example.com"}
 	if err := g.command("pair-json"); err != nil {
 		t.Fatal(err)
 	}
 	data := strings.Split(strings.TrimSpace(out.read(t)), "\n")
-	var invite map[string]string
-	if len(data) == 0 || json.Unmarshal([]byte(data[len(data)-1]), &invite) != nil || invite["endpoint"] != Endpoint || invite["secret"] == "" {
+	var invite invitation
+	if len(data) == 0 || json.Unmarshal([]byte(data[len(data)-1]), &invite) != nil || invite.Version != 2 || invite.Host != g.host || invite.Secret == "" {
 		t.Fatal("配对信息无效")
 	}
-	payload, _ := json.Marshal(map[string]any{"publicKey": pub, "secret": invite["secret"], "name": "iPhone"})
+	payload, _ := json.Marshal(map[string]any{"publicKey": pub, "secret": invite.Secret, "name": "iPhone"})
 	issue := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/pair", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")

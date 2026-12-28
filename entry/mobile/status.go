@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/entry/bridge"
 	"github.com/jiawei666/egent/entry/client"
 )
@@ -28,27 +29,31 @@ func Status(ctx context.Context, out io.Writer) error {
 	} else {
 		fmt.Fprintln(out, "内核：正常")
 	}
-	var devices strings.Builder
-	gatewayErr := bridge.Control(ctx, []string{"list"}, &devices)
+	// 读取运行中网关的地址，避免配置文件更改后误探测另一台主机。
+	host, devices, gatewayErr := bridge.Inspect(ctx)
 	if gatewayErr != nil {
 		if enabled {
 			fmt.Fprintln(out, "网关：", gatewayErr)
-		} else {
-			fmt.Fprintln(out, "网关：未连接")
+			return gatewayErr
 		}
-	} else {
-		fmt.Fprintf(out, "网关：正常\n已配对设备（%d）：\n%s", strings.Count(devices.String(), "\n"), devices.String())
-	}
-	if !enabled && gatewayErr != nil {
+		fmt.Fprintln(out, "网关：未连接")
 		return managerErr
 	}
-	err := checkEndpoint(ctx, bridge.Endpoint)
+	fmt.Fprintf(out, "网关：正常\n已配对设备（%d）：\n%s", strings.Count(devices, "\n"), devices)
+	if host.Endpoint == "" {
+		// 旧版网关的控制响应不含主机信息。
+		host.Endpoint = config.LegacyMobileEndpoint
+	}
+	if host.Name != "" {
+		fmt.Fprintf(out, "主机：%s\n", host.Name)
+	}
+	err := checkEndpoint(ctx, host.Endpoint)
 	if err != nil {
 		fmt.Fprintln(out, "隧道：", err)
 	} else {
-		fmt.Fprintln(out, "隧道：公网可达", bridge.Endpoint)
+		fmt.Fprintln(out, "隧道：公网可达", host.Endpoint)
 	}
-	if err != nil || kernelErr != nil || gatewayErr != nil {
+	if err != nil || kernelErr != nil {
 		return fmt.Errorf("手机访问尚未就绪")
 	}
 	return managerErr

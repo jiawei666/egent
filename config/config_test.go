@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,9 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 			"EGENT_LLM_MODEL",
 			"EGENT_WORKDIR",
 			"EGENT_MCP_CONFIG",
+			"EGENT_MOBILE_NAME",
+			"EGENT_MOBILE_ENDPOINT",
+			"EGENT_MOBILE_TUNNEL_CONFIG",
 		} {
 			t.Setenv(name, "")
 			if err := os.Unsetenv(name); err != nil {
@@ -38,6 +42,7 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 
 	dotenv := "EGENT_SERVE_ADDR=127.0.0.1:8766\n" +
 		"EGENT_SQLITE_PATH=./egent.db\n" +
+		"EGENT_MOBILE_NAME=开发机\n" +
 		"EGENT_LLM_PROVIDER=openai\n" +
 		"EGENT_LLM_API_KEY=from-dotenv\n"
 	if err := os.WriteFile(filepath.Join(work, ".env"), []byte(dotenv), 0o600); err != nil {
@@ -47,7 +52,7 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"llm":{"provider":"openai","api_key":"from-config"}}`
+	settings := `{"llm":{"provider":"openai","api_key":"from-config"},"mobile":{"name":" 用户主机 "}}`
 	if err := os.WriteFile(filepath.Join(configDir, ConfigFileName), []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +62,9 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 		cfg, err := Load(devVersion)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if m, err := LoadMobile(""); err != nil || m != cfg.Mobile || m.Name != "开发机" {
+			t.Fatalf("开发版手机访问配置 = %+v, %v", m, err)
 		}
 		if !cfg.DevMode {
 			t.Error("开发构建在含 .env 的目录里应当进入开发模式")
@@ -78,6 +86,9 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if cfg.Mobile.Name != "用户主机" {
+			t.Errorf("手机访问名称 = %q", cfg.Mobile.Name)
+		}
 		if cfg.DevMode {
 			t.Error("正式构建不该进入开发模式")
 		}
@@ -90,6 +101,112 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 		}
 		if got := DefaultAddr(); got != "127.0.0.1:8765" {
 			t.Errorf("内核地址 = %q，期望正式版的默认地址", got)
+		}
+	})
+
+	t.Run("手机访问独立加载且仅在缺失隧道文件时沿用旧入口", func(t *testing.T) {
+		clearEgentEnv(t)
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		m, err := LoadMobile("1.4.0")
+		if err != nil || m != (Mobile{}) {
+			t.Fatalf("空配置 = %+v, %v", m, err)
+		}
+		path := filepath.Join(home, ".egent", ConfigFileName)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("不应生成模板: %v", err)
+		}
+		got, err := m.Resolve(18766)
+		host, _ := os.Hostname()
+		if err != nil || got.Name != strings.TrimSpace(host) || got.Endpoint != LegacyMobileEndpoint || !got.LegacyQR ||
+			got.TunnelConfig != filepath.Join(home, ".cloudflared", "egent-mobile.yml") {
+			t.Fatalf("默认值 = %+v, %v", got, err)
+		}
+		for _, explicit := range []Mobile{{Name: host}, {Endpoint: LegacyMobileEndpoint}} {
+			if got, err := explicit.Resolve(18766); err != nil || got.LegacyQR {
+				t.Errorf("自定义名称或入口仍使用旧版二维码: %+v, %v", got, err)
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		settings := `{"mobile":{"name":"主机","tunnel_config":"~/test.yml","endpoint":"https://file.example.com"}}`
+		if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m, err = LoadMobile("1.4.0")
+		if err != nil || m.Endpoint != "https://file.example.com" || m.Name != "主机" {
+			t.Fatalf("无模型配置 = %+v, %v", m, err)
+		}
+		m.Endpoint = ""
+		if _, err := m.Resolve(18766); err == nil {
+			t.Fatal("指定的隧道文件不存在时不能回退到旧域名")
+		}
+		tunnel := filepath.Join(home, "test.yml")
+		writeTunnel := func(content string) {
+			t.Helper()
+			if err := os.WriteFile(tunnel, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const valid = `ingress:
+- hostname: other.example.com
+  service: http://127.0.0.1:18767
+- hostname: Mobile.Example.com
+  service: http://127.0.0.1:18766
+- service: http_status:404
+`
+		writeTunnel(valid)
+		got, err = m.Resolve(18766)
+		if err != nil || got.Endpoint != "https://mobile.example.com" || got.TunnelConfig != tunnel {
+			t.Fatalf("隧道解析 = %+v, %v", got, err)
+		}
+		writeTunnel(strings.Replace(valid, "Mobile.Example.com", "egent-api.yuanjiawei.me", 1) + `- hostname: "*.example.com"
+  service: http://127.0.0.1:18766
+`)
+		got, err = (Mobile{TunnelConfig: tunnel}).Resolve(18766)
+		if err != nil || !got.LegacyQR || got.Endpoint != LegacyMobileEndpoint {
+			t.Fatalf("旧入口和通配符共存 = %+v, %v", got, err)
+		}
+		for _, content := range []string{
+			strings.ReplaceAll(valid, "18767", "18766"),
+			strings.ReplaceAll(valid, "18766", "18767"),
+			strings.ReplaceAll(valid, "Mobile.Example.com", `"*.example.com"`),
+			strings.ReplaceAll(valid, "Mobile.Example.com", "127.0.0.1"),
+			valid + "---\n" + valid,
+			"ingress: [",
+		} {
+			writeTunnel(content)
+			if _, err := m.Resolve(18766); err == nil {
+				t.Errorf("误接受隧道配置 %q", content)
+			}
+		}
+		t.Setenv("EGENT_MOBILE_NAME", " 环境主机 ")
+		t.Setenv("EGENT_MOBILE_ENDPOINT", " HTTPS://ENV.example.com ")
+		t.Setenv("EGENT_MOBILE_TUNNEL_CONFIG", "test.yml")
+		t.Chdir(home)
+		m, err = LoadMobile("1.4.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err = m.Resolve(18766)
+		if err != nil || got.Name != "环境主机" || got.Endpoint != "https://env.example.com" || got.TunnelConfig != tunnel {
+			t.Fatalf("显式指定入口 = %+v, %v", got, err)
+		}
+		for _, endpoint := range []string{
+			"http://a.com", "https://user@a.com", "https://a.com:443", "https://a.com/",
+			"https://a.com?", "https://a.com#", "https://localhost", "https://127.0.0.1",
+			"https://0x7f.0x1", "https://中文.com", "https://a..com", "https://-a.com",
+		} {
+			if _, err := (Mobile{Endpoint: endpoint}).Resolve(18766); err == nil {
+				t.Errorf("误接受入口 %q", endpoint)
+			}
+		}
+		for _, name := range []string{"主\n机", strings.Repeat("机", 65)} {
+			if _, err := (Mobile{Name: name, Endpoint: LegacyMobileEndpoint}).Resolve(18766); err == nil {
+				t.Errorf("误接受名称 %q", name)
+			}
 		}
 	})
 

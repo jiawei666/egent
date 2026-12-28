@@ -10,7 +10,9 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/jiawei666/egent/config"
 	"github.com/jiawei666/egent/entry/bridge"
+	"github.com/jiawei666/egent/entry/mobile"
 	apperrors "github.com/jiawei666/egent/pkg/errors"
 )
 
@@ -42,7 +44,7 @@ func runBridgeControl(ctx context.Context, args []string, stdout io.Writer) erro
 }
 
 // runBridgeCommand 只在交互终端自动展示一次性邀请，避免重定向到日志。
-func runBridgeCommand(ctx context.Context, args []string, stdout io.Writer) error {
+func runBridgeCommand(ctx context.Context, args []string, version string, stdout io.Writer) error {
 	set := flag.NewFlagSet("egent bridge", flag.ContinueOnError)
 	set.SetOutput(io.Discard)
 	port := set.Int("port", 18766, "网关回环端口，0 表示随机端口")
@@ -60,5 +62,13 @@ func runBridgeCommand(ctx context.Context, args []string, stdout io.Writer) erro
 	}
 	file, ok := stdout.(*os.File)
 	showCode := !*noPair && ok && term.IsTerminal(int(file.Fd()))
-	return bridge.Run(ctx, *port, *kernelPort, os.Stdin, stdout, showCode)
+	m, err := config.LoadMobile(version)
+	if err != nil {
+		return err
+	}
+	m, err = m.Resolve(*port)
+	if err != nil {
+		return err
+	}
+	return bridge.Run(ctx, mobile.Host(m), *port, *kernelPort, os.Stdin, stdout, showCode)
 }

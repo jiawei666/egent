@@ -19,6 +19,7 @@ func TestTerminalPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	g.host.LegacyQR = true
 	before := time.Now()
 	if err := g.command("pair"); err != nil {
 		t.Fatal(err)
@@ -56,6 +57,15 @@ func TestTerminalPair(t *testing.T) {
 	if err := g.command("pair"); err != nil || first == g.secret {
 		t.Fatal("旧邀请未替换")
 	}
+	out.read(t)
+	g.host = Host{Name: "MacBook", Endpoint: "https://mac.example.com"}
+	if err := g.command("pair"); err != nil {
+		t.Fatal(err)
+	}
+	want, err := terminalQR(`{"version":2,"name":"MacBook","endpoint":"https://mac.example.com","secret":"` + g.secret + `"}`)
+	if err != nil || out.read(t) != want {
+		t.Fatal("新版二维码未携带主机地址、名称和一次性密钥")
+	}
 	t.Run("独立终端控制网关", testControl)
 }
 
@@ -91,6 +101,9 @@ func testControl(t *testing.T) {
 	if duplicate, err := listenControl(dir); err == nil {
 		duplicate.Close()
 		t.Fatal("重复启动覆盖了控制端点")
+	}
+	if host, devices, err := Inspect(t.Context()); err != nil || host != g.host || !strings.Contains(devices, phone.id) || strings.Contains(devices, "secret") {
+		t.Fatal("查询主机地址失败或泄露密钥", err)
 	}
 	if err := call("pair-json"); err != nil {
 		t.Fatal(err)

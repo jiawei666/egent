@@ -39,7 +39,7 @@ func runMobile(ctx context.Context, args []string, version string, out io.Writer
 					return fmt.Errorf("请先停止已有的手机网关")
 				}
 			}
-			if err := mobile.Enable(ctx); err != nil {
+			if err := mobile.Enable(ctx, version); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, "已启用手机访问，正在等待网关就绪…")

@@ -49,7 +49,7 @@ func Run(
 		case "mobile":
 			return true, runMobile(ctx, args[1:], version, stdout)
 		case "bridge":
-			return true, runBridgeCommand(ctx, args[1:], stdout)
+			return true, runBridgeCommand(ctx, args[1:], version, stdout)
 		case "pair", "pair-json", "list", "revoke", "quit":
 			if args[0] == "quit" && len(args) == 1 {
 				if enabled, err := mobile.Enabled(ctx); err == nil && enabled {

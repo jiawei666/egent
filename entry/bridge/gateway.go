@@ -41,6 +41,7 @@ func rpcAllowed(path string) bool {
 }
 
 type gateway struct {
+	host                  Host
 	dir, upstream         string
 	output                io.Writer
 	mu                    sync.Mutex

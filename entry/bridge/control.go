@@ -19,6 +19,7 @@ import (
 const controlSocket = "control.sock"
 
 type controlReply struct {
+	Host   Host
 	Output string
 	Error  string
 }
@@ -89,7 +90,7 @@ func (g *gateway) handleControl(conn net.Conn) bool {
 		return false
 	}
 	quit := len(args) == 1 && args[0] == "quit"
-	var reply controlReply
+	reply := controlReply{Host: g.host}
 	if !quit {
 		var out bytes.Buffer
 		if err := g.execute(args, &out); err != nil {
@@ -103,6 +104,22 @@ func (g *gateway) handleControl(conn net.Conn) bool {
 
 // Control 将独立终端发出的命令交给运行中的网关，邀请只回显在请求终端。
 func Control(ctx context.Context, args []string, out io.Writer) error {
+	var reply controlReply
+	if err := requestControl(ctx, args, &reply); err != nil {
+		return err
+	}
+	_, err := io.WriteString(out, reply.Output)
+	return err
+}
+
+// Inspect 在同一次查询中返回网关实际使用的主机信息和已配对设备，不生成邀请。
+func Inspect(ctx context.Context) (Host, string, error) {
+	var reply controlReply
+	err := requestControl(ctx, []string{"list"}, &reply)
+	return reply.Host, reply.Output, err
+}
+
+func requestControl(ctx context.Context, args []string, reply *controlReply) error {
 	dir, err := bridgeDir()
 	if err != nil {
 		return err
@@ -120,13 +137,11 @@ func Control(ctx context.Context, args []string, out io.Writer) error {
 	if err := json.NewEncoder(conn).Encode(args); err != nil {
 		return err
 	}
-	var reply controlReply
-	if err := json.NewDecoder(io.LimitReader(conn, 1<<20)).Decode(&reply); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, 1<<20)).Decode(reply); err != nil {
 		return err
 	}
 	if reply.Error != "" {
 		return errors.New(reply.Error)
 	}
-	_, err = io.WriteString(out, reply.Output)
-	return err
+	return nil
 }

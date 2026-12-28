@@ -7,8 +7,8 @@ import (
 )
 
 // 每个字符显示上下两个模块，保留四周的白边。奇数高度的最后一行下半格补白。
-func terminalQR(secret string) (string, error) {
-	qr, err := qrcode.New("EGENT:1:"+secret, qrcode.Medium)
+func terminalQR(payload string) (string, error) {
+	qr, err := qrcode.New(payload, qrcode.Medium)
 	if err != nil {
 		return "", err
 	}

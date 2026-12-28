@@ -38,6 +38,17 @@ type Config struct {
 	Observability Observability
 	// MCP 是外部 MCP 服务器配置。
 	MCP MCP
+	// Mobile 是手机访问配置，使用时再按网关端口解析。
+	Mobile Mobile
+}
+
+// Mobile 保存手机访问使用的主机名称、公开入口和隧道配置路径。
+type Mobile struct {
+	Name         string
+	Endpoint     string
+	TunnelConfig string
+	// LegacyQR 表示未自定义名称和入口，且解析出的入口兼容旧版二维码。
+	LegacyQR bool `json:"-"`
 }
 
 // Default 由 Load 填充一次，供应用其他部分引用。

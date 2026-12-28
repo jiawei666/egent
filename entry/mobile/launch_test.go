@@ -22,6 +22,8 @@ func Test移动服务登录项(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("EGENT_MOBILE_ENDPOINT", "https://mac.example.com")
+	t.Setenv("EGENT_MOBILE_TUNNEL_CONFIG", filepath.Join(home, "custom.yml"))
 	t.Setenv("PATH", home)
 	t.Setenv("DOMAIN", fmt.Sprintf("gui/%d", os.Getuid()))
 	const label = "me.yuanjiawei.egent.mobile"
@@ -42,10 +44,10 @@ bootout) [ "$2" = "$TARGET" ] && [ -f "$HOME/loaded" ] && [ -z "$STOP_ERROR" ] |
 *) exit 5 ;;
 esac`,
 		"cloudflared": `
-[ "$1" = tunnel ] && [ "$2" = --config ] && [ "$3" = "$HOME/.cloudflared/egent-mobile.yml" ] && [ "$4" = ingress ] || exit 2
+[ "$1" = tunnel ] && [ "$2" = --config ] && [ "$3" = "$HOME/custom.yml" ] && [ "$4" = ingress ] || exit 2
 case "$5" in
 validate) [ -z "$INVALID" ] || { echo invalid-config >&2; exit 1; } ;;
-rule) [ "$6" = https://egent-api.yuanjiawei.me/ ] || exit 3
+rule) [ "$6" = https://mac.example.com/ ] || exit 3
       echo 'Matched rule #0'; echo "  service: http://127.0.0.1:18766$SUFFIX  " ;;
 *) exit 4 ;;
 esac`,
@@ -57,7 +59,7 @@ esac`,
 	ctx := t.Context()
 	for _, key := range []string{"PRINT_ERROR", "INVALID", "SUFFIX", "BOOT_ERROR"} {
 		t.Setenv(key, "1")
-		if err := Enable(ctx); err == nil {
+		if err := Enable(ctx, "test"); err == nil {
 			t.Fatalf("%s 时不应该启用成功", key)
 		}
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -66,7 +68,7 @@ esac`,
 		t.Setenv(key, "")
 	}
 	for range 2 {
-		if err := Enable(ctx); err != nil {
+		if err := Enable(ctx, "test"); err != nil {
 			t.Fatal(err)
 		}
 	}

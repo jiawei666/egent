@@ -16,20 +16,36 @@ import (
 	"time"
 )
 
-// Endpoint 是网关邀请和隧道校验共用的受信任入口。
-const Endpoint = "https://egent-api.yuanjiawei.me"
+// Host 是网关启动时确定的主机信息，不包含隧道凭据或本机路径。
+type Host struct {
+	Name     string `json:"name"`
+	Endpoint string `json:"endpoint"`
+	LegacyQR bool   `json:"-"`
+}
+
+type invitation struct {
+	Version int `json:"version"`
+	Host
+	Secret string `json:"secret"`
+}
 
 func (g *gateway) invite(out io.Writer, asJSON bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randomBytes(32))
+	payload, err := json.Marshal(invitation{Version: 2, Host: g.host, Secret: secret})
+	if err != nil {
+		return err
+	}
 	if asJSON {
-		payload, _ := json.Marshal(map[string]string{"endpoint": Endpoint, "secret": secret})
 		if _, err := fmt.Fprintln(out, string(payload)); err != nil {
 			return err
 		}
 	} else {
-		qr, err := terminalQR(secret)
+		if g.host.LegacyQR {
+			payload = []byte("EGENT:1:" + secret)
+		}
+		qr, err := terminalQR(string(payload))
 		if err != nil {
 			return err
 		}
@@ -116,16 +132,16 @@ func (g *gateway) console(input io.Reader) error {
 }
 
 // Run 在前台运行网关。使用已有内核，退出时仅关闭手机通道。
-func Run(ctx context.Context, port, kernelPort int, input io.Reader, output io.Writer, showCode bool) error {
-	return run(ctx, port, kernelPort, input, output, showCode, nil)
+func Run(ctx context.Context, host Host, port, kernelPort int, input io.Reader, output io.Writer, showCode bool) error {
+	return run(ctx, host, port, kernelPort, input, output, showCode, nil)
 }
 
 // RunManaged 不读终端、不生成邀请，两个监听器都就绪后才允许启动隧道。
-func RunManaged(ctx context.Context, port, kernelPort int, ready chan<- struct{}) error {
-	return run(ctx, port, kernelPort, nil, io.Discard, false, ready)
+func RunManaged(ctx context.Context, host Host, port, kernelPort int, ready chan<- struct{}) error {
+	return run(ctx, host, port, kernelPort, nil, io.Discard, false, ready)
 }
 
-func run(ctx context.Context, port, kernelPort int, input io.Reader, output io.Writer, showCode bool, ready chan<- struct{}) error {
+func run(ctx context.Context, host Host, port, kernelPort int, input io.Reader, output io.Writer, showCode bool, ready chan<- struct{}) error {
 	if kernelPort < 1 || kernelPort > 65535 || port < 0 || port > 65535 {
 		return errors.New("无效端口")
 	}
@@ -142,6 +158,7 @@ func run(ctx context.Context, port, kernelPort int, input io.Reader, output io.W
 	if err != nil {
 		return err
 	}
+	g.host = host
 	g.upstream = fmt.Sprintf("http://127.0.0.1:%d", kernelPort)
 	if listener.Addr().(*net.TCPAddr).Port == kernelPort {
 		return errors.New("网关与内核不能共用端口")

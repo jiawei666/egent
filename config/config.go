@@ -27,23 +27,9 @@ func Load(version string) (Config, error) {
 	}
 	configPath := filepath.Join(configDir, ConfigFileName)
 
-	if err := LoadDotEnv(version); err != nil {
+	settings, devMode, err := loadSettings(version, configPath, true)
+	if err != nil {
 		return Config{}, err
-	}
-
-	// 开发构建且当前目录的 .env 含 EGENT_ 变量时视为仓库内开发环境：只读 .env 和
-	// 进程环境变量，不读取、也不自动创建 ~/.egent/config.json。
-	devMode := isDevBuild(version) && hasEgentDotEnv()
-	settings := fileSettings{}
-	if !devMode {
-		// 新用户首次启动自动创建目录和模板；创建失败不阻断纯环境变量启动。
-		if _, _, err := EnsureFile(); err != nil {
-			slog.Warn("create config template failed", "path", configPath, "error", err)
-		}
-		settings, err = loadFileSettings(configPath)
-		if err != nil {
-			return Config{}, err
-		}
 	}
 
 	provider := Provider(strings.ToLower(pickString(
@@ -166,11 +152,30 @@ func Load(version string) (Config, error) {
 		Context:       contextConfig,
 		Observability: observabilityConfig,
 		MCP:           mcpConfig,
+		Mobile:        settings.mobile(),
 	}
 
 	Default = cfg
 	time.Local = cfg.TimeZone.Location
 	return cfg, nil
+}
+
+// loadSettings 统一配置来源。只有加载完整配置时才为新用户写入模板。
+func loadSettings(version, path string, createTemplate bool) (fileSettings, bool, error) {
+	if err := LoadDotEnv(version); err != nil {
+		return fileSettings{}, false, err
+	}
+	if isDevBuild(version) && hasEgentDotEnv() {
+		return fileSettings{}, true, nil
+	}
+	if createTemplate {
+		// 创建失败不阻断纯环境变量启动。
+		if _, _, err := EnsureFile(); err != nil {
+			slog.Warn("create config template failed", "path", path, "error", err)
+		}
+	}
+	settings, err := loadFileSettings(path)
+	return settings, false, err
 }
 
 // loadLoggingConfig 加载进程日志配置。

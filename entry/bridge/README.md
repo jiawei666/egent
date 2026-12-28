@@ -2,7 +2,23 @@
 
 ## 托管手机访问（macOS、Linux、Windows）
 
-准备固定路径的 `egent` 可执行文件和 PATH 中的 `cloudflared`。使用有权管理 `https://egent-api.yuanjiawei.me` 的专用命名隧道，`~/.cloudflared/egent-mobile.yml` 必须指定 tunnel、凭据和该域名到 `http://127.0.0.1:18766` 的规则。切勿将内核直接暴露到公网。先停用旧的网关和隧道自启动项，避免抢占端口。已有兼容内核可保留。
+准备固定路径的 `egent` 可执行文件和 PATH 中的 `cloudflared`。每台主机使用独立的命名隧道和 DNS 记录。例如 `mac.example.com` 和 `linux.example.com` 分别路由至两台机器各自的隧道。不要在两台主机上复用同一隧道的凭据，否则请求可能被分配到另一台机器。每台机器的 `~/.cloudflared/egent-mobile.yml` 需要指定 tunnel、凭据和对应域名到 `http://127.0.0.1:18766` 的规则。切勿将内核直接暴露到公网。先停用旧的网关和隧道自启动项，避免抢占端口。已有兼容内核可保留。
+
+将下面的 `mobile` 对象合并进每台机器各自的 `~/.egent/config.json`，保留原有模型配置。例如 Mac 上可以这样填写：
+
+```json
+{
+  "mobile": {
+    "name": "MacBook Pro",
+    "endpoint": "https://mac.example.com",
+    "tunnel_config": "~/.cloudflared/egent-mobile.yml"
+  }
+}
+```
+
+三个字段都可省略。`name` 默认使用系统主机名。`endpoint` 必须是 HTTPS 加完整的 ASCII 域名，不含端口、路径或末尾斜线。省略时，从 `tunnel_config`（默认路径如上）的 `ingress` 中选取唯一指向网关且无路径限制的非通配符域名。多个域名时请显式指定。托管启动时仍会检查 Cloudflare 实际匹配的转发规则。推荐使用绝对路径或 `~/` 路径，并把配置写在文件中，登录项不会自动继承终端的临时环境变量。
+
+修改配置后先 `egent mobile disable`，再 `egent mobile enable`。`status` 显示运行中的地址。每台主机分别扫码一次，确认手机显示的完整域名正确后再配对。更换域名需要重新配对，停用旧域名前应撤销旧授权。
 
 ```sh
 egent mobile enable          # 启动并注册当前用户的登录项
@@ -34,7 +50,7 @@ Linux 需要可用的 systemd 用户管理器和会话总线。希望 SSH 注销
 egent bridge
 ```
 
-默认监听 `127.0.0.1:18766`，上游为 `127.0.0.1:8765`。开发内核在 8766 时运行 `egent bridge -kernel-port 8766`。`-port 0` 分配随机回环端口，实际地址见输出首行。网关不会启动内核、隧道或公网服务。配对地址固定为 `https://egent-api.yuanjiawei.me`，需已有受信任的 HTTPS 入口转发到网关端口才能远程使用。请勿将内核端口直接暴露出去。
+默认监听 `127.0.0.1:18766`，上游为 `127.0.0.1:8765`。开发内核在 8766 时运行 `egent bridge -kernel-port 8766`。`-port 0` 分配随机回环端口，实际地址见输出首行。网关不会启动内核、隧道或公网服务。手动运行时同样读取上述配置。只有在未指定入口和隧道路径且默认隧道文件不存在时，才会回退到旧域名 `https://egent-api.yuanjiawei.me`。使用自管代理时请显式配置自己的 `endpoint`。请勿将内核端口直接暴露出去。
 
 ## 配对与撤销
 
@@ -50,7 +66,7 @@ egent quit                 # 只停止网关，保留配对记录和内核
 
 控制命令通过 `~/.egent/bridge/control.sock` 连接同一用户的网关。这个套接字由网关创建，目录权限为 `0700`，控制命令不经过隧道。旧版网关需要先升级并重启一次。
 
-1. 交互终端启动后自动显示一次性二维码，用手机 App 扫码即可。`egent pair` 可随时刷新。已有配对可用 `egent bridge --no-pair` 跳过自动出码，输出重定向时也不会自动出码。二维码占 37 列、19 行。建议使用支持半块字符和 256 色的终端，至少预留 40 列、23 行。`egent pair-json` 可生成手动粘贴的 JSON。每次生成都会替换旧邀请，5 分钟内有效。
+1. 交互终端启动后自动显示一次性二维码，用手机 App 扫码即可。`egent pair` 可随时刷新。已有配对可用 `egent bridge --no-pair` 跳过自动出码，输出重定向时也不会自动出码。二维码大小随主机信息长度变化。建议使用支持半块字符和 256 色的终端，确保完整显示二维码和白边。`egent pair-json` 可生成手动粘贴的 JSON。每次生成都会替换旧邀请，5 分钟内有效。
 2. 首台持有效邀请提交公钥的设备将直接获得访问权限。请在私密环境中生成，避免共享屏幕、截图和终端日志。扫码后无需再输入命令。
 3. `egent revoke <设备ID>` 持久撤销并取消该设备正在代理的请求和订阅。已送达内核的操作仍可能继续。网关终端仍支持原有短命令，关闭标准输入会退出网关。
 
@@ -58,7 +74,7 @@ egent quit                 # 只停止网关，保留配对记录和内核
 
 ## 请求约定
 
-仅接受精确路径的 POST，无查询参数、无压缩、不跟随重定向。配对请求 `/pair` 使用 `application/json`，字段为 `secret`、`publicKey`（标准 base64 编码的 65 字节 X9.63 非压缩 P-256 公钥）与 `name`。二维码以 `EGENT:1:` 开头，后接 52 位大写 Base32 字符。手机使用固定 HTTPS 入口，原样提交这 52 个字符作为 `secret`。绑定成功后邀请立即失效，并返回 `{"deviceID":"..."}`。
+仅接受精确路径的 POST，无查询参数、无压缩、不跟随重定向。配对请求 `/pair` 使用 `application/json`，字段为 `secret`、`publicKey`（标准 base64 编码的 65 字节 X9.63 非压缩 P-256 公钥）与 `name`。新版二维码与 `egent mobile pair --json` 都使用 `{"version":2,"name":"MacBook Pro","endpoint":"https://mac.example.com","secret":"…"}`，其中 `secret` 为 52 位大写 Base32 字符。未显式配置名称和入口且解析为旧域名时，二维码保留 `EGENT:1:<secret>`，供旧客户端使用。新版客户端也接受该格式。自定义地址请先升级手机 App。绑定成功后邀请立即失效，并返回 `{"deviceID":"..."}`。
 
 其他请求均需签名。将以下七行按顺序用 LF 连接，末尾不加 LF，保留 UUID 的原始大小写。使用 P-256 ECDSA 对 UTF-8 消息做 SHA-256 签名，将 DER 签名用标准 base64 编码放入 `X-Signature`。
 

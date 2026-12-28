@@ -11,13 +11,13 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jiawei666/egent/entry/bridge"
+	"github.com/jiawei666/egent/config"
 )
 
 const launchLabel = "me.yuanjiawei.egent.mobile"
 
 // Enable 校验隧道配置后安装当前用户的登录项。重复启用不打断已有连接。
-func Enable(ctx context.Context) error {
+func Enable(ctx context.Context, version string) error {
 	loaded, err := Enabled(ctx)
 	if err != nil {
 		return err
@@ -25,7 +25,15 @@ func Enable(ctx context.Context) error {
 	if loaded && runtime.GOOS == "darwin" {
 		return nil
 	}
-	if err := validateTunnel(ctx); err != nil {
+	m, err := config.LoadMobile(version)
+	if err != nil {
+		return err
+	}
+	m, err = m.Resolve(gatewayPort)
+	if err != nil {
+		return err
+	}
+	if err := validateTunnel(ctx, m); err != nil {
 		return err
 	}
 	home, err := os.UserHomeDir()
@@ -85,16 +93,13 @@ func installFile(path string, data []byte, register func() error) error {
 }
 
 // validateTunnel 检查规则语法和实际匹配的源站，防止域名仍指向旧服务。
-func validateTunnel(ctx context.Context) error {
-	config, err := tunnelConfig()
-	if err != nil {
+func validateTunnel(ctx context.Context, m config.Mobile) error {
+	path := m.TunnelConfig
+	if err := runLaunchCommand(ctx, "cloudflared", "tunnel", "--config", path, "ingress", "validate"); err != nil {
 		return err
 	}
-	if err := runLaunchCommand(ctx, "cloudflared", "tunnel", "--config", config, "ingress", "validate"); err != nil {
-		return err
-	}
-	const url = bridge.Endpoint + "/"
-	out, err := exec.CommandContext(ctx, "cloudflared", "tunnel", "--config", config, "ingress", "rule", url).CombinedOutput()
+	url := m.Endpoint + "/"
+	out, err := exec.CommandContext(ctx, "cloudflared", "tunnel", "--config", path, "ingress", "rule", url).CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -106,7 +111,7 @@ func validateTunnel(ctx context.Context) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s must route to http://127.0.0.1:18766 in %s", url, config)
+	return fmt.Errorf("%s 必须在 %s 中转发至 http://127.0.0.1:18766", url, path)
 }
 
 // Disable 只卸载当前用户的手机访问服务，独立内核继续运行。

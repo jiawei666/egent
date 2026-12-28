@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/jiawei666/egent/config"
 )
 
 func Test手机访问隧道(t *testing.T) {
@@ -34,6 +36,8 @@ func Test手机访问隧道(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", home)
 	script := `#!/bin/sh
+[ "$3" = "$HOME/tunnel.yml" ] || exit 2
+if [ "$5" = rule ]; then [ "$6" = https://linux.example.com/ ] || exit 3; fi
 case "$4 $5" in
 "ingress validate") exit 0;;
 "ingress rule") echo 'service: http://127.0.0.1:18766';;
@@ -47,7 +51,10 @@ esac`
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { superviseTunnel(ctx); close(done) }()
+	go func() {
+		superviseTunnel(ctx, config.Mobile{Endpoint: "https://linux.example.com", TunnelConfig: filepath.Join(home, "tunnel.yml")})
+		close(done)
+	}()
 	for {
 		if _, err := os.Stat(filepath.Join(home, "restarted")); err == nil {
 			break

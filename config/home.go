@@ -172,10 +172,19 @@ type fileSettings struct {
 	Tools fileToolsSettings `json:"tools"`
 	// Context 是上下文管理策略。
 	Context fileContextSettings `json:"context"`
+	// Mobile 是可选的手机访问配置。
+	Mobile *fileMobileSettings `json:"mobile,omitempty"`
 	// Observability 是链路追踪配置。
 	//
 	// 模板不生成这一段：npm 安装的用户不是开发环境，默认关闭即可，需要时手写。
 	Observability *fileObservabilitySettings `json:"observability,omitempty"`
+}
+
+// fileMobileSettings 保存手机访问配置。
+type fileMobileSettings struct {
+	Name         *string `json:"name"`
+	Endpoint     *string `json:"endpoint"`
+	TunnelConfig *string `json:"tunnel_config"`
 }
 
 // fileLLMSettings 保存 [llm] 段的模型连接配置。

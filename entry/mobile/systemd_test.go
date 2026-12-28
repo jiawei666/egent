@@ -43,7 +43,7 @@ esac`,
 	}
 	path := filepath.Join(home, "systemd", "user", unitName)
 	t.Setenv("FAIL_START", "1")
-	if Enable(ctx) == nil {
+	if Enable(ctx, "test") == nil {
 		t.Fatal("启动失败未报告")
 	}
 	for _, f := range []string{path, filepath.Join(home, "on")} {
@@ -53,7 +53,7 @@ esac`,
 	}
 	t.Setenv("FAIL_START", "")
 	for range 2 {
-		if err := Enable(ctx); err != nil {
+		if err := Enable(ctx, "test"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,7 +89,7 @@ esac`,
 	if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if Enable(ctx) == nil || Disable(ctx) == nil {
+	if Enable(ctx, "test") == nil || Disable(ctx) == nil {
 		t.Fatal("不应操作用户自建服务")
 	}
 }
