@@ -190,6 +190,11 @@ func (g *gateway) upload(w http.ResponseWriter, encoded string, body []byte) {
 		fail(w, 500)
 		return
 	}
+	if err := protectUpload(dir); err != nil {
+		os.Remove(dir)
+		fail(w, 500)
+		return
+	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		os.Remove(path)

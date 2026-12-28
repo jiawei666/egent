@@ -248,9 +248,7 @@ func TestUpload(t *testing.T) {
 			t.Fatal(path, err)
 		}
 		for file, perm := range map[string]os.FileMode{path: 0600, filepath.Dir(path): 0700} {
-			if stat, err := os.Stat(file); err != nil || stat.Mode().Perm() != perm {
-				t.Fatal(file, err)
-			}
+			checkUploadAccess(t, file, perm)
 		}
 	}
 	g.mu.Lock()
