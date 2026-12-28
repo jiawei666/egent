@@ -14,11 +14,10 @@ import (
 
 // Status 分别报告系统注册、内核、网关控制端点和公网入口，不生成邀请。
 func Status(ctx context.Context, out io.Writer) error {
-	enabled, err := Enabled(ctx)
-	if err != nil {
-		return err
-	}
-	if enabled {
+	enabled, managerErr := Enabled(ctx)
+	if managerErr != nil {
+		fmt.Fprintln(out, "自动启动状态不可用：", managerErr)
+	} else if enabled {
 		fmt.Fprintln(out, "手机访问：已启用")
 	} else {
 		fmt.Fprintln(out, "手机访问：未启用自动启动")
@@ -40,10 +39,10 @@ func Status(ctx context.Context, out io.Writer) error {
 	} else {
 		fmt.Fprintf(out, "网关：正常\n已配对设备（%d）：\n%s", strings.Count(devices.String(), "\n"), devices.String())
 	}
-	if !enabled {
-		return nil
+	if !enabled && gatewayErr != nil {
+		return managerErr
 	}
-	err = checkEndpoint(ctx, bridge.Endpoint)
+	err := checkEndpoint(ctx, bridge.Endpoint)
 	if err != nil {
 		fmt.Fprintln(out, "隧道：", err)
 	} else {
@@ -52,7 +51,7 @@ func Status(ctx context.Context, out io.Writer) error {
 	if err != nil || kernelErr != nil || gatewayErr != nil {
 		return fmt.Errorf("手机访问尚未就绪")
 	}
-	return nil
+	return managerErr
 }
 
 // 未签名的只读请求应被网关拒绝，重定向、登录页和 Cloudflare 错误页均不能算成功。

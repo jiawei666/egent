@@ -58,7 +58,7 @@ Requires Go 1.24+, a model endpoint and `bash`.
 
 ## Mobile pairing
 
-On macOS, configure the dedicated Cloudflare tunnel in the [gateway guide](entry/bridge/README.md), then run `egent mobile enable` to start mobile access now and at login. Run `egent mobile pair` and scan the QR code in the app. Use `egent mobile status` to check connectivity and list devices, `egent mobile revoke <device-id>` to revoke access, or `egent mobile disable` to turn off managed access. The first device to redeem the code gains access to sessions and tools. Keep the code private.
+On macOS, Linux with user systemd, or Windows with Task Scheduler, configure the dedicated Cloudflare tunnel in the [gateway guide](entry/bridge/README.md), then run `egent mobile enable` to start mobile access now and at login. Run `egent mobile pair` and scan the QR code in the app. Use `egent mobile status` to check connectivity and list devices, `egent mobile revoke <device-id>` to revoke access, or `egent mobile disable` to turn off managed access. The first device to redeem the code gains access to sessions and tools. Keep the code private.
 
 ## Configuration
 

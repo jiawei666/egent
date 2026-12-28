@@ -58,7 +58,7 @@ go run .
 
 ## 手机配对
 
-macOS 上先按[网关说明](entry/bridge/README.md)配置专用 Cloudflare 隧道，再用 `egent mobile enable` 开启手机访问并随登录启动。执行 `egent mobile pair` 后在手机 App 中扫码。用 `egent mobile status` 检查连接和设备，`egent mobile revoke <设备ID>` 撤销配对，`egent mobile disable` 关闭托管的手机访问。首台使用有效二维码的设备可以读取会话和调用工具，请勿分享二维码。
+macOS、支持用户级 systemd 的 Linux 和启用任务计划程序的 Windows 均可托管手机访问。先按[网关说明](entry/bridge/README.md)配置专用 Cloudflare 隧道，再用 `egent mobile enable` 开启手机访问并随登录启动。执行 `egent mobile pair` 后在手机 App 中扫码。用 `egent mobile status` 检查连接和设备，`egent mobile revoke <设备ID>` 撤销配对，`egent mobile disable` 关闭托管的手机访问。首台使用有效二维码的设备可以读取会话和调用工具，请勿分享二维码。
 
 ## 配置
 

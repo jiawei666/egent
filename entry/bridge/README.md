@@ -1,6 +1,6 @@
 # 手机回环网关
 
-## 托管手机访问（macOS）
+## 托管手机访问（macOS、Linux、Windows）
 
 准备固定路径的 `egent` 可执行文件和 PATH 中的 `cloudflared`。使用有权管理 `https://egent-api.yuanjiawei.me` 的专用命名隧道，`~/.cloudflared/egent-mobile.yml` 必须指定 tunnel、凭据和该域名到 `http://127.0.0.1:18766` 的规则。切勿将内核直接暴露到公网。先停用旧的网关和隧道自启动项，避免抢占端口。已有兼容内核可保留。
 
@@ -12,9 +12,17 @@ egent mobile revoke <设备ID> # 撤销授权
 egent mobile disable         # 移除登录项，停止托管网关和隧道，保留内核和配对
 ```
 
-`enable` 等待本地网关就绪。`status` 以未签名的只读请求检查公网入口是否按预期拒绝访问，实际设备授权需在手机上验证。已启用但链路异常时返回非零退出码。错误日志位于 `~/Library/Logs/me.yuanjiawei.egent.mobile/stderr.log`。
+`enable` 等待本地网关就绪。`status` 以未签名的只读请求检查公网入口是否按预期拒绝访问，实际设备授权需在手机上验证。已启用但链路异常时返回非零退出码。
 
-登录项 `me.yuanjiawei.egent.mobile` 调用内部入口 `mobile run`，只在网关成功绑定后启动隧道。隧道退出后独立退避重试，网关退出后由 launchd 重启。每 5 秒检查共享内核，缺失时自动启动，因此需要持久停机时先关闭手机访问再执行 `egent shutdown`。更换可执行文件路径前先 `disable`，再用新路径 `enable`。注销或 Mac 睡眠时不保证远程可用。
+| 系统 | 启动方式 | 排查入口 |
+| --- | --- | --- |
+| macOS | 用户 LaunchAgent `me.yuanjiawei.egent.mobile` | `~/Library/Logs/me.yuanjiawei.egent.mobile/stderr.log` |
+| Linux | `systemctl --user enable --now egent-mobile.service` | `journalctl --user -u egent-mobile.service` |
+| Windows 10/11 | 当前用户登录时运行计划任务 `me.yuanjiawei.egent.mobile-<SID>` | 任务计划程序中的上次运行结果和历史记录 |
+
+Linux 需要可用的 systemd 用户管理器和会话总线。希望 SSH 注销后继续运行时，可根据主机策略为该用户开启 linger。没有用户管理器的环境可前台执行 `egent mobile run`，自行管理进程。Windows 需要 Windows PowerShell、任务计划程序和支持本地 Unix 套接字的系统版本。请确保登录环境的 PATH 中可以找到 `cloudflared.exe`，配置文件为 `%USERPROFILE%\.cloudflared\egent-mobile.yml`。计算机休眠时无法保证远程访问。
+
+系统调用 `mobile run`，只在网关成功绑定后启动隧道。隧道退出后独立退避重试，网关异常退出后由系统重启。每 5 秒检查共享内核，缺失时自动启动，因此需要持久停机时先关闭手机访问再执行 `egent shutdown`。更换可执行文件路径前先 `disable`，再用新路径 `enable`。
 
 ## 手动运行与旧命令兼容
 

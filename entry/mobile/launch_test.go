@@ -15,9 +15,6 @@ import (
 // Test移动服务登录项 用临时主目录和独立 PATH 隔离真实登录项和隧道。
 func Test移动服务登录项(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		if _, err := Enabled(t.Context()); err == nil {
-			t.Fatal("非 macOS 应报告不支持登录项")
-		}
 		return
 	}
 	home := filepath.Join(t.TempDir(), "a & b")

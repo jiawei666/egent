@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/jiawei666/egent/config"
@@ -52,7 +51,7 @@ func Run(
 		case "bridge":
 			return true, runBridgeCommand(ctx, args[1:], stdout)
 		case "pair", "pair-json", "list", "revoke", "quit":
-			if args[0] == "quit" && len(args) == 1 && runtime.GOOS == "darwin" {
+			if args[0] == "quit" && len(args) == 1 {
 				if enabled, err := mobile.Enabled(ctx); err == nil && enabled {
 					return true, runMobile(ctx, []string{"disable"}, version, stdout)
 				}
@@ -270,7 +269,7 @@ Usage:
   egent                        start the terminal UI
   egent -p [opts] "<prompt>"   run a single turn without the UI
   egent serve                  run the local Connect service (loopback only)
-  egent mobile enable          enable mobile access at login (macOS)
+  egent mobile enable          enable mobile access at login (macOS, Linux, Windows)
   egent mobile disable         stop managed mobile access and remove auto-start
   egent mobile status          check connectivity and list paired devices
   egent mobile pair [--json]   show a one-time pairing invitation

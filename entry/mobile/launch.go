@@ -19,8 +19,11 @@ const launchLabel = "me.yuanjiawei.egent.mobile"
 // Enable 校验隧道配置后安装当前用户的登录项。重复启用不打断已有连接。
 func Enable(ctx context.Context) error {
 	loaded, err := Enabled(ctx)
-	if err != nil || loaded {
+	if err != nil {
 		return err
+	}
+	if loaded && runtime.GOOS == "darwin" {
+		return nil
 	}
 	if err := validateTunnel(ctx); err != nil {
 		return err
@@ -32,6 +35,15 @@ func Enable(ctx context.Context) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	switch runtime.GOOS {
+	case "linux":
+		if loaded {
+			return systemctl(ctx, "start", unitName)
+		}
+		return enableUnit(ctx, exe, home)
+	case "windows":
+		return enableTask(ctx, exe, home)
 	}
 	logPath := filepath.Join(home, "Library", "Logs", launchLabel, "stderr.log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -48,17 +60,24 @@ func Enable(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	return installFile(path, launchPlist(exe, home, logPath), func() error {
+		return runLaunchCommand(ctx, "launchctl", "bootstrap", launchDomain(), path)
+	})
+}
+
+// installFile 注册失败时恢复原来的登录配置。
+func installFile(path string, data []byte, register func() error) error {
 	previous, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := writePlist(path, launchPlist(exe, home, logPath)); err != nil {
+	if err := writeServiceFile(path, data); err != nil {
 		return err
 	}
-	if err := runLaunchCommand(ctx, "launchctl", "bootstrap", launchDomain(), path); err != nil {
+	if err := register(); err != nil {
 		// 恢复原来的登录项，避免本次启用失败却在下次登录时启动。
 		if previous != nil {
-			return errors.Join(err, writePlist(path, previous))
+			return errors.Join(err, writeServiceFile(path, previous))
 		}
 		return errors.Join(err, os.Remove(path))
 	}
@@ -90,8 +109,14 @@ func validateTunnel(ctx context.Context) error {
 	return fmt.Errorf("%s must route to http://127.0.0.1:18766 in %s", url, config)
 }
 
-// Disable 只卸载移动服务，让 launchd 通知它退出。独立内核继续运行。
+// Disable 只卸载当前用户的手机访问服务，独立内核继续运行。
 func Disable(ctx context.Context) error {
+	switch runtime.GOOS {
+	case "linux":
+		return disableUnit(ctx)
+	case "windows":
+		return disableTask(ctx)
+	}
 	loaded, err := Enabled(ctx)
 	if err != nil {
 		return err
@@ -111,10 +136,16 @@ func Disable(ctx context.Context) error {
 	return nil
 }
 
-// Enabled 查询当前登录会话中是否已加载移动服务，包括等待重启的服务。
+// Enabled 查询当前用户的手机访问服务。
 func Enabled(ctx context.Context) (bool, error) {
-	if runtime.GOOS != "darwin" {
-		return false, errors.New("mobile launch agents require macOS")
+	switch runtime.GOOS {
+	case "linux":
+		return unitEnabled(ctx)
+	case "windows":
+		return taskEnabled(ctx)
+	case "darwin":
+	default:
+		return false, fmt.Errorf("%s 不支持托管手机访问", runtime.GOOS)
 	}
 	err := runLaunchCommand(ctx, "launchctl", "print", launchDomain()+"/"+launchLabel)
 	var exit *exec.ExitError
@@ -143,8 +174,8 @@ func runLaunchCommand(ctx context.Context, name string, args ...string) error {
 	return fmt.Errorf("%s %s: %w: %s", name, args[0], err, strings.TrimSpace(string(out)))
 }
 
-// writePlist 在同一目录原子替换，避免 launchd 读到只写了一半的文件。
-func writePlist(path string, data []byte) error {
+// writeServiceFile 在同一目录原子替换，避免系统读取未写完的文件。
+func writeServiceFile(path string, data []byte) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".mobile-*")
 	if err != nil {
 		return err

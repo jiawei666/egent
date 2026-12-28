@@ -31,6 +31,11 @@ func bridgeDir() (string, error) {
 	return filepath.Abs(filepath.Join(home, ".egent", "bridge"))
 }
 
+// Windows 的本地套接字在计划任务被终止后可能留下路径，Winsock 用 10061 表示拒绝连接。
+func controlRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061))
+}
+
 func listenControl(dir string) (net.Listener, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -52,7 +57,7 @@ func listenControl(dir string) (net.Listener, error) {
 			probe.Close()
 			return nil, errors.New("手机网关已运行，请执行 egent pair")
 		}
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if controlRefused(err) {
 			if current, err := os.Lstat(path); err == nil && os.SameFile(old, current) {
 				if err := os.Remove(path); err != nil {
 					return nil, err
@@ -105,7 +110,7 @@ func Control(ctx context.Context, args []string, out io.Writer) error {
 	dialer := net.Dialer{Timeout: 2 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", filepath.Join(dir, controlSocket))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		if errors.Is(err, os.ErrNotExist) || controlRefused(err) {
 			return errors.New("未连接到手机网关，请先执行 egent mobile enable 或手动运行 egent bridge")
 		}
 		return err

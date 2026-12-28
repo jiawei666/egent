@@ -13,7 +13,7 @@ import (
 )
 
 const mobileUsage = `用法：
-  egent mobile enable        开启手机访问并随登录启动（macOS）
+  egent mobile enable        开启手机访问并随登录启动（macOS、Linux、Windows）
   egent mobile disable       停止托管的网关和隧道，保留内核和配对
   egent mobile status        检查访问链路并列出已配对设备
   egent mobile pair [--json] 显示一次性二维码或 JSON 邀请
@@ -48,7 +48,7 @@ func runMobile(ctx context.Context, args []string, version string, out io.Writer
 			for bridge.Control(wait, []string{"list"}, io.Discard) != nil {
 				select {
 				case <-wait.Done():
-					return fmt.Errorf("网关未就绪，请检查 ~/Library/Logs/me.yuanjiawei.egent.mobile/stderr.log：%w", wait.Err())
+					return fmt.Errorf("网关未就绪，请执行 egent mobile status 检查服务：%w", wait.Err())
 				case <-time.After(250 * time.Millisecond):
 				}
 			}

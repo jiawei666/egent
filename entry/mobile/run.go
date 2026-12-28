@@ -111,5 +111,5 @@ func runTunnel(ctx context.Context) error {
 	cmd.Stderr = os.Stderr
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 4 * time.Second
-	return cmd.Run()
+	return waitTunnel(cmd)
 }

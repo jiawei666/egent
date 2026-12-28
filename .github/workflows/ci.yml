@@ -42,6 +42,21 @@ jobs:
       - name: 仓库约定
         run: go test ./guardrail -v
 
+  mobile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: 手机访问命令、网关和系统服务
+        run: go test -v ./entry/mobile ./entry/cli ./entry/bridge ./entry/client
+
   race:
     runs-on: ubuntu-latest
     steps:
@@ -53,4 +68,4 @@ jobs:
           cache: true
 
       - name: 并发路径竞态检查
-        run: go test -race ./domain/... ./application/... ./infrastructure/tools
+        run: go test -race ./domain/... ./application/... ./infrastructure/tools ./entry/mobile ./entry/bridge
