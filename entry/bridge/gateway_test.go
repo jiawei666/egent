@@ -142,7 +142,7 @@ func check(t *testing.T, g *gateway, r *http.Request, status int) *httptest.Resp
 	return w
 }
 
-func TestHostNameOnConnect(t *testing.T) {
+func checkHostNameOnConnect(t *testing.T) {
 	g, p := paired(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "{}")
@@ -162,6 +162,7 @@ func TestHostNameOnConnect(t *testing.T) {
 }
 
 func TestRPC(t *testing.T) {
+	t.Run("已认证连接同步主机名", checkHostNameOnConnect)
 	g, p := paired(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Signature") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(clientHeader) != p.client || r.Header.Get("Connect-Protocol-Version") != "1" {
