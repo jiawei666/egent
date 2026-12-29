@@ -236,6 +236,10 @@ func (g *gateway) proxy(w http.ResponseWriter, ctx context.Context, c credential
 			w.Header().Set(k, v)
 		}
 	}
+	// 已配对客户端在连接时刷新主机名。用 Base64 保留非 ASCII 名称。
+	if path == "/egent.v2.SessionService/ListSessions" && resp.StatusCode == http.StatusOK && g.host.Name != "" {
+		w.Header().Set("Egent-Host-Name", base64.StdEncoding.EncodeToString([]byte(g.host.Name)))
+	}
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(resp.StatusCode)
 	controller := http.NewResponseController(w)

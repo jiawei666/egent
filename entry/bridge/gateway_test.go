@@ -142,6 +142,25 @@ func check(t *testing.T, g *gateway, r *http.Request, status int) *httptest.Resp
 	return w
 }
 
+func TestHostNameOnConnect(t *testing.T) {
+	g, p := paired(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	g.upstream = server.URL
+	const path = "/egent.v2.SessionService/ListSessions"
+	g.host.Name = "办公 Mac"
+	if got := check(t, g, p.request(t, path, "", "{}"), 200).Header().Get("Egent-Host-Name"); got != base64.StdEncoding.EncodeToString([]byte(g.host.Name)) {
+		t.Fatalf("主机名错误 %q", got)
+	}
+	req := p.request(t, path, "", "{}")
+	req.Header.Del("X-Signature")
+	if check(t, g, req, 401).Header().Get("Egent-Host-Name") != "" {
+		t.Fatal("未认证响应泄露主机名")
+	}
+}
+
 func TestRPC(t *testing.T) {
 	g, p := paired(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
