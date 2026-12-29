@@ -41,6 +41,18 @@ func (s fileSettings) mobile() Mobile {
 	}
 }
 
+// 系统主机名可能包含很长的域名后缀。自动取名时只保留配对协议能显示的部分。
+func defaultMobileName(host string) string {
+	name := []rune(strings.TrimSpace(host))
+	if len(name) == 0 || !utf8.ValidString(host) || strings.IndexFunc(string(name), func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return "Egent"
+	}
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	return strings.TrimSpace(string(name))
+}
+
 // Resolve 在启动手机访问时补全默认值，按网关端口确定唯一公开入口。
 func (m Mobile) Resolve(port int) (Mobile, error) {
 	m.Name = strings.TrimSpace(m.Name)
@@ -51,7 +63,7 @@ func (m Mobile) Resolve(port int) (Mobile, error) {
 		if err != nil {
 			return Mobile{}, fmt.Errorf("mobile.name: %w", err)
 		}
-		m.Name = strings.TrimSpace(host)
+		m.Name = defaultMobileName(host)
 	}
 	if m.Name == "" || !utf8.ValidString(m.Name) || utf8.RuneCountInString(m.Name) > 64 ||
 		strings.IndexFunc(m.Name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {

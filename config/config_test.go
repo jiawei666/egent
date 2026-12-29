@@ -119,11 +119,20 @@ func TestDotEnvOnlyForDevBuild(t *testing.T) {
 		}
 		got, err := m.Resolve(18766)
 		host, _ := os.Hostname()
-		if err != nil || got.Name != strings.TrimSpace(host) || got.Endpoint != LegacyMobileEndpoint || !got.LegacyQR ||
+		for raw, want := range map[string]string{
+			"  MacBook Pro  ":                  "MacBook Pro",
+			strings.Repeat("机", 64) + ".local": strings.Repeat("机", 64),
+			"":                                 "Egent", "a\nb": "Egent",
+		} {
+			if name := defaultMobileName(raw); name != want {
+				t.Errorf("自动主机名 = %q，期望 %q", name, want)
+			}
+		}
+		if err != nil || got.Name != defaultMobileName(host) || got.Endpoint != LegacyMobileEndpoint || !got.LegacyQR ||
 			got.TunnelConfig != filepath.Join(home, ".cloudflared", "egent-mobile.yml") {
 			t.Fatalf("默认值 = %+v, %v", got, err)
 		}
-		for _, explicit := range []Mobile{{Name: host}, {Endpoint: LegacyMobileEndpoint}} {
+		for _, explicit := range []Mobile{{Name: got.Name}, {Endpoint: LegacyMobileEndpoint}} {
 			if got, err := explicit.Resolve(18766); err != nil || got.LegacyQR {
 				t.Errorf("自定义名称或入口仍使用旧版二维码: %+v, %v", got, err)
 			}
